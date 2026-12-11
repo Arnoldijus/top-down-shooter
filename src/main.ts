@@ -3,7 +3,13 @@ import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
 import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
-import { DEFAULT_SETTINGS, GameSettings, SUBAREA_NAMES, SurfaceType } from './types';
+import {
+  DEFAULT_SETTINGS,
+  EnemyCanopyTarget,
+  GameSettings,
+  SUBAREA_NAMES,
+  SurfaceType
+} from './types';
 import { buildWorldScene, BuiltWorld } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
@@ -320,9 +326,60 @@ function updateHudAndReticle(): void {
   enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount()}`;
 }
 
+const canopyEnemyTargets: EnemyCanopyTarget[] = [];
+
 function exposeDebugState(): void {
   const g = builtWorld.grid;
-  const living = enemyMgr.getLivingCount();
+  const list = enemyMgr.enemies;
+  let living = 0;
+  let alertedCount = 0;
+  let onScreenCount = 0;
+  let moraleSum = 0;
+  let suppSum = 0;
+  const stateCounts: Record<string, number> = {};
+  const sample: Array<{
+    id: number;
+    aiState: string;
+    alerted: boolean;
+    onScreen: boolean;
+    morale: number;
+    suppression: number;
+    aimTelegraphTimer: number;
+    crouchAmount: number;
+    x: number;
+    z: number;
+    dist: number;
+  }> = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (!e.alive) continue;
+    living++;
+    if (e.alerted) alertedCount++;
+    if (e.onScreen) onScreenCount++;
+    moraleSum += e.morale;
+    suppSum += e.suppression;
+    stateCounts[e.aiState] = (stateCounts[e.aiState] || 0) + 1;
+    const dist = Math.hypot(e.x - player.x, e.z - player.z);
+    if (sample.length < 10 || dist < 24) {
+      sample.push({
+        id: e.id,
+        aiState: e.aiState,
+        alerted: e.alerted,
+        onScreen: e.onScreen,
+        morale: Number(e.morale.toFixed(2)),
+        suppression: Number(e.suppression.toFixed(2)),
+        aimTelegraphTimer: Number(e.aimTelegraphTimer.toFixed(2)),
+        crouchAmount: Number(e.crouchAmount.toFixed(2)),
+        x: Number(e.x.toFixed(2)),
+        z: Number(e.z.toFixed(2)),
+        dist: Number(dist.toFixed(2))
+      });
+    }
+  }
+  sample.sort((a, b) => a.dist - b.dist);
+  if (sample.length > 10) sample.length = 10;
+
   (window as unknown as Record<string, unknown>).__GAME_DEBUG__ = {
     worldSize: g.worldSize,
     gridSize: g.gridSize,
@@ -332,6 +389,7 @@ function exposeDebugState(): void {
     player: {
       x: Number(player.x.toFixed(2)),
       z: Number(player.z.toFixed(2)),
+      hp: Math.round(player.hp),
       weapon: player.weapon,
       ammo: player.ammo[player.weapon],
       reloading: player.reloading,
@@ -339,12 +397,39 @@ function exposeDebugState(): void {
       aimYaw: Number(player.aimYaw.toFixed(3)),
       currentSpread: Number(player.currentSpread.toFixed(4)),
       inAutoCover: player.inAutoCover,
-      crouchAmount: Number(player.crouchAmount.toFixed(2))
+      crouchAmount: Number(player.crouchAmount.toFixed(2)),
+      peekAmount: Number(player.peekAmount.toFixed(2)),
+      ownLowCoverCount: player.ownLowCoverIds.size,
+      lastMuzzleWorld: {
+        x: Number(player.lastMuzzleWorld.x.toFixed(3)),
+        y: Number(player.lastMuzzleWorld.y.toFixed(3)),
+        z: Number(player.lastMuzzleWorld.z.toFixed(3))
+      },
+      lastEjectWorld: {
+        x: Number(player.lastEjectWorld.x.toFixed(3)),
+        y: Number(player.lastEjectWorld.y.toFixed(3)),
+        z: Number(player.lastEjectWorld.z.toFixed(3))
+      }
     },
     enemies: {
-      total: enemyMgr.enemies.length,
+      total: list.length,
       living,
-      subAreasPresent: Array.from(new Set(enemyMgr.enemies.map((e) => e.subArea)))
+      alertedCount,
+      onScreenCount,
+      shotsFiredOffScreen: enemyMgr.shotsFiredOffScreen,
+      avgMorale: living > 0 ? Number((moraleSum / living).toFixed(2)) : 1,
+      avgSuppression: living > 0 ? Number((suppSum / living).toFixed(2)) : 0,
+      stateCounts,
+      nearbySample: sample
+    },
+    trees: {
+      total: builtWorld.treeStates.length,
+      fadedCount: builtWorld.getFadedTreeCount()
+    },
+    settings: {
+      enemyAccuracy: settings.enemyAccuracy,
+      enemyCourage: settings.enemyCourage,
+      canopyFadeOpacity: settings.canopyFadeOpacity
     },
     fxActive: fx.getActiveCount(),
     settingsOpen: settingsUI.isOpen
@@ -401,7 +486,17 @@ function tick(now: number): void {
     pixelRenderer
   );
 
-  // Update enemies & AI
+  // Update smooth follow camera BEFORE enemy viewport visibility checks
+  pixelRenderer.updateFollow(
+    dt,
+    player.x,
+    player.z,
+    aimWorld.x,
+    aimWorld.z,
+    settings.cameraLookAhead
+  );
+
+  // Update enemies & tactical AI
   enemyMgr.update(
     dt,
     player.x,
@@ -409,6 +504,8 @@ function tick(now: number): void {
     player.crouchAmount > 0.5 && player.peekAmount < 0.25,
     builtWorld.spatialHash,
     fx,
+    settings,
+    (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
     (damage, dirX, dirZ) => {
       player.hp = Math.max(15, player.hp - damage);
       pixelRenderer.addDirectionalKick(dirX, dirZ, 0.28);
@@ -425,18 +522,9 @@ function tick(now: number): void {
     enemyMgr.freezeInRadius(cx, cz, radius, fx);
   });
 
-  // Update smooth follow camera with look-ahead & directional kickback
-  pixelRenderer.updateFollow(
-    dt,
-    player.x,
-    player.z,
-    aimWorld.x,
-    aimWorld.z,
-    settings.cameraLookAhead
-  );
-
-  // Update tree height scale, sway, and per-tree canopy occlusion fade (only 1-3 overlapping trees)
+  // Update tree height scale, sway, and per-tree canopy occlusion fade (player + combat enemies)
   const camDir = pixelRenderer.getCamForwardXZ();
+  enemyMgr.collectCanopyFadeTargets(player.x, player.z, canopyEnemyTargets);
   builtWorld.updateTrees(
     dt,
     player.x,
@@ -445,6 +533,7 @@ function tick(now: number): void {
     aimWorld.z,
     camDir.x,
     camDir.z,
+    canopyEnemyTargets,
     settings
   );
 

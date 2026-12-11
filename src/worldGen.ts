@@ -573,7 +573,9 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
     yaw: number,
     heightType: ColliderHeight,
     kind: ColliderKind,
-    refIndex: number
+    refIndex: number,
+    topY: number,
+    isCarCabin = false
   ): number => {
     const id = nextColliderId++;
     colliders.push({
@@ -585,8 +587,10 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       cos: Math.cos(yaw),
       sin: Math.sin(yaw),
       heightType,
+      topY,
       kind,
-      refIndex
+      refIndex,
+      isCarCabin
     });
     return id;
   };
@@ -623,7 +627,7 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       colorHex: 0x626769,
       kind: 'ruin'
     });
-    addCollider(w.x, w.z, hw, hd, w.yaw, 'high', 'wall', wIdx);
+    addCollider(w.x, w.z, hw, hd, w.yaw, 'high', 'wall', wIdx, w.h);
 
     // Rubble mound near ruined wall end
     const endX = w.x + Math.cos(w.yaw) * (hw + 1.1);
@@ -640,7 +644,7 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
         colorHex: 0x565a5b,
         kind: 'rubble'
       });
-      addCollider(endX, endZ, 0.95, 0.75, w.yaw + 0.35, 'low', 'wall', walls.length - 1);
+      addCollider(endX, endZ, 0.95, 0.75, w.yaw + 0.35, 'low', 'wall', walls.length - 1, 0.85);
     }
   }
 
@@ -671,7 +675,7 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       colorHex: 0x6f7574,
       kind: 'planter'
     });
-    addCollider(px, pz, pl.len * 0.5, 0.45, pyaw, 'low', 'curb', wIdx);
+    addCollider(px, pz, pl.len * 0.5, 0.45, pyaw, 'low', 'curb', wIdx, 0.92);
   }
 
   // Irregular perimeter rubble/boundary rock piles along VOID contours to frame map organically
@@ -691,17 +695,28 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       const rd = 1.4 + rand() * 1.1;
       const ryaw = rand() * Math.PI;
       if (overlapsExisting(wx, wz, rw * 0.5, rd * 0.5, ryaw, 0.4)) continue;
+      const rh = 0.75 + rand() * 0.7;
       walls.push({
         x: wx,
         z: wz,
         w: rw,
-        h: 0.75 + rand() * 0.7,
+        h: rh,
         d: rd,
         yaw: ryaw,
         colorHex: 0x525655,
         kind: 'rubble'
       });
-      addCollider(wx, wz, rw * 0.5, rd * 0.5, ryaw, 'low', 'wall', walls.length - 1);
+      addCollider(
+        wx,
+        wz,
+        rw * 0.5,
+        rd * 0.5,
+        ryaw,
+        rh > 1.15 ? 'high' : 'low',
+        'wall',
+        walls.length - 1,
+        rh
+      );
     }
   }
 
@@ -758,7 +773,44 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       colorHex: CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)],
       subArea
     });
-    addCollider(x, z, spec.halfL, spec.halfW, yaw, 'low', 'car', id);
+    const hullTopY = archetype === 'van' ? 0.98 : archetype === 'pickup' ? 0.92 : 0.88;
+    addCollider(x, z, spec.halfL, spec.halfW, yaw, 'low', 'car', id, hullTopY, false);
+
+    // Inset high-cover car cabin box matching rendered cabin roof/glass
+    let cabinLocalX = -0.18;
+    let cabinHalfL = spec.halfL * 0.52;
+    let cabinHalfW = spec.halfW * 0.80;
+    let cabinTopY = 1.40;
+    if (archetype === 'hatchback') {
+      cabinLocalX = -0.34;
+      cabinHalfL = spec.halfL * 0.62;
+      cabinHalfW = spec.halfW * 0.82;
+      cabinTopY = 1.41;
+    } else if (archetype === 'van') {
+      cabinLocalX = -0.16;
+      cabinHalfL = spec.halfL * 0.82;
+      cabinHalfW = spec.halfW * 0.86;
+      cabinTopY = 1.81;
+    } else if (archetype === 'pickup') {
+      cabinLocalX = 0.35;
+      cabinHalfL = spec.halfL * 0.38;
+      cabinHalfW = spec.halfW * 0.82;
+      cabinTopY = 1.47;
+    }
+    const cCos = Math.cos(yaw);
+    const cSin = Math.sin(yaw);
+    addCollider(
+      x + cabinLocalX * cCos,
+      z + cabinLocalX * cSin,
+      cabinHalfL,
+      cabinHalfW,
+      yaw,
+      'high',
+      'car',
+      id,
+      cabinTopY,
+      true
+    );
     return true;
   };
 
@@ -948,8 +1000,10 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       subArea
     });
 
-    const heightType: ColliderHeight = h > 1.32 || stackedTop ? 'high' : 'low';
-    addCollider(x, z, w * 0.5, d * 0.5, yaw, heightType, 'prop', pIdx);
+    const isBoxProp = archetype !== 'drum_barrier';
+    const effectiveHeight = isBoxProp && stackedTop ? h + h * 0.72 : h;
+    const heightType: ColliderHeight = effectiveHeight > 1.3 ? 'high' : 'low';
+    addCollider(x, z, w * 0.5, d * 0.5, yaw, heightType, 'prop', pIdx, effectiveHeight);
     return true;
   };
 
@@ -1083,7 +1137,7 @@ export function generateWorld(seed: number, mapSizeScale: number): WorldGrid {
       barkColor,
       inTreePit
     });
-    addCollider(x, z, trunkRadius + 0.1, trunkRadius + 0.1, 0, 'high', 'tree', id);
+    addCollider(x, z, trunkRadius + 0.1, trunkRadius + 0.1, 0, 'high', 'tree', id, height);
     return true;
   };
 

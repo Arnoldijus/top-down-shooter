@@ -22,7 +22,12 @@ export class PlayerController {
   private readonly leftArmGroup = new THREE.Group();
   private readonly pistolMesh: THREE.Mesh;
   private readonly rifleMesh: THREE.Mesh;
-  private readonly muzzleFlashMesh: THREE.Mesh;
+  private readonly pistolMuzzleAnchor = new THREE.Object3D();
+  private readonly pistolEjectAnchor = new THREE.Object3D();
+  private readonly rifleMuzzleAnchor = new THREE.Object3D();
+  private readonly rifleEjectAnchor = new THREE.Object3D();
+  private readonly pistolFlashMesh: THREE.Mesh;
+  private readonly rifleFlashMesh: THREE.Mesh;
   private readonly shadowMesh: THREE.Mesh;
 
   x = 0;
@@ -58,12 +63,21 @@ export class PlayerController {
   inAutoCover = false;
   crouchAmount = 0;
   peekAmount = 0;
-  private adjacentCoverId = -1;
+  readonly ownLowCoverIds = new Set<number>();
+
+  readonly lastMuzzleWorld = { x: 0, y: 0, z: 0 };
+  readonly lastEjectWorld = { x: 0, y: 0, z: 0 };
 
   cryoCharges = 3;
   maxCryoCharges = 3;
   cryoRechargeTimer = 0;
   cryoThrowCooldown = 0;
+
+  private readonly tmpMuzzlePos = new THREE.Vector3();
+  private readonly tmpEjectPos = new THREE.Vector3();
+  private readonly tmpBarrelFwd = new THREE.Vector3();
+  private readonly tmpEjectDir = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
 
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
@@ -111,9 +125,9 @@ export class PlayerController {
     this.root.add(this.legsGroup);
     const legGeo = addGeo(new THREE.BoxGeometry(0.22, 0.72, 0.24));
     this.leftLeg = new THREE.Mesh(legGeo, pantsMat);
-    this.leftLeg.position.set(-0.14, 0.36, 0);
+    this.leftLeg.position.set(0.14, 0.36, 0);
     this.rightLeg = new THREE.Mesh(legGeo, pantsMat);
-    this.rightLeg.position.set(0.14, 0.36, 0);
+    this.rightLeg.position.set(-0.14, 0.36, 0);
     this.legsGroup.add(this.leftLeg, this.rightLeg);
 
     this.torsoGroup.position.set(0, 0.72, 0);
@@ -123,7 +137,7 @@ export class PlayerController {
     torsoMesh.position.y = 0.34;
     this.torsoGroup.add(torsoMesh);
 
-    // Tactical backpack
+    // Tactical backpack on back (-Z; character faces +Z)
     const packMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.42, 0.5, 0.22)), packMat);
     packMesh.position.set(0, 0.36, -0.24);
     this.torsoGroup.add(packMesh);
@@ -136,35 +150,56 @@ export class PlayerController {
     hairMesh.position.set(0, 0.99, -0.02);
     this.torsoGroup.add(hairMesh);
 
+    // Character faces +Z; anatomical LEFT is +X, anatomical RIGHT is -X
     const armGeo = addGeo(new THREE.BoxGeometry(0.17, 0.54, 0.17));
-    this.leftArmGroup.position.set(-0.35, 0.56, 0);
+    this.leftArmGroup.position.set(0.35, 0.56, 0);
     const leftArmMesh = new THREE.Mesh(armGeo, jacketMat);
-    leftArmMesh.position.set(0.08, -0.18, 0.16);
-    leftArmMesh.rotation.set(-1.15, 0, 0.35);
+    leftArmMesh.position.set(-0.08, -0.18, 0.16);
+    leftArmMesh.rotation.set(-1.15, 0, -0.35);
     this.leftArmGroup.add(leftArmMesh);
     this.torsoGroup.add(this.leftArmGroup);
 
-    this.rightArmGroup.position.set(0.34, 0.56, 0);
+    this.rightArmGroup.position.set(-0.34, 0.56, 0);
     const rightArmMesh = new THREE.Mesh(armGeo, jacketMat);
-    rightArmMesh.position.set(-0.04, -0.16, 0.18);
+    rightArmMesh.position.set(0.04, -0.16, 0.18);
     rightArmMesh.rotation.x = -1.3;
     this.rightArmGroup.add(rightArmMesh);
 
-    // Pistol & Rifle meshes
+    // Pistol & Rifle meshes held in the anatomical right hand
     this.pistolMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.08, 0.13, 0.34)), gunMat);
-    this.pistolMesh.position.set(-0.1, -0.06, 0.42);
+    this.pistolMesh.position.set(0.1, -0.06, 0.42);
+    this.pistolMuzzleAnchor.name = 'muzzleAnchor';
+    this.pistolMuzzleAnchor.position.set(0, 0.02, 0.18);
+    this.pistolEjectAnchor.name = 'ejectAnchor';
+    this.pistolEjectAnchor.position.set(-0.055, 0.04, 0.02);
+    this.pistolMesh.add(this.pistolMuzzleAnchor, this.pistolEjectAnchor);
 
     this.rifleMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.1, 0.14, 0.78)), gunMat);
-    this.rifleMesh.position.set(-0.1, -0.06, 0.52);
+    this.rifleMesh.position.set(0.1, -0.06, 0.52);
     this.rifleMesh.visible = false;
+    this.rifleMuzzleAnchor.name = 'muzzleAnchor';
+    this.rifleMuzzleAnchor.position.set(0, 0.02, 0.4);
+    this.rifleEjectAnchor.name = 'ejectAnchor';
+    this.rifleEjectAnchor.position.set(-0.065, 0.04, -0.02);
+    this.rifleMesh.add(this.rifleMuzzleAnchor, this.rifleEjectAnchor);
 
-    this.muzzleFlashMesh = new THREE.Mesh(addGeo(new THREE.OctahedronGeometry(0.16, 0)), flashMat);
-    this.muzzleFlashMesh.visible = false;
+    const flashGeo = addGeo(new THREE.OctahedronGeometry(0.15, 0));
+    this.pistolFlashMesh = new THREE.Mesh(flashGeo, flashMat);
+    this.pistolFlashMesh.position.set(0, 0, 0.06);
+    this.pistolFlashMesh.visible = false;
+    this.pistolMuzzleAnchor.add(this.pistolFlashMesh);
 
-    this.rightArmGroup.add(this.pistolMesh, this.rifleMesh, this.muzzleFlashMesh);
+    this.rifleFlashMesh = new THREE.Mesh(flashGeo, flashMat);
+    this.rifleFlashMesh.position.set(0, 0, 0.07);
+    this.rifleFlashMesh.visible = false;
+    this.rifleMuzzleAnchor.add(this.rifleFlashMesh);
+
+    this.rightArmGroup.add(this.pistolMesh, this.rifleMesh);
     this.torsoGroup.add(this.rightArmGroup);
 
     this.root.position.set(this.x, 0, this.z);
+    this.applyVisualPose(0);
+    this.readActiveWeaponAnchors();
   }
 
   resetForNewMap(spawnX: number, spawnZ: number, spawnYaw: number, settings: GameSettings): void {
@@ -181,9 +216,15 @@ export class PlayerController {
     this.reloading = false;
     this.reloadTimer = 0;
     this.reloadLower = 0;
+    this.muzzleFlashTimer = 0;
+    this.barrelSmokeTimer = 0;
+    this.recoilKickArm = 0;
     this.cryoCharges = this.maxCryoCharges;
     this.cryoRechargeTimer = 0;
+    this.ownLowCoverIds.clear();
     this.root.position.set(this.x, 0, this.z);
+    this.applyVisualPose(0);
+    this.readActiveWeaponAnchors();
   }
 
   switchWeapon(next: WeaponId): void {
@@ -194,6 +235,8 @@ export class PlayerController {
     this.reloadLower = 0.35;
     this.pistolMesh.visible = next === 'pistol';
     this.rifleMesh.visible = next === 'rifle';
+    this.pistolFlashMesh.visible = false;
+    this.rifleFlashMesh.visible = false;
     this.currentSpread = Math.max(this.currentSpread, WEAPON_SPECS[next].baseSpread * 1.8);
   }
 
@@ -203,13 +246,11 @@ export class PlayerController {
     this.reloading = true;
     this.reloadDuration = Math.max(0.4, settings.reloadTime);
     this.reloadTimer = this.reloadDuration;
-    // Drop persistent empty magazine onto the ground
-    const dropX = this.x + Math.sin(this.torsoYaw) * 0.32;
-    const dropZ = this.z + Math.cos(this.torsoYaw) * 0.32;
+    this.readActiveWeaponAnchors();
     fx.spawnDroppedMagazine(
-      dropX,
-      1.05 - this.crouchAmount * 0.3,
-      dropZ,
+      this.tmpEjectPos.x,
+      this.tmpEjectPos.y - 0.08,
+      this.tmpEjectPos.z,
       this.weapon,
       this.torsoYaw
     );
@@ -289,12 +330,17 @@ export class PlayerController {
     // 2. Auto-Cover check & Crouch / Peek state
     const coverInfo = spatialHash.queryCoverNear(this.x, this.z, 1.38);
     this.inAutoCover = coverInfo !== null;
-    this.adjacentCoverId = coverInfo ? coverInfo.collider.id : -1;
 
     const wantCrouch = this.manualCrouch || this.inAutoCover;
     const wantPeek = this.inAutoCover && input.firing && !this.reloading;
     this.crouchAmount += ((wantCrouch ? 1 : 0) - this.crouchAmount) * Math.min(1, dt * 11);
     this.peekAmount += ((wantPeek ? 1 : 0) - this.peekAmount) * Math.min(1, dt * 13);
+
+    if (this.inAutoCover || this.crouchAmount < 0.5) {
+      spatialHash.collectAdjacentLowCoverIds(this.x, this.z, 1.65, this.ownLowCoverIds);
+    } else {
+      this.ownLowCoverIds.clear();
+    }
 
     // 3. Movement with collision sliding
     const inLen = Math.hypot(input.moveX, input.moveZ);
@@ -357,36 +403,37 @@ export class PlayerController {
       spec.baseSpread * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread
     );
 
-    // Exponential settle (~0.35s to reach tight settle when holding steady)
     const settleTau = 0.115 / Math.max(0.35, settings.aimSettleSpeed);
     const settleAlpha = 1 - Math.exp(-dt / settleTau);
     this.currentSpread += (desiredSpread - this.currentSpread) * settleAlpha;
 
-    // 6. Firing Logic
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
     this.recoilKickArm *= Math.max(0, 1 - dt * 18);
 
+    // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
+    this.applyVisualPose(speed);
+
+    // 6. Firing Logic
     if (input.firing && !this.reloading && this.fireCooldown <= 0) {
       if (this.ammo[this.weapon] <= 0) {
-        // Empty click automatically initiates tactical reload
         this.startReload(settings, fx);
       } else {
         this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer);
       }
     }
 
-    // 7. Barrel smoke wisps after shots
+    // 7. Barrel smoke wisps after shots (spawned directly from muzzleAnchor)
     if (this.barrelSmokeTimer > 0) {
       this.barrelSmokeTimer = Math.max(0, this.barrelSmokeTimer - dt);
       this.barrelSmokeAccum += dt;
       if (this.barrelSmokeAccum >= 0.09) {
         this.barrelSmokeAccum = 0;
-        const mPos = this.getMuzzleWorldPos(spec);
+        this.readActiveWeaponAnchors();
         fx.spawnSmoke(
-          mPos.x,
-          mPos.y,
-          mPos.z,
+          this.tmpMuzzlePos.x,
+          this.tmpMuzzlePos.y,
+          this.tmpMuzzlePos.z,
           (Math.random() - 0.5) * 0.28,
           0.55 + Math.random() * 0.25,
           (Math.random() - 0.5) * 0.28,
@@ -417,22 +464,57 @@ export class PlayerController {
         0.85
       );
     }
-
-    // 9. Apply articulated 3D pose
-    this.applyVisualPose(speed);
   }
 
-  private getMuzzleWorldPos(spec: (typeof WEAPON_SPECS)['pistol']) {
-    const fwdX = Math.sin(this.torsoYaw);
-    const fwdZ = Math.cos(this.torsoYaw);
-    const rightX = -fwdZ;
-    const rightZ = fwdX;
-    const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
-    return {
-      x: this.x + fwdX * spec.muzzleOffsetForward + rightX * spec.muzzleOffsetRight,
-      y: spec.muzzleHeight - effectiveCrouch * 0.32,
-      z: this.z + fwdZ * spec.muzzleOffsetForward + rightZ * spec.muzzleOffsetRight
-    };
+  private readActiveWeaponAnchors(): void {
+    const weaponMesh = this.weapon === 'rifle' ? this.rifleMesh : this.pistolMesh;
+    const muzzleAnchor = this.weapon === 'rifle' ? this.rifleMuzzleAnchor : this.pistolMuzzleAnchor;
+    const ejectAnchor = this.weapon === 'rifle' ? this.rifleEjectAnchor : this.pistolEjectAnchor;
+
+    weaponMesh.updateWorldMatrix(true, true);
+
+    muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+    muzzleAnchor.getWorldQuaternion(this.tmpQuat);
+    this.tmpBarrelFwd.set(0, 0, 1).applyQuaternion(this.tmpQuat);
+    this.tmpBarrelFwd.y = 0;
+    if (this.tmpBarrelFwd.lengthSq() > 1e-6) {
+      this.tmpBarrelFwd.normalize();
+    } else {
+      this.tmpBarrelFwd.set(Math.sin(this.torsoYaw), 0, Math.cos(this.torsoYaw));
+    }
+
+    ejectAnchor.getWorldPosition(this.tmpEjectPos);
+    ejectAnchor.getWorldQuaternion(this.tmpQuat);
+    this.tmpEjectDir.set(-1, 0, 0).applyQuaternion(this.tmpQuat);
+    this.tmpEjectDir.y = 0;
+    if (this.tmpEjectDir.lengthSq() > 1e-6) {
+      this.tmpEjectDir.normalize();
+    } else {
+      this.tmpEjectDir.set(-Math.cos(this.torsoYaw), 0, Math.sin(this.torsoYaw));
+    }
+
+    this.lastMuzzleWorld.x = this.tmpMuzzlePos.x;
+    this.lastMuzzleWorld.y = this.tmpMuzzlePos.y;
+    this.lastMuzzleWorld.z = this.tmpMuzzlePos.z;
+    this.lastEjectWorld.x = this.tmpEjectPos.x;
+    this.lastEjectWorld.y = this.tmpEjectPos.y;
+    this.lastEjectWorld.z = this.tmpEjectPos.z;
+  }
+
+  private updateWeaponArmAndFlash(): void {
+    this.rightArmGroup.rotation.x =
+      this.reloadLower * 0.72 - this.recoilKickArm * (this.weapon === 'rifle' ? 0.22 : 0.32);
+    this.leftArmGroup.rotation.x = this.reloadLower * 0.65;
+
+    const showFlash = this.muzzleFlashTimer > 0;
+    this.pistolFlashMesh.visible = showFlash && this.weapon === 'pistol';
+    this.rifleFlashMesh.visible = showFlash && this.weapon === 'rifle';
+    if (showFlash) {
+      const flashMesh = this.weapon === 'rifle' ? this.rifleFlashMesh : this.pistolFlashMesh;
+      const s = 0.75 + Math.random() * 0.55;
+      flashMesh.scale.set(s, s, s * 1.4);
+      flashMesh.rotation.z = Math.random() * Math.PI;
+    }
   }
 
   private fireShot(
@@ -450,35 +532,38 @@ export class PlayerController {
     this.barrelSmokeTimer = 1.45;
     this.recoilKickArm = 1.0;
 
+    // Sync arm recoil & flash transforms, then compute world matrices directly from gun-hand anchors
+    this.updateWeaponArmAndFlash();
+    this.readActiveWeaponAnchors();
+
     const fireYaw = this.torsoYaw + (Math.random() - 0.5) * 2 * this.currentSpread;
     const dirX = Math.sin(fireYaw);
     const dirZ = Math.cos(fireYaw);
-    const rightX = -dirZ;
-    const rightZ = dirX;
 
-    const muzzle = this.getMuzzleWorldPos(spec);
+    const mx = this.tmpMuzzlePos.x;
+    const my = this.tmpMuzzlePos.y;
+    const mz = this.tmpMuzzlePos.z;
+    const ex = this.tmpEjectPos.x;
+    const ey = this.tmpEjectPos.y;
+    const ez = this.tmpEjectPos.z;
+    const ejectDirX = this.tmpEjectDir.x;
+    const ejectDirZ = this.tmpEjectDir.z;
+    const barrelFwdX = this.tmpBarrelFwd.x;
+    const barrelFwdZ = this.tmpBarrelFwd.z;
 
     // Directional camera kickback directly opposite firing vector
     renderer.addDirectionalKick(-dirX, -dirZ, spec.kickStrength * settings.cameraKickback);
 
-    // Pooled muzzle light + shell casing + muzzle smoke
-    fx.triggerPointLight(muzzle.x, muzzle.y + 0.1, muzzle.z, 0xffd284, 5.4, 0.065);
-    fx.spawnShellCasing(
-      muzzle.x - dirX * 0.35,
-      muzzle.y + 0.05,
-      muzzle.z - dirZ * 0.35,
-      rightX,
-      rightZ,
-      dirX,
-      dirZ
-    );
+    // Pooled muzzle light + brass shell casing from ejectAnchor + muzzle smoke from muzzleAnchor
+    fx.triggerPointLight(mx, my + 0.06, mz, 0xffd284, 5.4, 0.065);
+    fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ);
     fx.spawnSmoke(
-      muzzle.x,
-      muzzle.y,
-      muzzle.z,
-      dirX * 1.4,
+      mx,
+      my,
+      mz,
+      barrelFwdX * 1.4,
       0.35,
-      dirZ * 1.4,
+      barrelFwdZ * 1.4,
       0.18,
       0xbfc7cc,
       0.42,
@@ -489,24 +574,59 @@ export class PlayerController {
     this.bloomSpread = Math.min(spec.maxSpread, this.bloomSpread + spec.recoilBloom);
 
     // Alert nearby enemies on gunfire
-    enemies.alertNearby(this.x, this.z, 24);
+    enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
 
-    // Raycast against world geometry (ignore immediate adjacent low cover while peeking over it)
-    const ignoreId = this.peekAmount > 0.25 ? this.adjacentCoverId : -1;
-    const worldHit = spatialHash.raycast2D(
+    // Height-aware raycasts:
+    // 1) High cover (walls, tree trunks, car cabins, tall stacked crates)
+    const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
+    const maxHighDist = highHit ? highHit.dist : spec.range;
+
+    // 2) Low cover, ignoring all adjacent low cover when standing or peeking over own cover
+    const ignoreSet =
+      this.inAutoCover || this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
+    const lowHit = spatialHash.raycast2D(
       this.x,
       this.z,
       dirX,
       dirZ,
-      spec.range,
-      ignoreId,
-      false
+      maxHighDist,
+      -1,
+      false,
+      ignoreSet
     );
-    const maxEnemyDist = worldHit ? worldHit.dist : spec.range;
-    const enemyHit = enemies.raycastEnemies(this.x, this.z, dirX, dirZ, maxEnemyDist);
+
+    // 3) Enemies: standing enemies behind low cover are exposed; crouched enemies behind low cover are shielded
+    const enemyHit = enemies.raycastEnemiesHeightAware(
+      this.x,
+      this.z,
+      dirX,
+      dirZ,
+      maxHighDist,
+      lowHit
+    );
+
+    const resolvedEndDist = enemyHit
+      ? enemyHit.dist
+      : lowHit
+        ? lowHit.dist
+        : highHit
+          ? highHit.dist
+          : spec.range;
+    enemies.notifyShotNearMiss(
+      this.x,
+      this.z,
+      dirX,
+      dirZ,
+      resolvedEndDist,
+      enemyHit ? enemyHit.enemy.id : -1,
+      settings
+    );
 
     if (enemyHit) {
-      fx.spawnTracer(muzzle.x, muzzle.y, muzzle.z, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
+      const dot = (enemyHit.hitX - mx) * dirX + (enemyHit.hitZ - mz) * dirZ;
+      const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+      const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+      fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
       enemies.applyHit(
         enemyHit.enemy,
         enemyHit.hitX,
@@ -524,9 +644,18 @@ export class PlayerController {
       return;
     }
 
+    const worldHit = lowHit ?? highHit;
     if (worldHit) {
-      const hy = worldHit.collider.heightType === 'low' ? 0.78 : muzzle.y;
-      fx.spawnTracer(muzzle.x, muzzle.y, muzzle.z, worldHit.x, hy, worldHit.z);
+      const hy =
+        worldHit.collider.heightType === 'low'
+          ? Math.min(worldHit.collider.topY * 0.82, my)
+          : my;
+      const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
+      if (dot > 0.15) {
+        fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
+      } else {
+        fx.spawnTracer(this.x + dirX * 0.25, my, this.z + dirZ * 0.25, worldHit.x, hy, worldHit.z);
+      }
 
       const kind = worldHit.collider.kind;
       if (kind === 'car') {
@@ -540,18 +669,10 @@ export class PlayerController {
         fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
         fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
       } else {
-        // Concrete/crates/barriers
         fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xa8adaf, 0.9);
       }
     } else {
-      fx.spawnTracer(
-        muzzle.x,
-        muzzle.y,
-        muzzle.z,
-        muzzle.x + dirX * spec.range,
-        muzzle.y,
-        muzzle.z + dirZ * spec.range
-      );
+      fx.spawnTracer(mx, my, mz, mx + dirX * spec.range, my, mz + dirZ * spec.range);
     }
   }
 
@@ -568,19 +689,7 @@ export class PlayerController {
     this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3;
     this.torsoGroup.rotation.x = effectiveCrouch * 0.24 + this.reloadLower * 0.16;
 
-    // Right arm gun recoil + reload lowering
-    this.rightArmGroup.rotation.x =
-      this.reloadLower * 0.72 - this.recoilKickArm * (this.weapon === 'rifle' ? 0.22 : 0.32);
-    this.leftArmGroup.rotation.x = this.reloadLower * 0.65;
-
-    const flashPosZ = this.weapon === 'rifle' ? 0.94 : 0.62;
-    this.muzzleFlashMesh.position.set(-0.1, -0.05, flashPosZ);
-    this.muzzleFlashMesh.visible = this.muzzleFlashTimer > 0;
-    if (this.muzzleFlashTimer > 0) {
-      const s = 0.75 + Math.random() * 0.55;
-      this.muzzleFlashMesh.scale.set(s, s, s * 1.4);
-      this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
-    }
+    this.updateWeaponArmAndFlash();
   }
 
   getBarrelPointAtDistance(dist: number): { x: number; y: number; z: number } {

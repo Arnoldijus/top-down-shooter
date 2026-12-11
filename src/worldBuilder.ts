@@ -3,6 +3,7 @@ import { bakeGroundTexture, getMaterialTextureSet } from './textures';
 import { SpatialHash } from './spatialHash';
 import {
   CarPlacement,
+  EnemyCanopyTarget,
   GameSettings,
   PropArchetype,
   TreePlacement,
@@ -99,8 +100,10 @@ export interface BuiltWorld {
     reticleZ: number,
     camDirX: number,
     camDirZ: number,
+    combatEnemies: ReadonlyArray<EnemyCanopyTarget>,
     settings: GameSettings
   ) => void;
+  getFadedTreeCount: () => number;
   hitCar: (
     carIdx: number,
     hitX: number,
@@ -734,9 +737,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   group.add(treeTrunkMesh, broadCanopyMesh, coniferCanopyMesh);
 
-  // Pre-allocated transparent Canopy Occlusion Fade proxy pool (only active for 1-3 overlapping trees)
+  // Pre-allocated transparent Canopy Occlusion Fade proxy pool (active for overlapping player/enemy trees)
   const canopyProxies: CanopyFadeProxy[] = [];
-  for (let p = 0; p < 8; p++) {
+  for (let p = 0; p < 24; p++) {
     const pGroup = new THREE.Group();
     pGroup.visible = false;
     const bMat = trackMat(
@@ -898,6 +901,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   // Per-frame active canopy query buffers (zero allocation)
   const overlapIds: number[] = [];
+  const overlapSet = new Set<number>();
   const activeFadingSet = new Set<number>();
 
   const updateTrees = (
@@ -908,6 +912,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     reticleZ: number,
     camDirX: number,
     camDirZ: number,
+    combatEnemies: ReadonlyArray<EnemyCanopyTarget>,
     curSettings: GameSettings
   ) => {
     let trunksDirty = false;
@@ -925,14 +930,25 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
 
     overlapIds.length = 0;
+    overlapSet.clear();
     // Check player footprint, camera-to-player sightline corridor, and aim reticle footprint
     spatialHash.queryCanopies(playerX, playerZ, 1.4, overlapIds);
     spatialHash.queryCanopies(playerX + camDirX * 3.0, playerZ + camDirZ * 3.0, 2.2, overlapIds);
     spatialHash.queryCanopies(playerX + camDirX * 6.0, playerZ + camDirZ * 6.0, 2.4, overlapIds);
     spatialHash.queryCanopies(reticleX, reticleZ, 1.25, overlapIds);
 
+    // Also fade canopies overlapping alerted, aiming, or firing enemies within combat range
+    for (let i = 0; i < combatEnemies.length; i++) {
+      const e = combatEnemies[i];
+      spatialHash.queryCanopies(e.x, e.z, 1.5, overlapIds);
+      spatialHash.queryCanopies(e.x + camDirX * 3.0, e.z + camDirZ * 3.0, 2.0, overlapIds);
+      spatialHash.queryCanopies(e.x + camDirX * 5.8, e.z + camDirZ * 5.8, 2.2, overlapIds);
+    }
+
     for (let i = 0; i < overlapIds.length; i++) {
-      activeFadingSet.add(overlapIds[i]);
+      const cid = overlapIds[i];
+      overlapSet.add(cid);
+      activeFadingSet.add(cid);
     }
 
     const fadeRate = dt * 9.5;
@@ -943,7 +959,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         continue;
       }
 
-      const isOverlapped = overlapIds.includes(id);
+      const isOverlapped = overlapSet.has(id);
       const targetOpacity = isOverlapped ? curSettings.canopyFadeOpacity : 1.0;
       const prevOpacity = ts.fadeOpacity;
       ts.fadeOpacity += (targetOpacity - ts.fadeOpacity) * Math.min(1, fadeRate);
@@ -990,6 +1006,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     if (trunksDirty) treeTrunkMesh.instanceMatrix.needsUpdate = true;
     if (broadDirty) broadCanopyMesh.instanceMatrix.needsUpdate = true;
     if (coniferDirty) coniferCanopyMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  const getFadedTreeCount = () => {
+    let count = 0;
+    for (const id of activeFadingSet) {
+      const ts = treeStates[id];
+      if (ts && ts.fadeOpacity < 0.9) count++;
+    }
+    return count;
   };
 
   const hitTree = (treeIdx: number, dirX: number, dirZ: number) => {
@@ -1116,6 +1141,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     lastTreeHeightScale,
     updateGrassDensity,
     updateTrees,
+    getFadedTreeCount,
     hitCar,
     hitTree,
     updateCars,

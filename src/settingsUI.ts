@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS, GameSettings } from './types';
 
-type TabKey = 'gunplay' | 'world' | 'camera';
+type TabKey = 'gunplay' | 'ai' | 'world' | 'camera';
 
 interface SliderDef {
   key: keyof GameSettings;
@@ -69,6 +69,24 @@ const TAB_SLIDERS: Record<TabKey, SliderDef[]> = {
       max: 2.5,
       step: 0.05,
       format: (v) => `${v.toFixed(2)}s`
+    }
+  ],
+  ai: [
+    {
+      key: 'enemyAccuracy',
+      label: 'Enemy Accuracy (Spread)',
+      min: 0.25,
+      max: 1.8,
+      step: 0.05,
+      format: (v) => `${Math.round(v * 100)}%`
+    },
+    {
+      key: 'enemyCourage',
+      label: 'Enemy Courage / Morale',
+      min: 0.25,
+      max: 2.0,
+      step: 0.05,
+      format: (v) => `${Math.round(v * 100)}%`
     }
   ],
   world: [
@@ -263,9 +281,11 @@ export class SettingsUI {
     note.textContent =
       this.activeTab === 'world'
         ? 'Map Size Scale rebuilds the procedural world. Grass Density, Tree Height, and Canopy Fade update live.'
-        : this.activeTab === 'gunplay'
-          ? 'Pistol turns faster than Rifle; rapid turns or movement bloom spread before settling over ~0.35s.'
-          : 'Camera Look-Ahead shifts view subtly toward mouse aim; Kickback nudges opposite shot direction.';
+        : this.activeTab === 'ai'
+          ? 'Accuracy tightens or widens enemy bullet spread. Courage controls resistance to suppression and flanking vs fallback.'
+          : this.activeTab === 'gunplay'
+            ? 'Pistol turns faster than Rifle; rapid turns or movement bloom spread before settling over ~0.35s.'
+            : 'Camera Look-Ahead shifts view subtly toward mouse aim; Kickback nudges opposite shot direction.';
     this.body.appendChild(note);
   }
 }
