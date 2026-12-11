@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Quarantine Sector // Tactical 2.5D</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231b2024'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23c7a45b' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="game-root">
+      <div id="canvas-mount"></div>
+
+      <!-- Top-left WebGL diagnostic badge -->
+      <div id="diag-badge" aria-live="polite">
+        <div class="diag-row">
+          <span id="diag-webgl-dot" class="dot ok"></span>
+          <span id="diag-webgl-text">WebGL OK</span>
+          <span class="sep">|</span>
+          <span id="diag-fps">60 FPS</span>
+          <span class="sep">|</span>
+          <span id="diag-counts">0 bodies · 0 fx</span>
+        </div>
+        <div id="diag-error" class="diag-error hidden"></div>
+      </div>
+
+      <!-- Top-center current sub-area indicator -->
+      <div id="hud-subarea">
+        <span id="subarea-label">QUARANTINE CHECKPOINT</span>
+        <span id="enemy-remaining">HOSTILES: 0</span>
+      </div>
+
+      <!-- Bottom-left tactical control hints -->
+      <div id="hud-hints">
+        WASD Move · LMB Fire · RMB/G Cryo · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
+      </div>
+
+      <!-- Bottom-right minimal weapon, ammo & cryo HUD -->
+      <div id="hud-ammo">
+        <div class="ammo-status-row">
+          <span id="cover-badge" class="cover-badge hidden">COVER</span>
+          <span id="weapon-name">PISTOL</span>
+        </div>
+        <div class="ammo-count-row">
+          <span id="ammo-current">8</span>
+          <span class="ammo-slash">/</span>
+          <span id="ammo-max">8</span>
+        </div>
+        <div id="reload-bar-track" class="reload-track">
+          <div id="reload-bar-fill" class="reload-fill"></div>
+        </div>
+        <div class="cryo-row">
+          <span class="cryo-label">CRYO</span>
+          <div id="cryo-pips" class="cryo-pips">
+            <span class="cryo-pip ready"></span>
+            <span class="cryo-pip ready"></span>
+            <span class="cryo-pip ready"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dynamic low-latency aim reticle + barrel lag indicator -->
+      <div id="reticle-layer">
+        <svg id="reticle-svg" width="160" height="160" viewBox="-80 -80 160 160">
+          <!-- Instant mouse center dot -->
+          <circle id="reticle-dot" cx="0" cy="0" r="2.2" />
+          <!-- Expanding / settling spread brackets -->
+          <line id="ret-top" x1="0" y1="-14" x2="0" y2="-6" />
+          <line id="ret-bottom" x1="0" y1="6" x2="0" y2="14" />
+          <line id="ret-left" x1="-14" y1="0" x2="-6" y2="0" />
+          <line id="ret-right" x1="6" y1="0" x2="14" y2="0" />
+          <!-- Reload ring -->
+          <circle id="reticle-reload-ring" cx="0" cy="0" r="18" class="hidden" />
+        </svg>
+        <div id="barrel-marker" title="Weapon Barrel Alignment"></div>
+      </div>
+
+      <!-- Tabbed J-Key Engine Settings Panel -->
+      <div id="settings-panel" class="hidden" role="dialog" aria-label="Engine Settings">
+        <div class="settings-header">
+          <div class="settings-title">
+            <span>ENGINE TUNING</span>
+            <span class="settings-keycap">J</span>
+          </div>
+          <div class="settings-actions">
+            <button id="btn-regen-map" type="button" class="action-btn">Regenerate Map (N)</button>
+            <button id="btn-reset-settings" type="button" class="action-btn subtle">Reset</button>
+            <button id="btn-close-settings" type="button" class="close-btn" aria-label="Close">×</button>
+          </div>
+        </div>
+        <div class="settings-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="gunplay" role="tab">Gunplay</button>
+          <button type="button" class="tab-btn" data-tab="world" role="tab">World</button>
+          <button type="button" class="tab-btn" data-tab="camera" role="tab">Camera &amp; FX</button>
+        </div>
+        <div id="settings-body" class="settings-body"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

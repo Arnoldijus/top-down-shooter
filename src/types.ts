@@ -1,0 +1,259 @@
+export const enum SurfaceType {
+  VOID = 0,
+  DIRT = 1,
+  ASPHALT = 2,
+  TILE = 3
+}
+
+export type SubAreaId =
+  | 'road_checkpoint'
+  | 'sunken_plaza'
+  | 'parking_yard'
+  | 'wooded_edge'
+  | 'alley_cutthrough';
+
+export type WeaponId = 'pistol' | 'rifle';
+
+export type ColliderHeight = 'low' | 'high' | 'boundary';
+export type ColliderKind = 'prop' | 'car' | 'tree' | 'wall' | 'curb';
+
+export interface ColliderBox {
+  id: number;
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  cos: number;
+  sin: number;
+  heightType: ColliderHeight;
+  kind: ColliderKind;
+  refIndex: number;
+}
+
+export type CarArchetype = 'sedan' | 'hatchback' | 'van' | 'pickup';
+export type TreeArchetype = 'broadleaf' | 'conifer' | 'multitrunk' | 'dead';
+export type PropArchetype =
+  | 'wood_crate'
+  | 'pallet'
+  | 'mil_case'
+  | 'plastic_bin'
+  | 'drum_barrier';
+
+export interface CarPlacement {
+  id: number;
+  archetype: CarArchetype;
+  x: number;
+  z: number;
+  yaw: number;
+  halfW: number;
+  halfL: number;
+  colorHex: number;
+  subArea: SubAreaId;
+}
+
+export interface TreePlacement {
+  id: number;
+  archetype: TreeArchetype;
+  x: number;
+  z: number;
+  yaw: number;
+  height: number;
+  trunkRadius: number;
+  canopyRadius: number;
+  canopyFullness: number;
+  canopyColor: number;
+  barkColor: number;
+  inTreePit: boolean;
+}
+
+export interface PropPlacement {
+  id: number;
+  archetype: PropArchetype;
+  variantIndex: number;
+  x: number;
+  z: number;
+  yaw: number;
+  w: number;
+  h: number;
+  d: number;
+  stackedTop: boolean;
+  colorHex: number;
+  subArea: SubAreaId;
+}
+
+export interface WallSegment {
+  x: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  yaw: number;
+  colorHex: number;
+  kind: 'ruin' | 'curb' | 'planter' | 'rubble';
+}
+
+export interface GrassPlacement {
+  x: number;
+  z: number;
+  yaw: number;
+  scale: number;
+  colorHex: number;
+}
+
+export interface EnemySpawn {
+  x: number;
+  z: number;
+  yaw: number;
+  armored: boolean;
+  weapon: WeaponId;
+  subArea: SubAreaId;
+  coverX: number;
+  coverZ: number;
+  hasCover: boolean;
+}
+
+export interface EcologicalAudit {
+  carsTotal: number;
+  carsOnAsphalt: number;
+  treesTotal: number;
+  treesOnDirt: number;
+  grassTotal: number;
+  grassOnDirt: number;
+  treeVariantsCount: number;
+  propVariantsCount: number;
+  carArchetypesCount: number;
+}
+
+export interface WorldGrid {
+  seed: number;
+  gridSize: number;
+  cellSize: number;
+  worldSize: number;
+  halfWorld: number;
+  surfaces: Uint8Array;
+  subAreas: Uint8Array;
+  roadDirX: Float32Array;
+  roadDirZ: Float32Array;
+  clearPath: Uint8Array;
+  treePits: Array<{ x: number; z: number; halfSize: number }>;
+  parkingStalls: Array<{ x: number; z: number; yaw: number }>;
+  roadMarkings: Array<{
+    kind: 'dash' | 'stop' | 'stall' | 'crosswalk';
+    x: number;
+    z: number;
+    yaw: number;
+    len: number;
+    wid: number;
+  }>;
+  cars: CarPlacement[];
+  trees: TreePlacement[];
+  props: PropPlacement[];
+  walls: WallSegment[];
+  grass: GrassPlacement[];
+  colliders: ColliderBox[];
+  playerSpawn: { x: number; z: number; yaw: number };
+  enemySpawns: EnemySpawn[];
+  audit: EcologicalAudit;
+}
+
+export interface GameSettings {
+  mapSizeScale: number;
+  cameraLookAhead: number;
+  pistolTurnSpeed: number;
+  rifleTurnSpeed: number;
+  hitFlinchForce: number;
+  cameraKickback: number;
+  aimSettleSpeed: number;
+  pistolMagSize: number;
+  rifleMagSize: number;
+  reloadTime: number;
+  dirtGrassDensity: number;
+  treeHeightScale: number;
+  canopyFadeOpacity: number;
+  renderHeight: number;
+  showBarrelLead: boolean;
+}
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  mapSizeScale: 1.0,
+  cameraLookAhead: 2.8,
+  pistolTurnSpeed: 10.5,
+  rifleTurnSpeed: 5.0,
+  hitFlinchForce: 1.0,
+  cameraKickback: 1.0,
+  aimSettleSpeed: 1.0,
+  pistolMagSize: 8,
+  rifleMagSize: 20,
+  reloadTime: 1.4,
+  dirtGrassDensity: 1.0,
+  treeHeightScale: 1.0,
+  canopyFadeOpacity: 0.25,
+  renderHeight: 360,
+  showBarrelLead: true
+};
+
+export interface WeaponSpec {
+  id: WeaponId;
+  label: string;
+  fireInterval: number;
+  damage: number;
+  armorDamage: number;
+  baseSpread: number;
+  maxSpread: number;
+  moveSpreadFactor: number;
+  turnSpreadFactor: number;
+  recoilBloom: number;
+  kickStrength: number;
+  knockback: number;
+  range: number;
+  muzzleOffsetForward: number;
+  muzzleOffsetRight: number;
+  muzzleHeight: number;
+}
+
+export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
+  pistol: {
+    id: 'pistol',
+    label: 'PISTOL',
+    fireInterval: 0.24,
+    damage: 34,
+    armorDamage: 24,
+    baseSpread: 0.014,
+    maxSpread: 0.145,
+    moveSpreadFactor: 0.036,
+    turnSpreadFactor: 0.065,
+    recoilBloom: 0.038,
+    kickStrength: 0.24,
+    knockback: 0.52,
+    range: 42,
+    muzzleOffsetForward: 0.68,
+    muzzleOffsetRight: 0.18,
+    muzzleHeight: 1.24
+  },
+  rifle: {
+    id: 'rifle',
+    label: 'RIFLE',
+    fireInterval: 0.145,
+    damage: 29,
+    armorDamage: 26,
+    baseSpread: 0.011,
+    maxSpread: 0.175,
+    moveSpreadFactor: 0.048,
+    turnSpreadFactor: 0.095,
+    recoilBloom: 0.028,
+    kickStrength: 0.34,
+    knockback: 0.64,
+    range: 52,
+    muzzleOffsetForward: 0.94,
+    muzzleOffsetRight: 0.21,
+    muzzleHeight: 1.2
+  }
+};
+
+export const SUBAREA_NAMES: Record<SubAreaId, string> = {
+  road_checkpoint: 'QUARANTINE CHECKPOINT',
+  sunken_plaza: 'SUNKEN TILED PLAZA',
+  parking_yard: 'LOADING & PARKING YARD',
+  wooded_edge: 'OVERGROWN FOOTPATH',
+  alley_cutthrough: 'COLLAPSED ALLEYWAY'
+};
