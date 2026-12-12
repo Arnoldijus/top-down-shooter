@@ -234,6 +234,16 @@ export class PixelRenderer {
     out.y = (-this.hitVec.y * 0.5 + 0.5) * h;
   }
 
+  isWorldPointOnScreen(wx: number, wy: number, wz: number, ndcMargin = 0.96): boolean {
+    this.hitVec.set(wx, wy, wz).project(this.camera);
+    return (
+      this.hitVec.z >= -1 &&
+      this.hitVec.z <= 1 &&
+      Math.abs(this.hitVec.x) <= ndcMargin &&
+      Math.abs(this.hitVec.y) <= ndcMargin
+    );
+  }
+
   getCamForwardXZ(): { x: number; z: number } {
     return { x: 0, z: 1 };
   }
@@ -244,6 +254,7 @@ export class PixelRenderer {
 
   render(): void {
     if (this.contextLost) return;
+    this.applyCameraTransform();
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.render(this.scene, this.camera);
     this.renderer.setRenderTarget(null);

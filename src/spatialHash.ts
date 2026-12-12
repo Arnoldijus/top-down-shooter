@@ -198,6 +198,7 @@ export class SpatialHash {
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < nearby.length; i++) {
         const c = nearby[i];
+        if (c.isCarCabin) continue;
         const dx = x - c.x;
         const dz = z - c.z;
         // Transform into collider local space
@@ -259,7 +260,8 @@ export class SpatialHash {
     dz: number,
     maxDist: number,
     ignoreLowColliderId = -1,
-    ignoreLowAll = false
+    ignoreLowAll = false,
+    ignoreLowIds?: ReadonlySet<number> | null
   ): RaycastHit | null {
     this.queryStamp++;
     const stamp = this.queryStamp;
@@ -293,7 +295,13 @@ export class SpatialHash {
           this.seenColliderStamp[c.id] = stamp;
 
           if (c.heightType === 'low') {
-            if (ignoreLowAll || c.id === ignoreLowColliderId) continue;
+            if (
+              ignoreLowAll ||
+              c.id === ignoreLowColliderId ||
+              (ignoreLowIds != null && ignoreLowIds.has(c.id))
+            ) {
+              continue;
+            }
           }
 
           const hit = this.intersectRayOBB(ox, oz, dx, dz, c, bestDist);
@@ -319,6 +327,49 @@ export class SpatialHash {
     }
 
     return bestHit;
+  }
+
+  collectAdjacentLowCoverIds(x: number, z: number, radius: number, outIds: Set<number>): void {
+    outIds.clear();
+    const nearby = this.queryRadius(x, z, radius + 2.5, this.scratchColliders);
+    const rSq = radius * radius;
+    for (let i = 0; i < nearby.length; i++) {
+      const c = nearby[i];
+      if (c.heightType !== 'low') continue;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const lx = dx * c.cos + dz * c.sin;
+      const lz = -dx * c.sin + dz * c.cos;
+      const clx = Math.max(-c.halfW, Math.min(c.halfW, lx));
+      const clz = Math.max(-c.halfD, Math.min(c.halfD, lz));
+      const diffX = lx - clx;
+      const diffZ = lz - clz;
+      if (diffX * diffX + diffZ * diffZ <= rSq) {
+        outIds.add(c.id);
+      }
+    }
+  }
+
+  isPointBlocked(x: number, z: number, radius: number): boolean {
+    if (!this.isWalkableCell(x, z)) return true;
+    const nearby = this.queryRadius(x, z, radius + 2.8, this.scratchColliders);
+    const rSq = radius * radius;
+    for (let i = 0; i < nearby.length; i++) {
+      const c = nearby[i];
+      if (c.isCarCabin) continue;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const lx = dx * c.cos + dz * c.sin;
+      const lz = -dx * c.sin + dz * c.cos;
+      const clx = Math.max(-c.halfW, Math.min(c.halfW, lx));
+      const clz = Math.max(-c.halfD, Math.min(c.halfD, lz));
+      const diffX = lx - clx;
+      const diffZ = lz - clz;
+      if (diffX * diffX + diffZ * diffZ < rSq) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private intersectRayOBB(

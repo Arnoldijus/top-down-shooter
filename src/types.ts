@@ -26,8 +26,27 @@ export interface ColliderBox {
   cos: number;
   sin: number;
   heightType: ColliderHeight;
+  topY: number;
   kind: ColliderKind;
   refIndex: number;
+  isCarCabin?: boolean;
+}
+
+export type EnemyAIState =
+  | 'ambient_patrol'
+  | 'ambient_inspect'
+  | 'ambient_social'
+  | 'ambient_pause'
+  | 'seek_cover'
+  | 'cover_duck'
+  | 'cover_peek'
+  | 'flank'
+  | 'fallback'
+  | 'advance_cover';
+
+export interface EnemyCanopyTarget {
+  x: number;
+  z: number;
 }
 
 export type CarArchetype = 'sedan' | 'hatchback' | 'van' | 'pickup';
@@ -172,6 +191,8 @@ export interface GameSettings {
   canopyFadeOpacity: number;
   renderHeight: number;
   showBarrelLead: boolean;
+  enemyAccuracy: number;
+  enemyCourage: number;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -189,7 +210,9 @@ export const DEFAULT_SETTINGS: GameSettings = {
   treeHeightScale: 1.0,
   canopyFadeOpacity: 0.25,
   renderHeight: 360,
-  showBarrelLead: true
+  showBarrelLead: true,
+  enemyAccuracy: 1.0,
+  enemyCourage: 1.0
 };
 
 export interface WeaponSpec {
