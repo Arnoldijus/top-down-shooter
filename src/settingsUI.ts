@@ -69,6 +69,14 @@ const TAB_SLIDERS: Record<TabKey, SliderDef[]> = {
       max: 2.5,
       step: 0.05,
       format: (v) => `${v.toFixed(2)}s`
+    },
+    {
+      key: 'dashCooldown',
+      label: 'Dash Cooldown',
+      min: 4,
+      max: 30,
+      step: 1,
+      format: (v) => `${Math.round(v)}s`
     }
   ],
   ai: [
@@ -91,15 +99,12 @@ const TAB_SLIDERS: Record<TabKey, SliderDef[]> = {
   ],
   world: [
     {
-      key: 'mapSizeScale',
-      label: 'Map Size Scale',
-      min: 0.8,
-      max: 1.25,
-      step: 0.05,
-      format: (v) => {
-        const g = Math.max(84, Math.min(132, Math.round(104 * v)));
-        return `${v.toFixed(2)}x (${g}×${g})`;
-      },
+      key: 'arenaSize',
+      label: 'Arena Size',
+      min: 50,
+      max: 200,
+      step: 5,
+      format: (v) => `${Math.round(v)}×${Math.round(v)}`,
       needsRegen: true
     },
     {
@@ -280,7 +285,7 @@ export class SettingsUI {
     note.className = 'setting-note';
     note.textContent =
       this.activeTab === 'world'
-        ? 'Map Size Scale rebuilds the procedural world. Grass Density, Tree Height, and Canopy Fade update live.'
+        ? 'Arena Size rebuilds Vilnius Town Hall Square. Grass Density, Tree Height, and Canopy Fade update live.'
         : this.activeTab === 'ai'
           ? 'Accuracy tightens or widens enemy bullet spread. Courage controls resistance to suppression and flanking vs fallback.'
           : this.activeTab === 'gunplay'

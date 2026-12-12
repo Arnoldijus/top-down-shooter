@@ -6,7 +6,9 @@ import {
   EnemyCanopyTarget,
   GameSettings,
   PropArchetype,
+  PropPlacement,
   TreePlacement,
+  WallSegment,
   WorldGrid
 } from './types';
 
@@ -27,6 +29,35 @@ export interface CarRuntimeState {
   baseGlassMatrices: THREE.Matrix4[];
   baseHeadlightMatrices: THREE.Matrix4[];
   baseBeamMatrices: THREE.Matrix4[];
+}
+
+interface PropRuntimeState {
+  placement: PropPlacement;
+  hp: number;
+  maxHp: number;
+  destructible: boolean;
+  destroyed: boolean;
+  materialKind: 'wood' | 'plastic' | 'metal' | 'concrete';
+  mesh: THREE.InstancedMesh | null;
+  instanceIndices: number[];
+}
+
+interface OccluderRuntimeState {
+  id: number;
+  seg: WallSegment;
+  isColumn: boolean;
+  mesh: THREE.InstancedMesh;
+  instanceIndex: number;
+  baseMatrix: THREE.Matrix4;
+  fadeOpacity: number;
+  proxySlot: number;
+}
+
+interface OccluderFadeProxy {
+  inUseBy: number;
+  boxMesh: THREE.Mesh;
+  colMesh: THREE.Mesh;
+  mat: THREE.MeshLambertMaterial;
 }
 
 interface CanopyPartSpec {
@@ -103,7 +134,18 @@ export interface BuiltWorld {
     combatEnemies: ReadonlyArray<EnemyCanopyTarget>,
     settings: GameSettings
   ) => void;
+  updateOccluders: (
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    reticleX: number,
+    reticleZ: number,
+    camDirX: number,
+    camDirZ: number,
+    combatEnemies: ReadonlyArray<EnemyCanopyTarget>
+  ) => void;
   getFadedTreeCount: () => number;
+  getFadedOccluderCount: () => number;
   hitCar: (
     carIdx: number,
     hitX: number,
@@ -111,6 +153,10 @@ export interface BuiltWorld {
     dirX: number,
     dirZ: number
   ) => { brokeHeadlights: boolean };
+  hitProp: (
+    propIdx: number,
+    damage: number
+  ) => { kind: 'wood' | 'plastic' | 'metal' | 'concrete'; destroyed: boolean };
   hitTree: (treeIdx: number, dirX: number, dirZ: number) => void;
   updateCars: (
     dt: number,
@@ -148,7 +194,6 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
 }
 
 function createJerseyBarrierGeometry(): THREE.BufferGeometry {
-  // 1x1x1 normalized trapezoidal concrete Jersey barrier profile extruded along X
   const shape = new THREE.Shape();
   shape.moveTo(-0.5, 0);
   shape.lineTo(0.5, 0);
@@ -201,37 +246,245 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const dummy = new THREE.Object3D();
   const tempColor = new THREE.Color();
 
-  // 2. Walls, Planters, and Rubble Mounds
+  // 2. Walls, Town Hall Facade, Columns, Steps, Fountain, Benches & Streetlamps
   const wallGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const wallMat = trackMat(
     new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff })
   );
-  const wallCount = Math.max(1, grid.walls.length);
+  const colGeo = trackGeo(new THREE.CylinderGeometry(0.48, 0.52, 1, 12));
+  const colMat = trackMat(
+    new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff })
+  );
+
+  const boxWallSegs: WallSegment[] = [];
+  const colSegs: WallSegment[] = [];
+  const fountainSegs: WallSegment[] = [];
+  const benchSegs: WallSegment[] = [];
+  const lampSegs: WallSegment[] = [];
+
+  for (const w of grid.walls) {
+    if (w.kind === 'column') colSegs.push(w);
+    else if (w.kind === 'fountain') fountainSegs.push(w);
+    else if (w.kind === 'bench') benchSegs.push(w);
+    else if (w.kind === 'lamp') lampSegs.push(w);
+    else boxWallSegs.push(w);
+  }
+
+  const occluderStates: OccluderRuntimeState[] = [];
+
+  // 2a. Box walls (Town Hall facade, pediment, steps, Old Town buildings, planters)
+  const wallCount = Math.max(1, boxWallSegs.length);
   const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wallCount);
   wallMesh.frustumCulled = false;
 
-  if (grid.walls.length === 0) {
+  if (boxWallSegs.length === 0) {
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
     wallMesh.setMatrixAt(0, dummy.matrix);
     wallMesh.setColorAt(0, tempColor.setHex(0x626769));
   } else {
-    for (let i = 0; i < grid.walls.length; i++) {
-      const w = grid.walls[i];
-      dummy.position.set(w.x, w.h * 0.5, w.z);
+    for (let i = 0; i < boxWallSegs.length; i++) {
+      const w = boxWallSegs[i];
+      dummy.position.set(w.x, (w.yOffset ?? 0) + w.h * 0.5, w.z);
       dummy.rotation.set(0, -w.yaw, 0);
       dummy.scale.set(w.w, w.h, w.d);
       dummy.updateMatrix();
       wallMesh.setMatrixAt(i, dummy.matrix);
       wallMesh.setColorAt(i, tempColor.setHex(w.colorHex));
+
+      if (w.occluder) {
+        const oid = occluderStates.length;
+        occluderStates.push({
+          id: oid,
+          seg: w,
+          isColumn: false,
+          mesh: wallMesh,
+          instanceIndex: i,
+          baseMatrix: dummy.matrix.clone(),
+          fadeOpacity: 1.0,
+          proxySlot: -1
+        });
+        spatialHash.insertOccluder(oid, w.x, w.z, w.w * 0.5, w.d * 0.5, w.yaw);
+      }
     }
   }
   wallMesh.instanceMatrix.needsUpdate = true;
   if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
   group.add(wallMesh);
 
-  // 3. Crates & Urban Props (5 modular archetypes across instanced batches)
-  const propsByArch: Record<PropArchetype, typeof grid.props> = {
+  // 2b. Town Hall Portico Columns (Instanced + Occlusion Fading)
+  const colMesh = new THREE.InstancedMesh(colGeo, colMat, Math.max(1, colSegs.length));
+  colMesh.frustumCulled = false;
+  if (colSegs.length === 0) {
+    dummy.scale.set(0, 0, 0);
+    dummy.updateMatrix();
+    colMesh.setMatrixAt(0, dummy.matrix);
+    colMesh.setColorAt(0, tempColor.setHex(0xd8dce0));
+  } else {
+    for (let i = 0; i < colSegs.length; i++) {
+      const c = colSegs[i];
+      dummy.position.set(c.x, (c.yOffset ?? 0) + c.h * 0.5, c.z);
+      dummy.rotation.set(0, -c.yaw, 0);
+      dummy.scale.set(c.w, c.h, c.d);
+      dummy.updateMatrix();
+      colMesh.setMatrixAt(i, dummy.matrix);
+      colMesh.setColorAt(i, tempColor.setHex(c.colorHex));
+
+      if (c.occluder) {
+        const oid = occluderStates.length;
+        occluderStates.push({
+          id: oid,
+          seg: c,
+          isColumn: true,
+          mesh: colMesh,
+          instanceIndex: i,
+          baseMatrix: dummy.matrix.clone(),
+          fadeOpacity: 1.0,
+          proxySlot: -1
+        });
+        spatialHash.insertOccluder(oid, c.x, c.z, c.w * 0.6, c.d * 0.6, c.yaw);
+      }
+    }
+  }
+  colMesh.instanceMatrix.needsUpdate = true;
+  if (colMesh.instanceColor) colMesh.instanceColor.needsUpdate = true;
+  group.add(colMesh);
+
+  // 2c. Central Low Stone Fountain
+  for (const f of fountainSegs) {
+    const r = f.w * 0.5;
+    const basinGeo = trackGeo(new THREE.CylinderGeometry(r, r * 1.04, f.h, 12));
+    const basinMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: f.colorHex }));
+    const basinMesh = new THREE.Mesh(basinGeo, basinMat);
+    basinMesh.position.set(f.x, f.h * 0.5, f.z);
+    group.add(basinMesh);
+
+    const waterGeo = trackGeo(new THREE.CylinderGeometry(r * 0.84, r * 0.84, 0.08, 12));
+    const waterMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x3b5866 }));
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh.position.set(f.x, f.h - 0.12, f.z);
+    group.add(waterMesh);
+
+    const pedGeo = trackGeo(new THREE.CylinderGeometry(r * 0.24, r * 0.34, 1.25, 8));
+    const pedMesh = new THREE.Mesh(pedGeo, basinMat);
+    pedMesh.position.set(f.x, 0.62, f.z);
+    group.add(pedMesh);
+  }
+
+  // 2d. Wooden/Stone Benches
+  if (benchSegs.length > 0) {
+    const benchMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0xffffff }));
+    const benchMesh = new THREE.InstancedMesh(wallGeo, benchMat, benchSegs.length * 2);
+    benchMesh.frustumCulled = false;
+    let bi = 0;
+    for (const b of benchSegs) {
+      // Seat plank
+      dummy.position.set(b.x, 0.44, b.z);
+      dummy.rotation.set(0, -b.yaw, 0);
+      dummy.scale.set(b.w, 0.14, b.d * 0.72);
+      dummy.updateMatrix();
+      benchMesh.setMatrixAt(bi, dummy.matrix);
+      benchMesh.setColorAt(bi, tempColor.setHex(b.colorHex));
+      bi++;
+
+      // Stone base block
+      dummy.position.set(b.x, 0.2, b.z);
+      dummy.rotation.set(0, -b.yaw, 0);
+      dummy.scale.set(b.w * 0.82, 0.38, b.d * 0.55);
+      dummy.updateMatrix();
+      benchMesh.setMatrixAt(bi, dummy.matrix);
+      benchMesh.setColorAt(bi, tempColor.setHex(0x8a8f94));
+      bi++;
+    }
+    benchMesh.instanceMatrix.needsUpdate = true;
+    if (benchMesh.instanceColor) benchMesh.instanceColor.needsUpdate = true;
+    group.add(benchMesh);
+  }
+
+  // 2e. Period Streetlamps (slender dark-iron posts + warm muted lantern heads)
+  if (lampSegs.length > 0) {
+    const poleGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.13, 1, 6));
+    const poleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2a3036 }));
+    const poleMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampSegs.length);
+    poleMesh.frustumCulled = false;
+
+    const bulbGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.42, 0.32));
+    const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xf4dca4 }));
+    const bulbMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampSegs.length);
+    bulbMesh.frustumCulled = false;
+
+    for (let i = 0; i < lampSegs.length; i++) {
+      const lp = lampSegs[i];
+      dummy.position.set(lp.x, lp.h * 0.5, lp.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, lp.h, 1);
+      dummy.updateMatrix();
+      poleMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(lp.x, lp.h + 0.18, lp.z);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bulbMesh.setMatrixAt(i, dummy.matrix);
+    }
+    poleMesh.instanceMatrix.needsUpdate = true;
+    bulbMesh.instanceMatrix.needsUpdate = true;
+    group.add(poleMesh, bulbMesh);
+  }
+
+  // Occluder Fade Proxy Pool (reusable lightweight transparent proxies for blocking walls/columns)
+  const occluderProxies: OccluderFadeProxy[] = [];
+  const OCCLUDER_PROXY_COUNT = 12;
+  for (let p = 0; p < OCCLUDER_PROXY_COUNT; p++) {
+    const mat = trackMat(
+      new THREE.MeshLambertMaterial({
+        map: texSet.concrete,
+        color: 0xd0d4d8,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false
+      })
+    );
+    const boxMesh = new THREE.Mesh(wallGeo, mat);
+    boxMesh.visible = false;
+    boxMesh.renderOrder = 3;
+    const colProxyMesh = new THREE.Mesh(colGeo, mat);
+    colProxyMesh.visible = false;
+    colProxyMesh.renderOrder = 3;
+    group.add(boxMesh, colProxyMesh);
+    occluderProxies.push({
+      inUseBy: -1,
+      boxMesh,
+      colMesh: colProxyMesh,
+      mat
+    });
+  }
+
+  const syncSingleOccluder = (os: OccluderRuntimeState) => {
+    const useProxy = os.fadeOpacity < 0.99 && os.proxySlot >= 0;
+    if (useProxy) {
+      dummy.position.set(0, -80, 0);
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
+      os.mesh.setMatrixAt(os.instanceIndex, dummy.matrix);
+
+      const proxy = occluderProxies[os.proxySlot];
+      proxy.mat.color.setHex(os.seg.colorHex);
+      proxy.mat.opacity = os.fadeOpacity;
+      const active = os.isColumn ? proxy.colMesh : proxy.boxMesh;
+      const inactive = os.isColumn ? proxy.boxMesh : proxy.colMesh;
+      inactive.visible = false;
+      active.visible = true;
+      active.position.set(os.seg.x, (os.seg.yOffset ?? 0) + os.seg.h * 0.5, os.seg.z);
+      active.rotation.set(0, -os.seg.yaw, 0);
+      active.scale.set(os.seg.w, os.seg.h, os.seg.d);
+    } else {
+      os.mesh.setMatrixAt(os.instanceIndex, os.baseMatrix);
+    }
+  };
+
+  // 3. Crates & Urban Props (Tier 1 Wood/Plastic Crates with 2.5x HP + Clean Concrete Barriers)
+  const propStates: PropRuntimeState[] = new Array(grid.props.length);
+  const propsByArch: Record<PropArchetype, PropPlacement[]> = {
     wood_crate: [],
     pallet: [],
     mil_case: [],
@@ -243,8 +496,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   }
 
   const buildBoxPropBatch = (
-    items: typeof grid.props,
-    tex: THREE.CanvasTexture
+    items: PropPlacement[],
+    tex: THREE.CanvasTexture,
+    matKind: 'wood' | 'plastic' | 'metal',
+    baseHp: number,
+    destructible: boolean
   ) => {
     if (items.length === 0) return;
     let totalBoxes = 0;
@@ -254,12 +510,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     mesh.frustumCulled = false;
     let idx = 0;
     for (const p of items) {
+      const indices: number[] = [];
       dummy.position.set(p.x, p.h * 0.5, p.z);
       dummy.rotation.set(0, -p.yaw, 0);
       dummy.scale.set(p.w, p.h, p.d);
       dummy.updateMatrix();
       mesh.setMatrixAt(idx, dummy.matrix);
       mesh.setColorAt(idx, tempColor.setHex(p.colorHex));
+      indices.push(idx);
       idx++;
 
       if (p.stackedTop) {
@@ -270,20 +528,34 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.updateMatrix();
         mesh.setMatrixAt(idx, dummy.matrix);
         mesh.setColorAt(idx, tempColor.setHex(p.colorHex).offsetHSL(0, 0, -0.04));
+        indices.push(idx);
         idx++;
       }
+
+      // 2.5x Tier 1 durability (~40-60 hits at ~30 dmg/hit => ~1350-1650 HP)
+      const hp = p.stackedTop ? baseHp * 1.15 : baseHp;
+      propStates[p.id] = {
+        placement: p,
+        hp,
+        maxHp: hp,
+        destructible,
+        destroyed: false,
+        materialKind: matKind,
+        mesh,
+        instanceIndices: indices
+      };
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     group.add(mesh);
   };
 
-  buildBoxPropBatch(propsByArch.wood_crate, texSet.woodCrate);
-  buildBoxPropBatch(propsByArch.pallet, texSet.woodCrate);
-  buildBoxPropBatch(propsByArch.mil_case, texSet.metalCase);
-  buildBoxPropBatch(propsByArch.plastic_bin, texSet.plasticBin);
+  buildBoxPropBatch(propsByArch.wood_crate, texSet.woodCrate, 'wood', 1550, true);
+  buildBoxPropBatch(propsByArch.pallet, texSet.woodCrate, 'wood', 1350, true);
+  buildBoxPropBatch(propsByArch.mil_case, texSet.metalCase, 'metal', 9999, false);
+  buildBoxPropBatch(propsByArch.plastic_bin, texSet.plasticBin, 'plastic', 1480, true);
 
-  // Drums & Jersey Barriers
+  // Drums & Clean Concrete Jersey Barriers
   const drums = propsByArch.drum_barrier.filter((p) => p.variantIndex < 18);
   const barriers = propsByArch.drum_barrier.filter((p) => p.variantIndex >= 18);
 
@@ -298,12 +570,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     drumMesh.frustumCulled = false;
     let di = 0;
     for (const d of drums) {
+      const indices: number[] = [];
       dummy.position.set(d.x, d.h * 0.5, d.z);
       dummy.rotation.set(0, -d.yaw, 0);
       dummy.scale.set(1, d.h, 1);
       dummy.updateMatrix();
       drumMesh.setMatrixAt(di, dummy.matrix);
       drumMesh.setColorAt(di, tempColor.setHex(d.colorHex));
+      indices.push(di);
       di++;
       if (d.stackedTop) {
         dummy.position.set(d.x + 0.54, d.h * 0.44, d.z + 0.32);
@@ -312,8 +586,19 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.updateMatrix();
         drumMesh.setMatrixAt(di, dummy.matrix);
         drumMesh.setColorAt(di, tempColor.setHex(d.colorHex).offsetHSL(0.02, 0, -0.05));
+        indices.push(di);
         di++;
       }
+      propStates[d.id] = {
+        placement: d,
+        hp: 9999,
+        maxHp: 9999,
+        destructible: false,
+        destroyed: false,
+        materialKind: 'metal',
+        mesh: drumMesh,
+        instanceIndices: indices
+      };
     }
     drumMesh.instanceMatrix.needsUpdate = true;
     if (drumMesh.instanceColor) drumMesh.instanceColor.needsUpdate = true;
@@ -335,13 +620,23 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.updateMatrix();
       jerseyMesh.setMatrixAt(i, dummy.matrix);
       jerseyMesh.setColorAt(i, tempColor.setHex(b.colorHex));
+      propStates[b.id] = {
+        placement: b,
+        hp: 9999,
+        maxHp: 9999,
+        destructible: false,
+        destroyed: false,
+        materialKind: 'concrete',
+        mesh: jerseyMesh,
+        instanceIndices: [i]
+      };
     }
     jerseyMesh.instanceMatrix.needsUpdate = true;
     if (jerseyMesh.instanceColor) jerseyMesh.instanceColor.needsUpdate = true;
     group.add(jerseyMesh);
   }
 
-  // 4. Vehicles (4 Archetypes: Sedan, Hatchback, Van, Pickup) with Working Headlights
+  // 4. Vehicles (~80% headlights OFF; ~20% ON with soft alpha-gradient cones)
   const wheelGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10));
   wheelGeo.rotateX(Math.PI * 0.5);
   const wheelMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1d2023 }));
@@ -351,18 +646,24 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   );
   const glassMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x222c34 }));
   const headlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0be }));
+
   const beamGeo = trackGeo(new THREE.BufferGeometry());
   beamGeo.setAttribute(
     'position',
-    new THREE.Float32BufferAttribute([0, 0.04, -0.18, 0, 0.04, 0.18, 4.4, 0.04, -1.25, 4.4, 0.04, 1.25], 3)
+    new THREE.Float32BufferAttribute([0, 0.04, -0.22, 0, 0.04, 0.22, 5.2, 0.04, -1.65, 5.2, 0.04, 1.65], 3)
+  );
+  beamGeo.setAttribute(
+    'uv',
+    new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 0, 1, 1], 2)
   );
   beamGeo.setIndex([0, 2, 1, 1, 2, 3]);
   beamGeo.computeVertexNormals();
   const beamMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0xd9cb94,
+      map: texSet.headlightBeam,
+      color: 0xf4e8be,
       transparent: true,
-      opacity: 0.13,
+      opacity: 0.22,
       depthWrite: false,
       side: THREE.DoubleSide
     })
@@ -382,18 +683,17 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   carBeamMesh.frustumCulled = false;
 
   const carStates: CarRuntimeState[] = [];
+  const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
 
   if (grid.cars.length === 0) {
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    carChassisMesh.setMatrixAt(0, dummy.matrix);
-    carChassisMesh.setMatrixAt(1, dummy.matrix);
-    carGlassMesh.setMatrixAt(0, dummy.matrix);
-    for (let w = 0; w < 4; w++) carWheelMesh.setMatrixAt(w, dummy.matrix);
-    carHeadlightMesh.setMatrixAt(0, dummy.matrix);
-    carHeadlightMesh.setMatrixAt(1, dummy.matrix);
-    carBeamMesh.setMatrixAt(0, dummy.matrix);
-    carBeamMesh.setMatrixAt(1, dummy.matrix);
+    carChassisMesh.setMatrixAt(0, hiddenMat);
+    carChassisMesh.setMatrixAt(1, hiddenMat);
+    carGlassMesh.setMatrixAt(0, hiddenMat);
+    for (let w = 0; w < 4; w++) carWheelMesh.setMatrixAt(w, hiddenMat);
+    carHeadlightMesh.setMatrixAt(0, hiddenMat);
+    carHeadlightMesh.setMatrixAt(1, hiddenMat);
+    carBeamMesh.setMatrixAt(0, hiddenMat);
+    carBeamMesh.setMatrixAt(1, hiddenMat);
     carChassisMesh.setColorAt(0, tempColor.setHex(0x555555));
     carChassisMesh.setColorAt(1, tempColor.setHex(0x555555));
   } else {
@@ -437,7 +737,6 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         mHull1 = makeWorldMat(-0.16, 1.38, 0, L * 0.84, 0.86, W * 0.94);
         mGlass = makeWorldMat(L * 0.24, 1.28, 0, L * 0.28, 0.48, W * 0.96);
       } else {
-        // Pickup truck: front cab + low rear cargo bed
         mHull0 = makeWorldMat(0, 0.58, 0, L, 0.68, W);
         mHull1 = makeWorldMat(0.35, 1.18, 0, L * 0.38, 0.58, W * 0.9);
         mGlass = makeWorldMat(0.35, 1.16, 0, L * 0.4, 0.42, W * 0.92);
@@ -449,7 +748,6 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       carChassisMesh.setColorAt(cIdx1, tempColor.setHex(car.colorHex).offsetHSL(0, 0, 0.02));
       carGlassMesh.setMatrixAt(i, mGlass);
 
-      // 4 wheels
       const wheelOffsets = [
         [car.halfL * 0.62, 0.32, car.halfW - 0.05],
         [car.halfL * 0.62, 0.32, -car.halfW + 0.05],
@@ -462,21 +760,27 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         carWheelMesh.setMatrixAt(i * 4 + w, mW);
       }
 
-      // 2 working headlights + ground light beams
       const hl0 = makeWorldMat(car.halfL + 0.02, 0.56, car.halfW * 0.62, 0.08, 0.16, 0.24);
       const hl1 = makeWorldMat(car.halfL + 0.02, 0.56, -car.halfW * 0.62, 0.08, 0.16, 0.24);
       const bm0 = makeWorldMat(car.halfL + 0.05, 0.02, car.halfW * 0.62, 1, 1, 1);
       const bm1 = makeWorldMat(car.halfL + 0.05, 0.02, -car.halfW * 0.62, 1, 1, 1);
 
-      carHeadlightMesh.setMatrixAt(cIdx0, hl0);
-      carHeadlightMesh.setMatrixAt(cIdx1, hl1);
-      carBeamMesh.setMatrixAt(cIdx0, bm0);
-      carBeamMesh.setMatrixAt(cIdx1, bm1);
+      if (car.headlightsOn) {
+        carHeadlightMesh.setMatrixAt(cIdx0, hl0);
+        carHeadlightMesh.setMatrixAt(cIdx1, hl1);
+        carBeamMesh.setMatrixAt(cIdx0, bm0);
+        carBeamMesh.setMatrixAt(cIdx1, bm1);
+      } else {
+        carHeadlightMesh.setMatrixAt(cIdx0, hiddenMat);
+        carHeadlightMesh.setMatrixAt(cIdx1, hiddenMat);
+        carBeamMesh.setMatrixAt(cIdx0, hiddenMat);
+        carBeamMesh.setMatrixAt(cIdx1, hiddenMat);
+      }
 
       carStates.push({
         placement: car,
         hp: 100,
-        headlightsBroken: false,
+        headlightsBroken: !car.headlightsOn,
         smoking: false,
         smokeAccum: 0,
         wobbleTimer: 0,
@@ -501,13 +805,12 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   carBeamMesh.instanceMatrix.needsUpdate = true;
   group.add(carChassisMesh, carGlassMesh, carWheelMesh, carHeadlightMesh, carBeamMesh);
 
-  // 5. Tall Trees (4 Modular Archetypes, 20+ Visual Variants, Canopy Occlusion Fade)
+  // 5. Ornamental Plaza Trees (Canopy Occlusion Fade)
   const treeStates: TreeRuntimeState[] = [];
   let totalTrunks = 0;
   let totalBroadCanopies = 0;
   let totalConiferCanopies = 0;
 
-  // Deterministic per-tree part builder
   const buildTreeSpecs = (t: TreePlacement) => {
     const trunks: TrunkPartSpec[] = [];
     const canopies: CanopyPartSpec[] = [];
@@ -567,46 +870,6 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       return { trunks, canopies, kind: 'broadleaf' as const };
     }
 
-    if (t.archetype === 'dead') {
-      trunks.push({ ox: 0, oy: h * 0.45, oz: 0, rx: 0.05, ry: t.yaw, rz: -0.04, sx: r * 0.92, sy: h * 0.9, sz: r * 0.92 });
-      for (let b = 0; b < 3; b++) {
-        const ang = t.yaw + b * 2.1;
-        const bh = h * 0.34;
-        trunks.push({
-          ox: Math.cos(ang) * 0.45,
-          oy: h * (0.56 + b * 0.1),
-          oz: Math.sin(ang) * 0.45,
-          rx: Math.sin(ang) * 0.65,
-          ry: ang,
-          rz: -Math.cos(ang) * 0.65,
-          sx: r * 0.42,
-          sy: bh,
-          sz: r * 0.42
-        });
-      }
-      // Sparse dead twig clusters
-      canopies.push({
-        ox: Math.cos(t.yaw) * 0.7,
-        oy: h * 0.78,
-        oz: Math.sin(t.yaw) * 0.7,
-        sx: cr * 0.48,
-        sy: cr * 0.32,
-        sz: cr * 0.48,
-        rotY: t.yaw
-      });
-      canopies.push({
-        ox: -Math.cos(t.yaw) * 0.5,
-        oy: h * 0.88,
-        oz: -Math.sin(t.yaw) * 0.5,
-        sx: cr * 0.4,
-        sy: cr * 0.28,
-        sz: cr * 0.4,
-        rotY: t.yaw + 1.1
-      });
-      return { trunks, canopies, kind: 'broadleaf' as const };
-    }
-
-    // Broadleaf tall urban / woodland tree
     trunks.push({ ox: 0, oy: h * 0.38, oz: 0, rx: 0, ry: t.yaw, rz: 0, sx: r, sy: h * 0.76, sz: r });
     for (let f = 0; f < 2; f++) {
       const ang = t.yaw + f * Math.PI + 0.4;
@@ -618,80 +881,104 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         ry: ang,
         rz: -Math.cos(ang) * 0.35,
         sx: r * 0.55,
-        sy: h * 0.3,
+        sy: h * 0.34,
         sz: r * 0.55
       });
     }
-    canopies.push({ ox: 0, oy: h * 0.84, oz: 0, sx: cr * 1.05, sy: cr * 0.78, sz: cr * 1.05, rotY: t.yaw });
-    for (let p = 0; p < 3; p++) {
-      const ang = t.yaw + p * 2.09;
+    const offsets = [
+      [0, h * 0.84, 0, 1.05, 0.85],
+      [Math.cos(t.yaw) * cr * 0.52, h * 0.74, Math.sin(t.yaw) * cr * 0.52, 0.78, 0.68],
+      [-Math.cos(t.yaw + 0.6) * cr * 0.48, h * 0.76, -Math.sin(t.yaw + 0.6) * cr * 0.48, 0.74, 0.64],
+      [Math.sin(t.yaw) * cr * 0.36, h * 0.92, -Math.cos(t.yaw) * cr * 0.36, 0.66, 0.58]
+    ];
+    for (let c = 0; c < offsets.length; c++) {
+      const [ox, oy, oz, radMul, hMul] = offsets[c];
       canopies.push({
-        ox: Math.cos(ang) * cr * 0.56,
-        oy: h * (0.72 + (p % 2) * 0.08),
-        oz: Math.sin(ang) * cr * 0.56,
-        sx: cr * 0.76,
-        sy: cr * 0.64,
-        sz: cr * 0.76,
-        rotY: ang
+        ox,
+        oy,
+        oz,
+        sx: cr * radMul,
+        sy: cr * hMul,
+        sz: cr * radMul,
+        rotY: t.yaw + c * 0.8
       });
     }
     return { trunks, canopies, kind: 'broadleaf' as const };
   };
 
-  const preSpecs = grid.trees.map((t) => buildTreeSpecs(t));
-  for (const sp of preSpecs) {
-    totalTrunks += sp.trunks.length;
-    if (sp.kind === 'conifer') totalConiferCanopies += sp.canopies.length;
-    else totalBroadCanopies += sp.canopies.length;
-  }
+  const prebuiltTrees = grid.trees.map((t) => {
+    const built = buildTreeSpecs(t);
+    totalTrunks += built.trunks.length;
+    if (built.kind === 'conifer') totalConiferCanopies += built.canopies.length;
+    else totalBroadCanopies += built.canopies.length;
+    return { t, ...built };
+  });
 
-  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.66, 1.0, 1.0, 7));
-  const trunkMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.bark, color: 0xffffff }));
-  const treeTrunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, totalTrunks));
-  treeTrunkMesh.frustumCulled = false;
+  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.75, 1.05, 1.0, 7));
+  const barkMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.bark, color: 0xffffff }));
+  const broadGeo = trackGeo(new THREE.IcosahedronGeometry(1.0, 1));
+  const coniferGeo = trackGeo(new THREE.ConeGeometry(1.0, 1.0, 7));
+  const foliageMat = trackMat(
+    new THREE.MeshLambertMaterial({ map: texSet.foliage, color: 0xffffff })
+  );
 
-  const broadGeo = trackGeo(new THREE.IcosahedronGeometry(1.0, 0));
-  const broadMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.foliage, color: 0xffffff }));
+  const treeTrunkMesh = new THREE.InstancedMesh(trunkGeo, barkMat, Math.max(1, totalTrunks));
   const broadCanopyMesh = new THREE.InstancedMesh(
     broadGeo,
-    broadMat,
+    foliageMat,
     Math.max(1, totalBroadCanopies)
   );
-  broadCanopyMesh.frustumCulled = false;
-
-  const coniferGeo = trackGeo(new THREE.ConeGeometry(1.0, 1.0, 6));
-  const coniferMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.foliage, color: 0xffffff }));
   const coniferCanopyMesh = new THREE.InstancedMesh(
     coniferGeo,
-    coniferMat,
+    foliageMat,
     Math.max(1, totalConiferCanopies)
   );
+  treeTrunkMesh.frustumCulled = false;
+  broadCanopyMesh.frustumCulled = false;
   coniferCanopyMesh.frustumCulled = false;
+
+  if (totalTrunks === 0) {
+    treeTrunkMesh.setMatrixAt(0, hiddenMat);
+    treeTrunkMesh.setColorAt(0, tempColor.setHex(0x4c4036));
+  }
+  if (totalBroadCanopies === 0) {
+    broadCanopyMesh.setMatrixAt(0, hiddenMat);
+    broadCanopyMesh.setColorAt(0, tempColor.setHex(0x3d4d37));
+  }
+  if (totalConiferCanopies === 0) {
+    coniferCanopyMesh.setMatrixAt(0, hiddenMat);
+    coniferCanopyMesh.setColorAt(0, tempColor.setHex(0x35463a));
+  }
 
   let trunkCursor = 0;
   let broadCursor = 0;
   let coniferCursor = 0;
 
-  for (let i = 0; i < grid.trees.length; i++) {
-    const t = grid.trees[i];
-    const sp = preSpecs[i];
+  for (let i = 0; i < prebuiltTrees.length; i++) {
+    const item = prebuiltTrees[i];
+    const t = item.t;
     const trunkMeshIndices: number[] = [];
     const canopyMeshIndices: number[] = [];
 
-    for (let ti = 0; ti < sp.trunks.length; ti++) {
+    for (let j = 0; j < item.trunks.length; j++) {
       trunkMeshIndices.push(trunkCursor);
       treeTrunkMesh.setColorAt(trunkCursor, tempColor.setHex(t.barkColor));
       trunkCursor++;
     }
-    for (const cp of sp.canopies) {
-      void cp;
-      if (sp.kind === 'conifer') {
+    for (let j = 0; j < item.canopies.length; j++) {
+      if (item.kind === 'conifer') {
         canopyMeshIndices.push(coniferCursor);
-        coniferCanopyMesh.setColorAt(coniferCursor, tempColor.setHex(t.canopyColor));
+        coniferCanopyMesh.setColorAt(
+          coniferCursor,
+          tempColor.setHex(t.canopyColor).offsetHSL(0, 0, j * 0.015)
+        );
         coniferCursor++;
       } else {
         canopyMeshIndices.push(broadCursor);
-        broadCanopyMesh.setColorAt(broadCursor, tempColor.setHex(t.canopyColor));
+        broadCanopyMesh.setColorAt(
+          broadCursor,
+          tempColor.setHex(t.canopyColor).offsetHSL(0, 0, (j % 2 === 0 ? 1 : -1) * 0.02)
+        );
         broadCursor++;
       }
     }
@@ -704,60 +991,41 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       swayDirZ: 0,
       proxySlot: -1,
       trunkMeshIndices,
-      trunkSpecs: sp.trunks,
-      canopyKind: sp.kind,
+      trunkSpecs: item.trunks,
+      canopyKind: item.kind,
       canopyMeshIndices,
-      canopySpecs: sp.canopies
+      canopySpecs: item.canopies
     });
 
-    spatialHash.insertCanopy(t.id, t.x, t.z, t.canopyRadius * t.canopyFullness + 0.5);
+    spatialHash.insertCanopy(t.id, t.x, t.z, t.canopyRadius * 1.12);
   }
 
-  if (totalTrunks === 0) {
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    treeTrunkMesh.setMatrixAt(0, dummy.matrix);
-    treeTrunkMesh.setColorAt(0, tempColor.setHex(0x4c4036));
-  }
-  if (totalBroadCanopies === 0) {
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    broadCanopyMesh.setMatrixAt(0, dummy.matrix);
-    broadCanopyMesh.setColorAt(0, tempColor.setHex(0x3d4d37));
-  }
-  if (totalConiferCanopies === 0) {
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    coniferCanopyMesh.setMatrixAt(0, dummy.matrix);
-    coniferCanopyMesh.setColorAt(0, tempColor.setHex(0x35463a));
-  }
   if (treeTrunkMesh.instanceColor) treeTrunkMesh.instanceColor.needsUpdate = true;
   if (broadCanopyMesh.instanceColor) broadCanopyMesh.instanceColor.needsUpdate = true;
   if (coniferCanopyMesh.instanceColor) coniferCanopyMesh.instanceColor.needsUpdate = true;
-
   group.add(treeTrunkMesh, broadCanopyMesh, coniferCanopyMesh);
 
-  // Pre-allocated transparent Canopy Occlusion Fade proxy pool (active for overlapping player/enemy trees)
   const canopyProxies: CanopyFadeProxy[] = [];
-  for (let p = 0; p < 24; p++) {
+  const MAX_CANOPY_PROXIES = 8;
+  for (let p = 0; p < MAX_CANOPY_PROXIES; p++) {
     const pGroup = new THREE.Group();
     pGroup.visible = false;
     const bMat = trackMat(
       new THREE.MeshLambertMaterial({
         map: texSet.foliage,
-        color: 0xffffff,
+        color: 0x4b5b3e,
         transparent: true,
-        depthWrite: false,
-        opacity: 1
+        opacity: 0.25,
+        depthWrite: false
       })
     );
     const cMat = trackMat(
       new THREE.MeshLambertMaterial({
         map: texSet.foliage,
-        color: 0xffffff,
+        color: 0x35463a,
         transparent: true,
-        depthWrite: false,
-        opacity: 1
+        opacity: 0.25,
+        depthWrite: false
       })
     );
     const broadParts: THREE.Mesh[] = [];
@@ -765,12 +1033,12 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     for (let k = 0; k < 4; k++) {
       const bm = new THREE.Mesh(broadGeo, bMat);
       bm.visible = false;
-      pGroup.add(bm);
-      broadParts.push(bm);
-
+      bm.renderOrder = 2;
       const cm = new THREE.Mesh(coniferGeo, cMat);
       cm.visible = false;
-      pGroup.add(cm);
+      cm.renderOrder = 2;
+      pGroup.add(bm, cm);
+      broadParts.push(bm);
       coniferParts.push(cm);
     }
     group.add(pGroup);
@@ -805,10 +1073,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     for (let j = 0; j < ts.canopySpecs.length; j++) {
       const sp = ts.canopySpecs[j];
       if (useProxy) {
-        dummy.position.set(t.x, -50, t.z);
-        dummy.scale.set(0, 0, 0);
-        dummy.updateMatrix();
-        targetInstMesh.setMatrixAt(ts.canopyMeshIndices[j], dummy.matrix);
+        targetInstMesh.setMatrixAt(ts.canopyMeshIndices[j], hiddenMat);
       } else {
         dummy.position.set(
           t.x + sp.ox + ts.swayDirX * sway * 1.8,
@@ -860,7 +1125,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   broadCanopyMesh.instanceMatrix.needsUpdate = true;
   coniferCanopyMesh.instanceMatrix.needsUpdate = true;
 
-  // 6. Instanced Grass Tufts (Strictly on DIRT)
+  // 6. Instanced Grass Tufts (Strictly on DIRT tree pits)
   const maxGrassCount = Math.max(1, grid.grass.length);
   const grassGeo = trackGeo(createGrassTuftGeometry());
   const grassMat = trackMat(
@@ -870,9 +1135,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   grassMesh.frustumCulled = false;
 
   if (grid.grass.length === 0) {
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    grassMesh.setMatrixAt(0, dummy.matrix);
+    grassMesh.setMatrixAt(0, hiddenMat);
     grassMesh.setColorAt(0, tempColor.setHex(0x4b5c3e));
   } else {
     for (let i = 0; i < grid.grass.length; i++) {
@@ -931,13 +1194,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
     overlapIds.length = 0;
     overlapSet.clear();
-    // Check player footprint, camera-to-player sightline corridor, and aim reticle footprint
     spatialHash.queryCanopies(playerX, playerZ, 1.4, overlapIds);
     spatialHash.queryCanopies(playerX + camDirX * 3.0, playerZ + camDirZ * 3.0, 2.2, overlapIds);
     spatialHash.queryCanopies(playerX + camDirX * 6.0, playerZ + camDirZ * 6.0, 2.4, overlapIds);
     spatialHash.queryCanopies(reticleX, reticleZ, 1.25, overlapIds);
 
-    // Also fade canopies overlapping alerted, aiming, or firing enemies within combat range
     for (let i = 0; i < combatEnemies.length; i++) {
       const e = combatEnemies[i];
       spatialHash.queryCanopies(e.x, e.z, 1.5, overlapIds);
@@ -992,7 +1253,6 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       }
     }
 
-    // Update any swaying trees hit by gunfire
     for (let i = 0; i < treeStates.length; i++) {
       const ts = treeStates[i];
       if (ts.swayTimer <= 0) continue;
@@ -1008,11 +1268,106 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     if (coniferDirty) coniferCanopyMesh.instanceMatrix.needsUpdate = true;
   };
 
+  // Per-frame High Wall & Town Hall Column Occlusion Fading (zero allocation)
+  const occOverlapIds: number[] = [];
+  const occOverlapSet = new Set<number>();
+  const occActiveFadingSet = new Set<number>();
+
+  const updateOccluders = (
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    reticleX: number,
+    reticleZ: number,
+    camDirX: number,
+    camDirZ: number,
+    combatEnemies: ReadonlyArray<EnemyCanopyTarget>
+  ) => {
+    occOverlapIds.length = 0;
+    occOverlapSet.clear();
+
+    // Check corridor from player toward camera (+Z in 2.5D top-down view)
+    spatialHash.queryOccluders(playerX + camDirX * 1.8, playerZ + camDirZ * 1.8, 1.4, occOverlapIds);
+    spatialHash.queryOccluders(playerX + camDirX * 4.4, playerZ + camDirZ * 4.4, 1.9, occOverlapIds);
+    spatialHash.queryOccluders(playerX + camDirX * 7.2, playerZ + camDirZ * 7.2, 2.0, occOverlapIds);
+    spatialHash.queryOccluders(reticleX + camDirX * 2.2, reticleZ + camDirZ * 2.2, 1.2, occOverlapIds);
+
+    for (let i = 0; i < combatEnemies.length; i++) {
+      const e = combatEnemies[i];
+      spatialHash.queryOccluders(e.x + camDirX * 1.8, e.z + camDirZ * 1.8, 1.4, occOverlapIds);
+      spatialHash.queryOccluders(e.x + camDirX * 4.4, e.z + camDirZ * 4.4, 1.8, occOverlapIds);
+      spatialHash.queryOccluders(e.x + camDirX * 6.8, e.z + camDirZ * 6.8, 1.9, occOverlapIds);
+    }
+
+    for (let i = 0; i < occOverlapIds.length; i++) {
+      const oid = occOverlapIds[i];
+      occOverlapSet.add(oid);
+      occActiveFadingSet.add(oid);
+    }
+
+    let wallsDirty = false;
+    let colsDirty = false;
+    const fadeRate = dt * 10.0;
+
+    for (const oid of occActiveFadingSet) {
+      const os = occluderStates[oid];
+      if (!os) {
+        occActiveFadingSet.delete(oid);
+        continue;
+      }
+
+      const isBlocking = occOverlapSet.has(oid);
+      const targetOpacity = isBlocking ? 0.30 : 1.0;
+      const prevOpacity = os.fadeOpacity;
+      os.fadeOpacity += (targetOpacity - os.fadeOpacity) * Math.min(1, fadeRate);
+
+      if (os.fadeOpacity < 0.99 && os.proxySlot < 0) {
+        for (let p = 0; p < occluderProxies.length; p++) {
+          if (occluderProxies[p].inUseBy < 0) {
+            occluderProxies[p].inUseBy = oid;
+            os.proxySlot = p;
+            break;
+          }
+        }
+      }
+
+      if (os.fadeOpacity >= 0.99 && !isBlocking) {
+        os.fadeOpacity = 1.0;
+        if (os.proxySlot >= 0) {
+          const proxy = occluderProxies[os.proxySlot];
+          proxy.inUseBy = -1;
+          proxy.boxMesh.visible = false;
+          proxy.colMesh.visible = false;
+          os.proxySlot = -1;
+        }
+        occActiveFadingSet.delete(oid);
+      }
+
+      if (Math.abs(os.fadeOpacity - prevOpacity) > 0.0005 || os.fadeOpacity === 1.0) {
+        syncSingleOccluder(os);
+        if (os.isColumn) colsDirty = true;
+        else wallsDirty = true;
+      }
+    }
+
+    if (wallsDirty) wallMesh.instanceMatrix.needsUpdate = true;
+    if (colsDirty) colMesh.instanceMatrix.needsUpdate = true;
+  };
+
   const getFadedTreeCount = () => {
     let count = 0;
     for (const id of activeFadingSet) {
       const ts = treeStates[id];
       if (ts && ts.fadeOpacity < 0.9) count++;
+    }
+    return count;
+  };
+
+  const getFadedOccluderCount = () => {
+    let count = 0;
+    for (const oid of occActiveFadingSet) {
+      const os = occluderStates[oid];
+      if (os && os.fadeOpacity < 0.9) count++;
     }
     return count;
   };
@@ -1023,6 +1378,37 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     ts.swayTimer = 0.34;
     ts.swayDirX = dirX;
     ts.swayDirZ = dirZ;
+  };
+
+  const hitProp = (
+    propIdx: number,
+    damage: number
+  ): { kind: 'wood' | 'plastic' | 'metal' | 'concrete'; destroyed: boolean } => {
+    const ps = propStates[propIdx];
+    if (!ps) return { kind: 'concrete', destroyed: false };
+    // Concrete barriers NEVER darken or change color on hit
+    if (!ps.destructible || ps.destroyed) {
+      return { kind: ps.materialKind, destroyed: false };
+    }
+    ps.hp -= damage;
+    if (ps.hp <= 0) {
+      ps.destroyed = true;
+      if (ps.mesh) {
+        for (const instIdx of ps.instanceIndices) {
+          ps.mesh.setMatrixAt(instIdx, hiddenMat);
+        }
+        ps.mesh.instanceMatrix.needsUpdate = true;
+      }
+      // Disable corresponding collider in grid.colliders
+      for (let i = 0; i < grid.colliders.length; i++) {
+        const c = grid.colliders[i];
+        if (c.kind === 'prop' && c.refIndex === propIdx) {
+          c.disabled = true;
+        }
+      }
+      return { kind: ps.materialKind, destroyed: true };
+    }
+    return { kind: ps.materialKind, destroyed: false };
   };
 
   const hitCar = (
@@ -1044,18 +1430,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
     let brokeHeadlights = false;
     if (!cs.headlightsBroken) {
-      // Check if bullet impacted near front half of vehicle
       const fwdX = Math.cos(cs.placement.yaw);
       const fwdZ = Math.sin(cs.placement.yaw);
       const relFwd = (hitX - cs.placement.x) * fwdX + (hitZ - cs.placement.z) * fwdZ;
       if (relFwd > 0.15 || cs.hp <= 50) {
         cs.headlightsBroken = true;
         brokeHeadlights = true;
-        dummy.position.set(0, -50, 0);
-        dummy.scale.set(0, 0, 0);
-        dummy.updateMatrix();
-        for (const hi of cs.headlightIndices) carHeadlightMesh.setMatrixAt(hi, dummy.matrix);
-        for (const bi of cs.beamIndices) carBeamMesh.setMatrixAt(bi, dummy.matrix);
+        for (const hi of cs.headlightIndices) carHeadlightMesh.setMatrixAt(hi, hiddenMat);
+        for (const bi of cs.beamIndices) carBeamMesh.setMatrixAt(bi, hiddenMat);
         carHeadlightMesh.instanceMatrix.needsUpdate = true;
         carBeamMesh.instanceMatrix.needsUpdate = true;
       }
@@ -1141,8 +1523,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     lastTreeHeightScale,
     updateGrassDensity,
     updateTrees,
+    updateOccluders,
     getFadedTreeCount,
+    getFadedOccluderCount,
     hitCar,
+    hitProp,
     hitTree,
     updateCars,
     dispose

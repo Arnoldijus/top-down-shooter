@@ -67,18 +67,18 @@ function createTilePatternCanvas(): HTMLCanvasElement {
       const joint = x % 8 === 0 || y % 8 === 0;
       const r = hash2D(x, y, 202);
       if (joint) {
-        const moss = r > 0.78;
-        ctx.fillStyle = moss ? 'rgb(54, 64, 48)' : 'rgb(52, 56, 59)';
+        const moss = r > 0.84;
+        ctx.fillStyle = moss ? 'rgb(42, 49, 40)' : 'rgb(38, 41, 45)';
       } else {
         const slabShift = ((x >> 3) * 3 + (y >> 3) * 5) % 4;
-        let base = 88 + slabShift * 3;
-        if (r < 0.14) base -= 8;
-        else if (r > 0.88) base += 7;
+        let base = 64 + slabShift * 3;
+        if (r < 0.16) base -= 7;
+        else if (r > 0.88) base += 6;
         // Chipped slab corners
         if ((x % 8 === 1 || x % 8 === 7) && (y % 8 === 1 || y % 8 === 7) && r < 0.35) {
-          base -= 14;
+          base -= 10;
         }
-        ctx.fillStyle = `rgb(${base - 2}, ${base}, ${base + 2})`;
+        ctx.fillStyle = `rgb(${base - 2}, ${base}, ${base + 3})`;
       }
       ctx.fillRect(x, y, 1, 1);
     }
@@ -268,6 +268,39 @@ function createCarPaintTexture(): THREE.CanvasTexture {
   return toPixelTexture(c);
 }
 
+function createHeadlightBeamTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(64, 64);
+  const img = ctx.createImageData(64, 64);
+  const d = img.data;
+  for (let y = 0; y < 64; y++) {
+    const v = (y + 0.5) / 64; // 0..1 across width (0.5 is centerline)
+    const edgeDist = Math.abs(v - 0.5) * 2; // 0 at center, 1 at side edges
+    const sideFalloff = Math.pow(Math.max(0, 1 - edgeDist), 2.1);
+    for (let x = 0; x < 64; x++) {
+      const u = (x + 0.5) / 64; // 0 at lamp, 1 at far tip
+      const lenFalloff = Math.pow(Math.max(0, 1 - u), 1.85);
+      // Slight soft ramp right at u=0 so no hard edge at bumper
+      const nearRamp = Math.min(1, u * 6.0);
+      const alpha = Math.max(0, Math.min(1, sideFalloff * lenFalloff * nearRamp));
+      const idx = (y * 64 + x) * 4;
+      d[idx] = 248;
+      d[idx + 1] = 236;
+      d[idx + 2] = 192;
+      d[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface MaterialTextureSet {
   woodCrate: THREE.CanvasTexture;
   metalCase: THREE.CanvasTexture;
@@ -276,6 +309,7 @@ export interface MaterialTextureSet {
   bark: THREE.CanvasTexture;
   foliage: THREE.CanvasTexture;
   carPaint: THREE.CanvasTexture;
+  headlightBeam: THREE.CanvasTexture;
   asphaltPattern: HTMLCanvasElement;
   tilePattern: HTMLCanvasElement;
   dirtPattern: HTMLCanvasElement;
@@ -293,6 +327,7 @@ export function getMaterialTextureSet(): MaterialTextureSet {
     bark: createBarkTexture(),
     foliage: createFoliageTexture(),
     carPaint: createCarPaintTexture(),
+    headlightBeam: createHeadlightBeamTexture(),
     asphaltPattern: createAsphaltPatternCanvas(),
     tilePattern: createTilePatternCanvas(),
     dirtPattern: createDirtPatternCanvas()

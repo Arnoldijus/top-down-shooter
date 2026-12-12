@@ -4,6 +4,7 @@ import { RaycastHit, SpatialHash } from './spatialHash';
 import {
   ColliderBox,
   EnemyAIState,
+  EnemyArchetype,
   EnemyCanopyTarget,
   EnemySpawn,
   GameSettings,
@@ -41,6 +42,7 @@ export interface EnemyUnit {
   hp: number;
   maxHp: number;
   armored: boolean;
+  archetype: EnemyArchetype;
   weapon: WeaponId;
   subArea: EnemySpawn['subArea'];
 
@@ -217,6 +219,24 @@ export class EnemyManager {
     return m;
   }
 
+  spawnWaveUnit(sp: EnemySpawn, targetPlayerX: number, targetPlayerZ: number): EnemyUnit {
+    const id = this.enemies.length;
+    const unit = this.createEnemy(id, sp);
+    if (sp.startAlerted) {
+      unit.alerted = true;
+      unit.aiState = 'advance_cover';
+      unit.lastKnownPlayerX = targetPlayerX;
+      unit.lastKnownPlayerZ = targetPlayerZ;
+      unit.aiThinkTimer = 0.05 + (id % 4) * 0.08;
+      unit.stateTimer = 1.6 + (id % 3) * 0.4;
+      unit.aimTelegraphTimer = 0.55;
+      unit.hasAimLock = false;
+      unit.isOpeningShot = true;
+    }
+    this.enemies.push(unit);
+    return unit;
+  }
+
   private createEnemy(id: number, sp: EnemySpawn): EnemyUnit {
     const root = new THREE.Group();
     root.position.set(sp.x, 0, sp.z);
@@ -227,6 +247,9 @@ export class EnemyManager {
     root.add(shadowMesh);
 
     const bodyPivot = new THREE.Group();
+    if (sp.archetype === 'heavy') {
+      bodyPivot.scale.set(1.1, 1.06, 1.1);
+    }
     root.add(bodyPivot);
 
     const bodyMats: THREE.MeshLambertMaterial[] = [];
@@ -238,8 +261,15 @@ export class EnemyManager {
       return m;
     };
 
-    const pantsColor = sp.armored ? 0x343a3d : 0x453e37;
-    const jacketColor = sp.armored ? 0x3b4744 : sp.weapon === 'rifle' ? 0x5c4738 : 0x4e5246;
+    const pantsColor = sp.archetype === 'heavy' ? 0x343a3d : sp.archetype === 'rusher' ? 0x3c3431 : 0x453e37;
+    const jacketColor =
+      sp.archetype === 'heavy'
+        ? 0x3b4744
+        : sp.archetype === 'rusher'
+          ? 0x7e4239
+          : sp.weapon === 'rifle'
+            ? 0x5c4738
+            : 0x4e5246;
     const skinColor = 0xc5a38c;
     const gunColor = 0x24282c;
     const armorColor = 0x626c70;
@@ -345,6 +375,12 @@ export class EnemyManager {
 
     this.group.add(root);
 
+    const baseHp =
+      sp.archetype === 'heavy' ? 145 : sp.archetype === 'rusher' ? 68 : 78;
+    const baseCourage =
+      (sp.archetype === 'heavy' ? 1.25 : sp.archetype === 'rusher' ? 1.18 : 0.88) +
+      ((id % 5) - 2) * 0.06;
+
     return {
       id,
       alive: true,
@@ -356,9 +392,10 @@ export class EnemyManager {
       vx: 0,
       vz: 0,
       yaw: sp.yaw,
-      hp: sp.armored ? 120 : 78,
-      maxHp: sp.armored ? 120 : 78,
+      hp: baseHp,
+      maxHp: baseHp,
       armored: sp.armored,
+      archetype: sp.archetype,
       weapon: sp.weapon,
       subArea: sp.subArea,
       staggerTimer: 0,
@@ -395,7 +432,7 @@ export class EnemyManager {
       avoidTimer: 0,
       avoidSign: id % 2 === 0 ? 1 : -1,
       stuckAccum: 0,
-      baseCourage: (sp.armored ? 1.12 : 0.88) + ((id % 5) - 2) * 0.07,
+      baseCourage,
       morale: 1.0,
       suppression: 0.0,
       onScreen: false,
@@ -1094,10 +1131,12 @@ export class EnemyManager {
     const my = this.tmpMuzzlePos.y;
     const mz = this.tmpMuzzlePos.z;
 
-    // Height-aware raycast ignoring enemy's own adjacent low cover
+    // Height-aware raycast ignoring enemy's own adjacent low cover (~33% shorter effective range)
+    const maxShootRange =
+      e.archetype === 'heavy' ? 19.5 : e.archetype === 'rusher' ? 13.5 : 18.0;
     spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
-    const highHit = spatialHash.raycast2D(e.x, e.z, sx, sz, 27, -1, true);
-    const maxHighDist = highHit ? highHit.dist : 27;
+    const highHit = spatialHash.raycast2D(e.x, e.z, sx, sz, maxShootRange, -1, true);
+    const maxHighDist = highHit ? highHit.dist : maxShootRange;
     const lowHit = playerCrouching
       ? spatialHash.raycast2D(e.x, e.z, sx, sz, maxHighDist, -1, false, this.enemyOwnLowIds)
       : null;
@@ -1287,7 +1326,9 @@ export class EnemyManager {
       const dirPX = toPX / distP;
       const dirPZ = toPZ / distP;
 
-      e.onScreen = distP < 36 && isWorldOnScreen(e.x, 1.1, e.z);
+      const effShootRange =
+        e.archetype === 'heavy' ? 19.0 : e.archetype === 'rusher' ? 12.5 : 17.5;
+      e.onScreen = distP < effShootRange + 6 && isWorldOnScreen(e.x, 1.1, e.z);
       e.aiThinkTimer -= dt;
       e.stateTimer -= dt;
 
@@ -1373,7 +1414,8 @@ export class EnemyManager {
               e.stateTimer = 1.4 + Math.random() * 1.8;
             }
           } else {
-            const spd = e.aiState === 'ambient_inspect' ? 1.28 : 1.38;
+            // ~30% slower ambient patrol speed
+            const spd = e.aiState === 'ambient_inspect' ? 0.90 : 0.96;
             let mx = (wx / wDist) * spd;
             let mz = (wz / wDist) * spd;
 
@@ -1411,16 +1453,16 @@ export class EnemyManager {
         e.fireCooldown = Math.max(0, e.fireCooldown - dt);
         e.avoidTimer = Math.max(0, e.avoidTimer - dt);
 
-        // Compute clear LOS (high cover always blocks; low cover blocks crouched player; enemy's own adjacent low cover ignored)
+        // Compute clear LOS within ~33% shortened effective shooting range (forces enemies to advance to mid-range)
         spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
         const clearHighBlock =
-          distP < 28
+          distP <= effShootRange + 1.0
             ? spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, distP - 0.3, -1, true)
             : ({ dist: distP } as RaycastHit);
         const hasHighLos = clearHighBlock === null;
 
         let hasClearLos = false;
-        if (hasHighLos && distP < 26) {
+        if (hasHighLos && distP <= effShootRange) {
           if (!playerCrouching) {
             hasClearLos = true;
           } else {
@@ -1444,6 +1486,11 @@ export class EnemyManager {
           e.lostLosTimer = 0;
         } else {
           e.lostLosTimer += dt;
+          // Wave units advancing from streets always know general player area so they push into the plaza
+          if (distP > effShootRange) {
+            e.lastKnownPlayerX = playerX;
+            e.lastKnownPlayerZ = playerZ;
+          }
         }
 
         // Throttled Tactical Decision / Cover Query (~0.28..0.48s)
@@ -1490,13 +1537,15 @@ export class EnemyManager {
                 e.aimTelegraphTimer = 0.55;
                 e.hasAimLock = false;
                 e.isOpeningShot = true;
-              } else if (distP > 14 || !hasClearLos) {
-                const mode = Math.random() < 0.55 ? 'flank' : 'advance';
+              } else if (distP > effShootRange * 0.75 || !hasClearLos) {
+                const mode = Math.random() < 0.45 ? 'flank' : 'advance';
                 if (this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, mode, spatialHash)) {
                   e.aiState = mode === 'flank' ? 'flank' : 'advance_cover';
                   e.stateTimer = 4.0;
                 } else {
-                  e.stateTimer = 0.55;
+                  e.aiState = 'advance_cover';
+                  e.coverColliderId = -1;
+                  e.stateTimer = 1.4;
                 }
               } else {
                 e.stateTimer = 0.5;
@@ -1523,6 +1572,7 @@ export class EnemyManager {
                 e.stateTimer = 3.8;
               } else {
                 e.aiState = 'advance_cover';
+                e.coverColliderId = -1;
                 e.stateTimer = 2.4;
               }
               e.hasAimLock = false;
@@ -1530,10 +1580,11 @@ export class EnemyManager {
           }
         }
 
-        // State Execution & Movement
+        // State Execution & Movement (~30% global slowdown across all archetypes)
         let mx = 0;
         let mz = 0;
-        const baseSpd = e.armored ? 2.25 : 2.95;
+        const baseSpd =
+          e.archetype === 'heavy' ? 1.58 : e.archetype === 'rusher' ? 2.65 : 2.05;
 
         if (
           e.aiState === 'seek_cover' ||

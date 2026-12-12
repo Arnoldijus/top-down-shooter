@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Quarantine Sector // Tactical 2.5D</title>
+    <title>Vilniaus Rotušės aikštė // Tactical 2.5D</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -28,18 +28,24 @@
         <div id="diag-error" class="diag-error hidden"></div>
       </div>
 
-      <!-- Top-center current sub-area indicator -->
+      <!-- Top-center current sub-area & wave indicator -->
       <div id="hud-subarea">
-        <span id="subarea-label">QUARANTINE CHECKPOINT</span>
+        <span id="subarea-label">VILNIUS TOWN HALL</span>
+        <span class="sep">|</span>
+        <span id="wave-label">WAVE 1</span>
+        <span class="sep">|</span>
         <span id="enemy-remaining">HOSTILES: 0</span>
       </div>
 
+      <!-- Brief non-blocking wave banner -->
+      <div id="wave-banner" class="hidden">WAVE 1 · VOKIEČIŲ G.</div>
+
       <!-- Bottom-left tactical control hints -->
       <div id="hud-hints">
-        WASD Move · LMB Fire · RMB/G Cryo · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
+        WASD Move · Space Dash · LMB Fire · RMB/G Cryo · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
       </div>
 
-      <!-- Bottom-right minimal weapon, ammo & cryo HUD -->
+      <!-- Bottom-right minimal weapon, ammo, dash & cryo HUD -->
       <div id="hud-ammo">
         <div class="ammo-status-row">
           <span id="cover-badge" class="cover-badge hidden">COVER</span>
@@ -52,6 +58,13 @@
         </div>
         <div id="reload-bar-track" class="reload-track">
           <div id="reload-bar-fill" class="reload-fill"></div>
+        </div>
+        <div class="dash-row">
+          <span class="dash-label">DASH</span>
+          <div class="dash-track">
+            <div id="dash-bar-fill" class="dash-fill"></div>
+          </div>
+          <span id="dash-status" class="dash-status ready">RDY</span>
         </div>
         <div class="cryo-row">
           <span class="cryo-label">CRYO</span>

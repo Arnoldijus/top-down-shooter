@@ -25,16 +25,29 @@ interface CanopyEntry {
   radius: number;
 }
 
+interface OccluderEntry {
+  id: number;
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  cos: number;
+  sin: number;
+}
+
 export class SpatialHash {
   private readonly cellSize = 4.0;
   private readonly invCell = 1 / 4.0;
   private readonly colliderBuckets = new Map<number, ColliderBox[]>();
   private readonly canopyBuckets = new Map<number, CanopyEntry[]>();
+  private readonly occluderBuckets = new Map<number, OccluderEntry[]>();
   private readonly colliders: ColliderBox[] = [];
   private readonly canopies: CanopyEntry[] = [];
+  private readonly occluders: OccluderEntry[] = [];
   private queryStamp = 1;
   private seenColliderStamp = new Int32Array(128);
   private seenCanopyStamp = new Int32Array(128);
+  private seenOccluderStamp = new Int32Array(128);
   private readonly grid: WorldGrid;
 
   constructor(grid: WorldGrid) {
@@ -107,6 +120,47 @@ export class SpatialHash {
     }
   }
 
+  insertOccluder(
+    id: number,
+    x: number,
+    z: number,
+    halfW: number,
+    halfD: number,
+    yaw: number
+  ): void {
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const entry: OccluderEntry = { id, x, z, halfW, halfD, cos, sin };
+    this.occluders.push(entry);
+    if (id >= this.seenOccluderStamp.length) {
+      const next = new Int32Array(Math.max(id + 64, this.seenOccluderStamp.length * 2));
+      next.set(this.seenOccluderStamp);
+      this.seenOccluderStamp = next;
+    }
+
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const extX = halfW * absCos + halfD * absSin + 0.25;
+    const extZ = halfW * absSin + halfD * absCos + 0.25;
+
+    const minCx = Math.floor((x - extX) * this.invCell);
+    const maxCx = Math.floor((x + extX) * this.invCell);
+    const minCz = Math.floor((z - extZ) * this.invCell);
+    const maxCz = Math.floor((z + extZ) * this.invCell);
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const k = this.key(cx, cz);
+        let list = this.occluderBuckets.get(k);
+        if (!list) {
+          list = [];
+          this.occluderBuckets.set(k, list);
+        }
+        list.push(entry);
+      }
+    }
+  }
+
   queryRadius(x: number, z: number, radius: number, out: ColliderBox[] = []): ColliderBox[] {
     out.length = 0;
     this.queryStamp++;
@@ -123,6 +177,7 @@ export class SpatialHash {
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const c = list[i];
+          if (c.disabled) continue;
           if (this.seenColliderStamp[c.id] !== stamp) {
             this.seenColliderStamp[c.id] = stamp;
             out.push(c);
@@ -153,6 +208,39 @@ export class SpatialHash {
           const dz = z - entry.z;
           const rSum = radius + entry.radius;
           if (dx * dx + dz * dz <= rSum * rSum) {
+            outIds.push(entry.id);
+          }
+        }
+      }
+    }
+  }
+
+  queryOccluders(x: number, z: number, radius: number, outIds: number[]): void {
+    this.queryStamp++;
+    const stamp = this.queryStamp;
+    const minCx = Math.floor((x - radius - 4.0) * this.invCell);
+    const maxCx = Math.floor((x + radius + 4.0) * this.invCell);
+    const minCz = Math.floor((z - radius - 4.0) * this.invCell);
+    const maxCz = Math.floor((z + radius + 4.0) * this.invCell);
+    const rSq = radius * radius;
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const list = this.occluderBuckets.get(this.key(cx, cz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const entry = list[i];
+          if (this.seenOccluderStamp[entry.id] === stamp) continue;
+          this.seenOccluderStamp[entry.id] = stamp;
+          const dx = x - entry.x;
+          const dz = z - entry.z;
+          const lx = dx * entry.cos + dz * entry.sin;
+          const lz = -dx * entry.sin + dz * entry.cos;
+          const clx = Math.max(-entry.halfW, Math.min(entry.halfW, lx));
+          const clz = Math.max(-entry.halfD, Math.min(entry.halfD, lz));
+          const diffX = lx - clx;
+          const diffZ = lz - clz;
+          if (diffX * diffX + diffZ * diffZ <= rSq) {
             outIds.push(entry.id);
           }
         }
@@ -291,6 +379,7 @@ export class SpatialHash {
       if (list) {
         for (let i = 0; i < list.length; i++) {
           const c = list[i];
+          if (c.disabled) continue;
           if (this.seenColliderStamp[c.id] === stamp) continue;
           this.seenColliderStamp[c.id] = stamp;
 
