@@ -11,6 +11,158 @@ import {
   WeaponId
 } from './types';
 
+export type CalloutCategory = 'spot' | 'suppressed' | 'flank' | 'reload' | 'ally_down';
+
+export interface ActiveCallout {
+  active: boolean;
+  enemyId: number;
+  text: string;
+  age: number;
+  duration: number;
+  anchorX: number;
+  anchorY: number;
+  anchorZ: number;
+}
+
+export type SquadRole = 'suppressor' | 'flanker' | 'support';
+
+const CALLOUT_PHRASES: Record<CalloutCategory, readonly string[]> = {
+  spot: [
+    'Jis čia!',
+    'Kontaktas!',
+    'Matau jį!',
+    'Ten jis!',
+    'Priešas priekyje!',
+    'Radau!',
+    'Štai jis!',
+    'Judėjimas!',
+    'Ten, judėjimas!',
+    'Matau taikinį!',
+    'Taikinys priekyje!',
+    'Ugnį!',
+    'Jis čia pat!',
+    'Atidaryk ugnį!',
+    'Žiūrėk, ten!',
+    'Priešas!',
+    'Yra!',
+    'Pagaunam jį!',
+    'Ten kažkas!',
+    'Jis juda!',
+    'Matau!',
+    'Šaudyk!',
+    'Čia jis!',
+    'Taikinys!'
+  ],
+  suppressed: [
+    'Pridenk!',
+    'Prispaudė!',
+    'Galvas žemyn!',
+    'Ugnis!',
+    'Negaliu išlįst!',
+    'Spausk jį!',
+    'Duok ugnies!',
+    'Laikyk jį!',
+    'Kulkos!',
+    'Slėpkis!',
+    'Pridenkit mane!',
+    'Per karšta!',
+    'Žemyn!',
+    'Traukiuosi!',
+    'Neleidžia išlįst!',
+    'Užspaudė!',
+    'Pridengiam!',
+    'Saugokis!',
+    'Į priedangą!',
+    'Užimk jį!',
+    'Lesa mane!',
+    'Kliudo!',
+    'Atsargiai!',
+    'Gulk!'
+  ],
+  flank: [
+    'Einu iš šono!',
+    'Apeinu!',
+    'Kertu iš dešinės!',
+    'Kertu iš kairės!',
+    'Užeinu iš nugaros!',
+    'Flankuoju!',
+    'Suku ratą!',
+    'Judu į šoną!',
+    'Keičiu poziciją!',
+    'Bėgu aplink!',
+    'Spausiu iš šono!',
+    'Užkirsiu kelią!',
+    'Apeinu jį!',
+    'Paimsiu iš šono!',
+    'Judu pirmyn!',
+    'Sukuosi!',
+    'Laikyk, apeinu!',
+    'Einu aplink!',
+    'Imu iš kito galo!',
+    'Kylu į šoną!',
+    'Prieinu arčiau!',
+    'Užspausim jį!',
+    'Nukreipk, apeinu!',
+    'Judu!'
+  ],
+  reload: [
+    'Persitaisau!',
+    'Tuščia!',
+    'Keičiu dėtuvę!',
+    'Baigės šoviniai!',
+    'Sausas!',
+    'Pridenk, tuščia!',
+    'Dėtuvė!',
+    'Sekundę, taisaus!',
+    'Šoviniai!',
+    'Keičiu!',
+    'Taisausi!',
+    'Iššaudžiau!',
+    'Nėra šovinių!',
+    'Pridenk, taisaus!',
+    'Tuščias!',
+    'Nauja dėtuvė!',
+    'Palauk, keičiu!',
+    'Užsitaisau!',
+    'Dar sekundę!',
+    'Dėtuvė tuščia!',
+    'Pridenkit, keičiu!',
+    'Ištuštinau!',
+    'Šovinių nėra!',
+    'Užtaisinėju!',
+    'Keičiu apkabą!'
+  ],
+  ally_down: [
+    'Krito!',
+    'Vienas minus!',
+    'Praradom!',
+    'Jis negyvas!',
+    'Nuėmė jį!',
+    'Mūsiškis krito!',
+    'Po velnių, krito!',
+    'Pašovė jį!',
+    'Nebėra jo!',
+    'Viskas, krito!',
+    'Nušovė!',
+    'Minus vienas!',
+    'Praradom narį!',
+    'Užmušė!',
+    'Jis viskas!',
+    'Krito mūsiškis!',
+    'Blemba, nuėmė!',
+    'Netekom!',
+    'Paguldė jį!',
+    'Jis nebekils!',
+    'Žuvo!',
+    'Nukirto jį!',
+    'Atsargiai, krito!',
+    'Velnias, minus!'
+  ]
+};
+
+const MAX_CALLOUT_SLOTS = 4;
+const CALLOUT_DURATION = 1.5;
+
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -72,7 +224,7 @@ export interface EnemyUnit {
   socialPartnerId: number;
   ambientYawTarget: number;
 
-  // Cover & Flanking memory
+  // Cover, Flanking & Squad coordination
   coverColliderId: number;
   coverSpotX: number;
   coverSpotZ: number;
@@ -85,19 +237,39 @@ export interface EnemyUnit {
   avoidTimer: number;
   avoidSign: number;
   stuckAccum: number;
+  squadRole: SquadRole;
+  offScreenTimer: number;
+  sprinting: boolean;
+  planted: boolean;
+  hasOpenBoundPoint: boolean;
 
-  // Morale & Suppression
+  // Morale & Suppression timer (seconds)
   baseCourage: number;
   morale: number;
   suppression: number;
 
-  // On-screen visibility & 0.55s Aim Telegraph
+  // Magazine & Reload state
+  ammo: number;
+  maxAmmo: number;
+  reloading: boolean;
+  reloadTimer: number;
+  reloadDuration: number;
+
+  // On-screen visibility & subtle body-language telegraph (0.35-0.5s)
   onScreen: boolean;
   aimTelegraphTimer: number;
+  aimTelegraphDuration: number;
   hasAimLock: boolean;
   aimRaiseAmount: number;
+  telegraphLean: number;
+  aimGlintActive: boolean;
+  aimGlintPhase: number;
   isOpeningShot: boolean;
   lostLosTimer: number;
+
+  // Callout pacing
+  hasSpottedPlayer: boolean;
+  calloutCooldown: number;
 
   fireCooldown: number;
   burstLeft: number;
@@ -120,6 +292,7 @@ export interface EnemyUnit {
   muzzleAnchor: THREE.Object3D;
   ejectAnchor: THREE.Object3D;
   muzzleFlashMesh: THREE.Mesh;
+  aimGlintMesh: THREE.Mesh;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
   armor: ArmorPlates | null;
@@ -138,6 +311,7 @@ export interface EnemyRayHit {
 export class EnemyManager {
   readonly group = new THREE.Group();
   readonly enemies: EnemyUnit[] = [];
+  readonly callouts: ActiveCallout[] = [];
   shotsFiredOffScreen = 0;
 
   private readonly sharedGeos: THREE.BufferGeometry[] = [];
@@ -149,6 +323,7 @@ export class EnemyManager {
   private readonly armGeo: THREE.BoxGeometry;
   private readonly gunGeo: THREE.BoxGeometry;
   private readonly flashGeo: THREE.OctahedronGeometry;
+  private readonly glintGeo: THREE.OctahedronGeometry;
   private readonly chestPlateGeo: THREE.BoxGeometry;
   private readonly shoulderPlateGeo: THREE.BoxGeometry;
   private readonly helmetGeo: THREE.BoxGeometry;
@@ -157,10 +332,12 @@ export class EnemyManager {
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly iceMat: THREE.MeshLambertMaterial;
   private readonly flashMat: THREE.MeshBasicMaterial;
+  private readonly glintMat: THREE.MeshBasicMaterial;
 
   // Reusable zero-allocation scratch containers
   private readonly frostColor = new THREE.Color(0x9be3f7);
   private readonly queryScratch: ColliderBox[] = [];
+  private readonly squadScratch: EnemyUnit[] = [];
   private readonly enemyOwnLowIds = new Set<number>();
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
@@ -168,13 +345,37 @@ export class EnemyManager {
   private readonly tmpBarrelFwd = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
 
+  private squadCoordTimer = 0;
+  private squadCalloutCooldown = 0;
+  private readonly recentPhraseIdx: Record<CalloutCategory, number[]> = {
+    spot: [],
+    suppressed: [],
+    flank: [],
+    reload: [],
+    ally_down: []
+  };
+
   constructor(spawns: EnemySpawn[]) {
+    for (let i = 0; i < MAX_CALLOUT_SLOTS; i++) {
+      this.callouts.push({
+        active: false,
+        enemyId: -1,
+        text: '',
+        age: 0,
+        duration: CALLOUT_DURATION,
+        anchorX: 0,
+        anchorY: 0,
+        anchorZ: 0
+      });
+    }
+
     this.legGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.72, 0.24));
     this.torsoGeo = this.trackGeo(new THREE.BoxGeometry(0.56, 0.68, 0.34));
     this.headGeo = this.trackGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32));
     this.armGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.56, 0.18));
     this.gunGeo = this.trackGeo(new THREE.BoxGeometry(0.1, 0.14, 0.58));
     this.flashGeo = this.trackGeo(new THREE.OctahedronGeometry(0.14, 0));
+    this.glintGeo = this.trackGeo(new THREE.OctahedronGeometry(0.058, 0));
     this.chestPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.62, 0.5, 0.42));
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 0.28, 0.34));
     this.helmetGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.24, 0.38));
@@ -203,10 +404,43 @@ export class EnemyManager {
         color: 0xffd07a
       })
     );
+    this.glintMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xdfd3ad,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false
+      })
+    );
 
     for (let i = 0; i < spawns.length; i++) {
       this.enemies.push(this.createEnemy(i, spawns[i]));
     }
+  }
+
+  clearCallouts(): void {
+    for (let i = 0; i < this.callouts.length; i++) {
+      this.callouts[i].active = false;
+      this.callouts[i].enemyId = -1;
+      this.callouts[i].age = 0;
+    }
+    this.squadCalloutCooldown = 0;
+  }
+
+  private getTelegraphDuration(archetype: EnemyArchetype, squadRole: SquadRole = 'support'): number {
+    if (archetype === 'rusher') return 0.16 + Math.random() * 0.06;
+    if (archetype === 'heavy') return 0.22 + Math.random() * 0.06;
+    if (squadRole === 'flanker') return 0.17 + Math.random() * 0.05;
+    return 0.34 + Math.random() * 0.06;
+  }
+
+  private getMoveSpeeds(e: EnemyUnit): { sprint: number; tactical: number } {
+    if (e.archetype === 'rusher') return { sprint: 4.8, tactical: 3.8 };
+    if (e.archetype === 'heavy') return { sprint: 3.0, tactical: 2.8 };
+    if (e.squadRole === 'flanker' || e.weapon === 'pistol') {
+      return { sprint: 4.4, tactical: 3.6 };
+    }
+    return { sprint: 3.6, tactical: 3.4 };
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -225,13 +459,16 @@ export class EnemyManager {
     if (sp.startAlerted) {
       unit.alerted = true;
       unit.aiState = 'advance_cover';
+      unit.sprinting = true;
       unit.lastKnownPlayerX = targetPlayerX;
       unit.lastKnownPlayerZ = targetPlayerZ;
-      unit.aiThinkTimer = 0.05 + (id % 4) * 0.08;
-      unit.stateTimer = 1.6 + (id % 3) * 0.4;
-      unit.aimTelegraphTimer = 0.55;
+      unit.aiThinkTimer = 0.02 + (id % 3) * 0.04;
+      unit.stateTimer = 1.6 + (id % 3) * 0.3;
+      unit.aimTelegraphTimer = unit.aimTelegraphDuration;
       unit.hasAimLock = false;
       unit.isOpeningShot = true;
+      unit.fireCooldown = 0.15 + (id % 3) * 0.06;
+      unit.lostLosTimer = 0.5;
     }
     this.enemies.push(unit);
     return unit;
@@ -333,6 +570,11 @@ export class EnemyManager {
     muzzleFlashMesh.visible = false;
     muzzleAnchor.add(muzzleFlashMesh);
 
+    const aimGlintMesh = new THREE.Mesh(this.glintGeo, this.glintMat);
+    aimGlintMesh.position.set(0, 0, 0.04);
+    aimGlintMesh.visible = false;
+    muzzleAnchor.add(aimGlintMesh);
+
     gunMesh.add(muzzleAnchor, ejectAnchor);
     rightArmGroup.add(gunMesh);
     torsoGroup.add(rightArmGroup);
@@ -380,6 +622,8 @@ export class EnemyManager {
     const baseCourage =
       (sp.archetype === 'heavy' ? 1.25 : sp.archetype === 'rusher' ? 1.18 : 0.88) +
       ((id % 5) - 2) * 0.06;
+    const maxAmmo = sp.weapon === 'rifle' ? 10 : 6;
+    const aimTelegraphDuration = this.getTelegraphDuration(sp.archetype);
 
     return {
       id,
@@ -411,7 +655,7 @@ export class EnemyManager {
       aiState: 'ambient_pause',
       aiThinkTimer: 0.05 + (id % 5) * 0.07,
       stateTimer: (id % 5) * 0.22,
-      repositionTimer: 3.5 + (id % 4) * 0.9,
+      repositionTimer: 2.5 + Math.random() * 2.0,
       waypointX: sp.x,
       waypointZ: sp.z,
       inspectTargetX: sp.x,
@@ -432,16 +676,32 @@ export class EnemyManager {
       avoidTimer: 0,
       avoidSign: id % 2 === 0 ? 1 : -1,
       stuckAccum: 0,
+      squadRole: 'support',
+      offScreenTimer: 0,
+      sprinting: false,
+      planted: false,
+      hasOpenBoundPoint: false,
       baseCourage,
       morale: 1.0,
       suppression: 0.0,
+      ammo: maxAmmo,
+      maxAmmo,
+      reloading: false,
+      reloadTimer: 0,
+      reloadDuration: 1.5,
       onScreen: false,
       aimTelegraphTimer: 0,
+      aimTelegraphDuration,
       hasAimLock: false,
       aimRaiseAmount: 0,
+      telegraphLean: 0,
+      aimGlintActive: false,
+      aimGlintPhase: 0,
       isOpeningShot: true,
       lostLosTimer: 0,
-      fireCooldown: 0.35 + (id % 4) * 0.15,
+      hasSpottedPlayer: false,
+      calloutCooldown: 0.25 + (id % 4) * 0.2,
+      fireCooldown: 0.15 + (id % 3) * 0.08,
       burstLeft: 0,
       walkPhase: id * 0.9,
       crouchAmount: 0,
@@ -460,12 +720,78 @@ export class EnemyManager {
       muzzleAnchor,
       ejectAnchor,
       muzzleFlashMesh,
+      aimGlintMesh,
       iceOverlay,
       shadowMesh,
       armor,
       bodyMats,
       baseColors
     };
+  }
+
+  private tryTriggerCallout(
+    e: EnemyUnit,
+    category: CalloutCategory,
+    requireOnScreen = true
+  ): void {
+    if (!e.alive || e.freezeTimer > 0) return;
+    if (e.calloutCooldown > 0) return;
+    if (requireOnScreen && !e.onScreen) return;
+    const maxSquadGate = category === 'ally_down' ? 0.45 : 0;
+    if (this.squadCalloutCooldown > maxSquadGate) return;
+
+    const triggerChance =
+      category === 'spot'
+        ? 0.34
+        : category === 'suppressed'
+          ? 0.28
+          : category === 'flank'
+            ? 0.36
+            : category === 'reload'
+              ? 0.38
+              : 0.42;
+
+    if (Math.random() > triggerChance) {
+      e.calloutCooldown = 0.85;
+      return;
+    }
+
+    // Reuse slot already held by this unit or take a free slot (max 4 active)
+    let slotIdx = -1;
+    for (let i = 0; i < this.callouts.length; i++) {
+      const s = this.callouts[i];
+      if (s.active && s.enemyId === e.id) {
+        slotIdx = i;
+        break;
+      }
+      if (!s.active && slotIdx < 0) {
+        slotIdx = i;
+      }
+    }
+    if (slotIdx < 0) return;
+
+    const list = CALLOUT_PHRASES[category];
+    const recent = this.recentPhraseIdx[category];
+    let picked = Math.floor(Math.random() * list.length);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (!recent.includes(picked)) break;
+      picked = Math.floor(Math.random() * list.length);
+    }
+    recent.push(picked);
+    if (recent.length > 6) recent.shift();
+
+    const slot = this.callouts[slotIdx];
+    slot.active = true;
+    slot.enemyId = e.id;
+    slot.text = list[picked];
+    slot.age = 0;
+    slot.duration = CALLOUT_DURATION;
+    slot.anchorX = e.x;
+    slot.anchorY = 2.02 - e.crouchAmount * 0.34;
+    slot.anchorZ = e.z;
+
+    e.calloutCooldown = 3.8 + Math.random() * 2.4;
+    this.squadCalloutCooldown = 1.15 + Math.random() * 0.75;
   }
 
   raycastEnemies(
@@ -540,6 +866,8 @@ export class EnemyManager {
       const dz = e.z - cz;
       if (dx * dx + dz * dz <= rSq) {
         e.freezeTimer = 5.5;
+        e.aimGlintActive = false;
+        e.aimGlintMesh.visible = false;
         this.alertEnemy(e, cx, cz);
         e.iceOverlay.visible = true;
         fx.spawnShardBurst(e.x, 1.0, e.z, dx, dz, 6, 0x9ce8ff, 0.9);
@@ -553,11 +881,15 @@ export class EnemyManager {
     if (e.alerted) return;
     e.alerted = true;
     e.aiState = 'seek_cover';
-    e.aiThinkTimer = 0.04 + (e.id % 4) * 0.04;
-    e.stateTimer = 3.2;
-    e.aimTelegraphTimer = 0.55;
+    e.sprinting = true;
+    e.planted = false;
+    e.aiThinkTimer = 0.02 + (e.id % 4) * 0.03;
+    e.stateTimer = 2.6;
+    e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+    e.aimTelegraphTimer = e.aimTelegraphDuration;
     e.hasAimLock = false;
     e.isOpeningShot = true;
+    e.fireCooldown = Math.min(e.fireCooldown, 0.25);
     e.socialPartnerId = -1;
     e.hasLookTarget = false;
     e.inspectCrouch = false;
@@ -596,7 +928,7 @@ export class EnemyManager {
     excludeEnemyId: number,
     settings: GameSettings
   ): void {
-    const nearRadiusSq = 2.6 * 2.6;
+    const nearRadiusSq = 2.5 * 2.5;
     const courageSetting = Math.max(0.25, settings.enemyCourage);
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -605,26 +937,37 @@ export class EnemyManager {
       const fx = e.x - ox;
       const fz = e.z - oz;
       const proj = fx * dirX + fz * dirZ;
-      if (proj < 0.4 || proj > maxDist + 1.2) continue;
-      const perpSq = fx * fx + fz * fz - proj * proj;
-      if (perpSq > nearRadiusSq) continue;
+      if (proj < 0.25 || proj > maxDist + 2.5) continue;
+      const clampedProj = Math.max(0, Math.min(maxDist, proj));
+      const nearX = fx - dirX * clampedProj;
+      const nearZ = fz - dirZ * clampedProj;
+      if (nearX * nearX + nearZ * nearZ > nearRadiusSq) continue;
 
       if (!e.alerted) {
         this.alertEnemy(e, ox, oz);
       }
+      const wasSuppressed = e.suppression > 0.25;
       const effCourage = e.baseCourage * courageSetting;
-      e.suppression = Math.min(1.0, e.suppression + 0.24 / effCourage);
+      const spike = 1.1 + Math.random() * 0.4;
+      e.suppression = Math.min(1.6, Math.max(e.suppression, spike));
       e.morale = Math.max(0.05, e.morale - 0.09 / effCourage);
+      e.hasAimLock = false;
+      e.aimGlintActive = false;
+      e.burstLeft = 0;
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphTimer = e.aimTelegraphDuration;
 
-      if (e.aiState === 'cover_peek') {
-        if (e.suppression > 0.58 * Math.min(1.3, effCourage)) {
-          e.aiState = 'cover_duck';
-          e.stateTimer = 0.9 + (e.suppression * 1.6) / effCourage;
-          e.hasAimLock = false;
-          e.aimTelegraphTimer = 0.55;
-        } else if (e.aimTelegraphTimer > 0) {
-          e.aimTelegraphTimer = Math.min(0.75, e.aimTelegraphTimer + 0.16);
-        }
+      if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
+        e.aiState = 'cover_duck';
+        e.stateTimer = Math.max(e.stateTimer, e.suppression);
+      } else if (e.coverColliderId < 0 || e.aiState === 'cover_peek' || e.aiState === 'flank') {
+        e.aiState = 'seek_cover';
+        e.hasOpenBoundPoint = false;
+        e.aiThinkTimer = 0;
+      }
+
+      if (!wasSuppressed) {
+        this.tryTriggerCallout(e, 'suppressed');
       }
     }
   }
@@ -632,20 +975,32 @@ export class EnemyManager {
   private onAllyCollapsed(ax: number, az: number, settings: GameSettings): void {
     const shockRadiusSq = 15.0 * 15.0;
     const courageSetting = Math.max(0.25, settings.enemyCourage);
+    let bestWitness: EnemyUnit | null = null;
+    let bestDistSq = shockRadiusSq;
+
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.alive) continue;
       const dx = e.x - ax;
       const dz = e.z - az;
-      if (dx * dx + dz * dz <= shockRadiusSq) {
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= shockRadiusSq) {
         if (!e.alerted) {
           this.alertEnemy(e, ax, az);
         }
         const effCourage = e.baseCourage * courageSetting;
-        e.morale = Math.max(0.05, e.morale - 0.28 / effCourage);
-        e.suppression = Math.min(1.0, e.suppression + 0.36 / effCourage);
-        e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.12);
+        e.morale = Math.max(0.05, e.morale - 0.24 / effCourage);
+        e.suppression = Math.min(1.6, e.suppression + 0.3 / Math.max(0.5, effCourage));
+        e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.08);
+        if (e.onScreen && dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestWitness = e;
+        }
       }
+    }
+
+    if (bestWitness) {
+      this.tryTriggerCallout(bestWitness, 'ally_down');
     }
   }
 
@@ -737,12 +1092,17 @@ export class EnemyManager {
         : damage;
     e.hp -= effectiveDamage;
 
-    // Morale & Suppression reaction
-    e.suppression = Math.min(1.0, e.suppression + (plateHit ? 0.28 : 0.44) / effCourage);
+    // Morale & Suppression timer spike (1.1 - 1.6s)
+    const wasSuppressed = e.suppression > 0.25;
+    const hitSpike = plateBroke
+      ? 1.35 + Math.random() * 0.25
+      : plateHit
+        ? 1.12 + Math.random() * 0.3
+        : 1.22 + Math.random() * 0.32;
+    e.suppression = Math.min(1.6, Math.max(e.suppression, hitSpike));
     e.morale = Math.max(0.05, e.morale - (plateHit ? 0.14 : 0.24) / effCourage);
     if (plateBroke) {
       e.morale = Math.max(0.05, e.morale - 0.16 / effCourage);
-      e.suppression = Math.min(1.0, e.suppression + 0.18 / effCourage);
     }
 
     if (isFrozen) {
@@ -763,6 +1123,15 @@ export class EnemyManager {
       e.iceOverlay.visible = false;
       e.muzzleFlashTimer = 0;
       e.muzzleFlashMesh.visible = false;
+      e.aimGlintActive = false;
+      e.aimGlintMesh.visible = false;
+      e.reloading = false;
+      e.sprinting = false;
+      e.planted = false;
+      e.vx = 0;
+      e.vz = 0;
+      e.telegraphLean = 0;
+      e.headMesh.rotation.x = 0;
 
       if (isFrozen) {
         if (e.armor) {
@@ -798,29 +1167,40 @@ export class EnemyManager {
       e.x = out.x;
       e.z = out.z;
 
-      e.staggerTimer = Math.max(e.staggerTimer, 0.28);
+      e.staggerTimer = Math.max(e.staggerTimer, 0.24);
       e.shoulderKick = 1.0;
       e.flinchTwist = twistSign * 0.48 * Math.min(1.6, flinchScale);
       e.flinchHunch = 0.24 * Math.min(1.5, flinchScale);
-      e.fireCooldown = Math.max(e.fireCooldown, 0.38);
+      e.fireCooldown = Math.max(e.fireCooldown, 0.3);
     } else {
       const stumbleSpeed = knockback * 5.2 * flinchScale;
       e.stumbleVelX = dirX * stumbleSpeed;
       e.stumbleVelZ = dirZ * stumbleSpeed;
-      e.staggerTimer = Math.max(e.staggerTimer, 0.42);
+      e.staggerTimer = Math.max(e.staggerTimer, 0.34);
       e.flinchHunch = 0.95 * Math.min(1.5, flinchScale);
       e.flinchTwist = twistSign * 0.82 * Math.min(1.5, flinchScale);
       e.shoulderKick = 0.65;
-      e.fireCooldown = Math.max(e.fireCooldown, 0.62);
+      e.fireCooldown = Math.max(e.fireCooldown, 0.4);
     }
 
-    // Immediate tactical reaction when suppressed/wounded while exposed
-    e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.08);
-    if (e.aiState === 'cover_peek' && (e.suppression > 0.62 || e.morale < 0.45)) {
+    // Immediate tactical reaction when suppressed/wounded
+    e.hasAimLock = false;
+    e.aimGlintActive = false;
+    e.burstLeft = 0;
+    e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+    e.aimTelegraphTimer = e.aimTelegraphDuration;
+    e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
+    if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
       e.aiState = 'cover_duck';
-      e.stateTimer = 0.85 + (e.suppression * 1.4) / effCourage;
-      e.hasAimLock = false;
-      e.aimTelegraphTimer = 0.55;
+      e.stateTimer = Math.max(e.stateTimer, e.suppression);
+    } else {
+      e.aiState = 'seek_cover';
+      e.hasOpenBoundPoint = false;
+      e.aiThinkTimer = 0;
+    }
+
+    if (!wasSuppressed) {
+      this.tryTriggerCallout(e, 'suppressed');
     }
   }
 
@@ -925,11 +1305,21 @@ export class EnemyManager {
     threatX: number,
     threatZ: number,
     mode: 'hold' | 'flank' | 'fallback' | 'advance',
-    spatialHash: SpatialHash
+    spatialHash: SpatialHash,
+    isWorldOnScreen?: (wx: number, wy: number, wz: number) => boolean
   ): boolean {
-    const nearby = spatialHash.queryRadius(e.x, e.z, 14.5, this.queryScratch);
     const curDistToThreat = Math.hypot(e.x - threatX, e.z - threatZ);
     const curThreatAngle = Math.atan2(e.z - threatZ, e.x - threatX);
+
+    let queryX = e.x;
+    let queryZ = e.z;
+    if (mode === 'advance' && curDistToThreat > 15.0) {
+      const invD = 1 / Math.max(0.001, curDistToThreat);
+      const shift = Math.min(9.5, curDistToThreat - 11.0);
+      queryX = e.x + (threatX - e.x) * invD * shift;
+      queryZ = e.z + (threatZ - e.z) * invD * shift;
+    }
+    const nearby = spatialHash.queryRadius(queryX, queryZ, 14.5, this.queryScratch);
 
     let bestScore = -1e9;
     let bestColliderId = -1;
@@ -984,6 +1374,21 @@ export class EnemyManager {
       const sz = c.z + (slx * c.sin + slz * c.cos);
       if (spatialHash.isPointBlocked(sx, sz, 0.48)) continue;
 
+      const distSpotToThreat = Math.hypot(sx - threatX, sz - threatZ);
+      const distColliderToThreat = Math.hypot(c.x - threatX, c.z - threatZ);
+      if (distSpotToThreat < distColliderToThreat - 0.1) continue;
+
+      // Enforce 7-14m combat pocket & prevent off-screen retreat/wandering
+      if (mode === 'hold' && distSpotToThreat > 14.2) continue;
+      if (mode === 'flank' && (distSpotToThreat < 6.5 || distSpotToThreat > 13.8)) continue;
+      if (mode === 'fallback') {
+        if (distSpotToThreat > 13.8) continue;
+        if (isWorldOnScreen && !isWorldOnScreen(sx, 1.1, sz)) continue;
+      }
+      if (mode === 'advance' && distSpotToThreat >= Math.max(curDistToThreat - 2.0, 14.0)) {
+        continue;
+      }
+
       // Avoid crowding another living enemy's cover spot
       let crowded = false;
       for (let j = 0; j < this.enemies.length; j++) {
@@ -999,10 +1404,6 @@ export class EnemyManager {
         }
       }
       if (crowded) continue;
-
-      const distSpotToThreat = Math.hypot(sx - threatX, sz - threatZ);
-      const distColliderToThreat = Math.hypot(c.x - threatX, c.z - threatZ);
-      if (distSpotToThreat < distColliderToThreat - 0.1) continue;
 
       const travelDist = Math.hypot(sx - e.x, sz - e.z);
       const isHigh = c.heightType === 'high';
@@ -1028,30 +1429,37 @@ export class EnemyManager {
       const toThreatD = Math.hypot(toThreatX, toThreatZ) || 1;
       const peekBlockedByHigh =
         spatialHash.raycast2D(px, pz, toThreatX / toThreatD, toThreatZ / toThreatD, Math.max(0.5, toThreatD - 0.4), -1, true) !== null;
+      const spotOnScreen = isWorldOnScreen ? isWorldOnScreen(sx, 1.1, sz) : true;
 
-      let score = Math.random() * 2.4 - travelDist * 0.45;
+      let score = Math.random() * 2.2 - travelDist * 0.42;
       if (mode === 'hold') {
-        const idealDelta = Math.abs(distSpotToThreat - 12.5);
-        score += 10 - idealDelta * 0.75;
+        const idealDist = e.archetype === 'rusher' ? 8.8 : e.archetype === 'heavy' ? 11.5 : 10.5;
+        score += 10 - Math.abs(distSpotToThreat - idealDist) * 0.85;
+        if (distSpotToThreat < 6.5) score -= 8.0;
         if (!peekBlockedByHigh) score += 6.5;
         if (c.id === e.coverColliderId) score += 1.5;
+        score += spotOnScreen ? 7.0 : -10.0;
       } else if (mode === 'flank') {
         const spotAng = Math.atan2(sz - threatZ, sx - threatX);
         const angDelta = wrapAngle(spotAng - curThreatAngle);
         const signedFlank = angDelta * e.flankSign;
-        score += Math.abs(angDelta) * 11.0 + (signedFlank > 0 ? 4.0 : 0);
-        score -= Math.abs(distSpotToThreat - 11.5) * 0.55;
+        score += Math.abs(angDelta) * 12.0 + (signedFlank > 0 ? 5.0 : 0);
+        score -= Math.abs(distSpotToThreat - 10.2) * 0.6;
         if (!peekBlockedByHigh) score += 5.0;
+        score += spotOnScreen ? 7.0 : -12.0;
       } else if (mode === 'fallback') {
-        score += Math.min(10, distSpotToThreat - curDistToThreat) * 1.4;
+        score += Math.min(8, distSpotToThreat - curDistToThreat) * 1.4;
         if (isHigh) score += 4.5;
-        if (distSpotToThreat < 12) score -= 5.0;
+        if (distSpotToThreat < 7.5) score -= 5.0;
       } else {
-        // advance: move closer with lateral flank preference, never pure straight-line rush
+        // advance: bound decisively back into 7-14m pocket
         const spotAng = Math.atan2(sz - threatZ, sx - threatX);
         const angDelta = Math.abs(wrapAngle(spotAng - curThreatAngle));
-        score += Math.min(8, curDistToThreat - distSpotToThreat) * 1.2 + angDelta * 5.0;
+        score += Math.min(12, curDistToThreat - distSpotToThreat) * 1.45 + angDelta * 3.5;
+        if (distSpotToThreat >= 7.0 && distSpotToThreat <= 14.0) score += 12.0;
+        if (distSpotToThreat < 6.5) score -= 7.0;
         if (!peekBlockedByHigh) score += 4.0;
+        if (spotOnScreen) score += 6.0;
       }
 
       if (score > bestScore) {
@@ -1074,7 +1482,130 @@ export class EnemyManager {
     e.coverIsHigh = bestIsHigh;
     e.waypointX = bestSx;
     e.waypointZ = bestSz;
+    e.hasOpenBoundPoint = false;
     return true;
+  }
+
+  private pickOpenBoundPoint(
+    e: EnemyUnit,
+    playerX: number,
+    playerZ: number,
+    spatialHash: SpatialHash
+  ): boolean {
+    const dx = e.x - playerX;
+    const dz = e.z - playerZ;
+    const baseAng = Math.atan2(dx, dz);
+    const targetDist =
+      e.archetype === 'rusher' ? 8.8 : e.archetype === 'heavy' ? 11.6 : 10.4;
+    const sideAng = e.flankSign * (0.28 + (e.id % 3) * 0.14);
+    const candidates = [0, sideAng, -sideAng, sideAng * 1.6, -sideAng * 1.6];
+    const dists = [targetDist, targetDist + 1.8, Math.max(7.4, targetDist - 1.5)];
+
+    for (let di = 0; di < dists.length; di++) {
+      const r = dists[di];
+      for (let ci = 0; ci < candidates.length; ci++) {
+        const ang = baseAng + candidates[ci];
+        const wx = playerX + Math.sin(ang) * r;
+        const wz = playerZ + Math.cos(ang) * r;
+        if (!spatialHash.isPointBlocked(wx, wz, 0.52)) {
+          e.waypointX = wx;
+          e.waypointZ = wz;
+          e.hasOpenBoundPoint = true;
+          return true;
+        }
+      }
+    }
+    e.waypointX = playerX + Math.sin(baseAng) * targetDist;
+    e.waypointZ = playerZ + Math.cos(baseAng) * targetDist;
+    e.hasOpenBoundPoint = true;
+    return false;
+  }
+
+  private isCoverFlanked(
+    e: EnemyUnit,
+    playerX: number,
+    playerZ: number,
+    distP: number,
+    spatialHash: SpatialHash
+  ): boolean {
+    if (e.coverColliderId < 0) return false;
+    if (distP < 5.0) return true;
+    if (Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) > 2.2) return false;
+    const toCoverX = e.coverSpotX - playerX;
+    const toCoverZ = e.coverSpotZ - playerZ;
+    const toCoverD = Math.hypot(toCoverX, toCoverZ);
+    if (toCoverD < 1.2) return true;
+    const hit = spatialHash.raycast2D(
+      playerX,
+      playerZ,
+      toCoverX / toCoverD,
+      toCoverZ / toCoverD,
+      Math.max(0.5, toCoverD - 0.35),
+      -1,
+      false
+    );
+    return hit === null;
+  }
+
+  private updateSquadRoles(playerX: number, playerZ: number): void {
+    this.squadScratch.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      e.squadRole = 'support';
+      if (!e.alive || !e.alerted || e.freezeTimer > 0) continue;
+      if (Math.hypot(playerX - e.x, playerZ - e.z) <= 18.0) {
+        this.squadScratch.push(e);
+      }
+    }
+    if (this.squadScratch.length === 0) return;
+
+    const maxSuppressors = this.squadScratch.length >= 3 ? 2 : 1;
+    for (let pick = 0; pick < maxSuppressors; pick++) {
+      let best: EnemyUnit | null = null;
+      let bestScore = -1e9;
+      for (let i = 0; i < this.squadScratch.length; i++) {
+        const e = this.squadScratch[i];
+        if (e.squadRole !== 'support' || e.reloading || e.suppression > 0.15) continue;
+        let sc = e.onScreen ? 4.0 : 0;
+        sc += e.archetype === 'heavy' ? 3.0 : e.archetype === 'trooper' ? 2.0 : -2.5;
+        if (e.weapon === 'rifle') sc += 1.0;
+        if (e.aiState === 'cover_peek' || e.aiState === 'cover_duck') sc += 1.5;
+        if (e.aiState === 'flank') sc -= 1.8;
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = e;
+        }
+      }
+      if (best) {
+        best.squadRole = 'suppressor';
+      }
+    }
+
+    const maxFlankers = this.squadScratch.length >= 5 ? 2 : 1;
+    let firstFlankSign = 1;
+    for (let pick = 0; pick < maxFlankers; pick++) {
+      let best: EnemyUnit | null = null;
+      let bestScore = -1e9;
+      for (let i = 0; i < this.squadScratch.length; i++) {
+        const e = this.squadScratch[i];
+        if (e.squadRole !== 'support' || e.reloading || e.suppression > 0.15) continue;
+        let sc = e.onScreen ? 2.0 : 0.5;
+        sc += e.archetype === 'rusher' ? 4.5 : e.archetype === 'trooper' ? 1.5 : -1.0;
+        if (e.aiState === 'flank') sc += 2.0;
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = e;
+        }
+      }
+      if (best) {
+        best.squadRole = 'flanker';
+        if (pick === 0) {
+          firstFlankSign = best.flankSign;
+        } else {
+          best.flankSign = -firstFlankSign;
+        }
+      }
+    }
   }
 
   private fireEnemyShot(
@@ -1090,13 +1621,19 @@ export class EnemyManager {
     settings: GameSettings,
     onPlayerHit: (damage: number, dirX: number, dirZ: number) => void
   ): void {
-    // Hard safety guard: NEVER fire off-screen
+    // Hard safety guard: NEVER fire off-screen or while suppressed/reloading
     if (!e.onScreen) {
       this.shotsFiredOffScreen++;
       return;
     }
+    if (e.reloading || e.suppression > 0.05 || e.ammo <= 0) {
+      return;
+    }
 
+    e.ammo = Math.max(0, e.ammo - 1);
     e.muzzleFlashTimer = 0.055;
+    e.aimGlintActive = false;
+    e.aimGlintMesh.visible = false;
     e.shoulderKick = Math.max(e.shoulderKick, 0.35);
     this.applyPose(e, moveSpeed);
     e.gunMesh.updateWorldMatrix(true, true);
@@ -1118,8 +1655,8 @@ export class EnemyManager {
     // Imperfect accuracy: angular spread + opening-shot error + movement & suppression penalties
     const baseSpread = e.weapon === 'rifle' ? 0.115 : 0.135;
     const openingErr = e.isOpeningShot ? 0.11 : 0;
-    const moveErr = Math.min(0.14, (moveSpeed / 2.8) * 0.13);
-    const suppErr = e.suppression * 0.16 + (1 - e.morale) * 0.06;
+    const moveErr = Math.min(0.14, (moveSpeed / 3.8) * 0.13);
+    const suppErr = Math.min(1, e.suppression / 1.6) * 0.16 + (1 - e.morale) * 0.06;
     const accScale = Math.max(0.25, settings.enemyAccuracy);
     const totalSpread = Math.min(0.55, Math.max(0.03, (baseSpread + openingErr + moveErr + suppErr) / accScale));
 
@@ -1131,9 +1668,8 @@ export class EnemyManager {
     const my = this.tmpMuzzlePos.y;
     const mz = this.tmpMuzzlePos.z;
 
-    // Height-aware raycast ignoring enemy's own adjacent low cover (~33% shorter effective range)
     const maxShootRange =
-      e.archetype === 'heavy' ? 19.5 : e.archetype === 'rusher' ? 13.5 : 18.0;
+      e.archetype === 'heavy' ? 16.0 : e.archetype === 'rusher' ? 12.8 : 15.5;
     spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
     const highHit = spatialHash.raycast2D(e.x, e.z, sx, sz, maxShootRange, -1, true);
     const maxHighDist = highHit ? highHit.dist : maxShootRange;
@@ -1196,23 +1732,54 @@ export class EnemyManager {
     }
 
     e.isOpeningShot = false;
+
+    // Magazine empty -> seek cover / crouch and reload for 1.5s
+    if (e.ammo <= 0) {
+      e.reloading = true;
+      e.reloadTimer = e.reloadDuration;
+      e.burstLeft = 0;
+      e.hasAimLock = false;
+      e.aimGlintActive = false;
+      e.telegraphLean = 0;
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphTimer = e.aimTelegraphDuration;
+      this.tryTriggerCallout(e, 'reload');
+      if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 4.2) {
+        e.aiState = 'cover_duck';
+        e.stateTimer = e.reloadDuration + 0.08;
+      } else {
+        e.aiState = 'seek_cover';
+        e.coverColliderId = -1;
+        e.hasOpenBoundPoint = false;
+        e.aiThinkTimer = 0;
+        e.stateTimer = e.reloadDuration + 0.08;
+      }
+      return;
+    }
+
     if (e.burstLeft <= 0) {
-      e.burstLeft = e.weapon === 'rifle' ? (e.suppression > 0.45 ? 1 : 2) : e.suppression > 0.45 ? 0 : 1;
+      const isSuppressor = e.squadRole === 'suppressor';
+      e.burstLeft = e.weapon === 'rifle' ? (isSuppressor ? 2 : 1) : isSuppressor ? 1 : 0;
     } else {
       e.burstLeft--;
     }
+
     if (e.burstLeft > 0) {
-      e.fireCooldown = 0.22 + (e.suppression > 0.4 ? 0.1 : 0);
+      e.fireCooldown = 0.17;
     } else {
-      // Finish burst: duck back down behind cover or shift tactically
-      e.fireCooldown = 0.95 + Math.random() * 0.55;
+      // Crisp between-burst pause (0.55 - 0.95s)
+      e.fireCooldown = 0.55 + Math.random() * 0.4;
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphTimer = e.aimTelegraphDuration;
+      e.hasAimLock = false;
+      e.aimGlintActive = false;
+      e.telegraphLean = 0;
       if (e.coverColliderId >= 0) {
-        const effCourage = e.baseCourage * Math.max(0.25, settings.enemyCourage);
         e.aiState = 'cover_duck';
-        e.stateTimer = 0.75 + Math.random() * 0.65 + (e.suppression * 1.4) / effCourage;
-        e.hasAimLock = false;
-      } else {
-        e.aimTelegraphTimer = 0.28;
+        e.stateTimer =
+          e.squadRole === 'suppressor'
+            ? 0.42 + Math.random() * 0.25
+            : 0.5 + Math.random() * 0.35;
       }
     }
   }
@@ -1230,6 +1797,38 @@ export class EnemyManager {
   ): void {
     const moveOut = { x: 0, z: 0 };
     const courageSetting = Math.max(0.25, settings.enemyCourage);
+
+    // Advance floating tactical callouts
+    this.squadCalloutCooldown = Math.max(0, this.squadCalloutCooldown - dt);
+    for (let i = 0; i < this.callouts.length; i++) {
+      const c = this.callouts[i];
+      if (!c.active) continue;
+      const owner = this.enemies[c.enemyId];
+      if (owner && owner.alive) {
+        c.anchorX = owner.x;
+        c.anchorY = 2.02 - owner.crouchAmount * 0.34;
+        c.anchorZ = owner.z;
+        c.age += dt;
+      } else {
+        c.age += dt * 2.2;
+      }
+      if (c.age >= c.duration) {
+        c.active = false;
+      }
+    }
+
+    // Light squad coordination (~2.2Hz)
+    this.squadCoordTimer -= dt;
+    if (this.squadCoordTimer <= 0) {
+      this.squadCoordTimer = 0.45;
+      this.updateSquadRoles(playerX, playerZ);
+    }
+
+    let peekingCount = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const o = this.enemies[i];
+      if (o.alive && o.alerted && o.aiState === 'cover_peek') peekingCount++;
+    }
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -1253,6 +1852,7 @@ export class EnemyManager {
       }
 
       e.muzzleFlashTimer = Math.max(0, e.muzzleFlashTimer - dt);
+      e.calloutCooldown = Math.max(0, e.calloutCooldown - dt);
       if (e.hitFlashTimer > 0) e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
       if (e.freezeTimer > 0) {
         e.freezeTimer = Math.max(0, e.freezeTimer - dt);
@@ -1315,6 +1915,7 @@ export class EnemyManager {
       }
 
       if (e.freezeTimer > 0) {
+        e.aimGlintActive = false;
         this.applyPose(e, 0);
         continue;
       }
@@ -1327,14 +1928,16 @@ export class EnemyManager {
       const dirPZ = toPZ / distP;
 
       const effShootRange =
-        e.archetype === 'heavy' ? 19.0 : e.archetype === 'rusher' ? 12.5 : 17.5;
-      e.onScreen = distP < effShootRange + 6 && isWorldOnScreen(e.x, 1.1, e.z);
+        e.archetype === 'heavy' ? 15.2 : e.archetype === 'rusher' ? 12.0 : 14.8;
+      e.onScreen = distP <= 16.5 && isWorldOnScreen(e.x, 1.1, e.z);
       e.aiThinkTimer -= dt;
       e.stateTimer -= dt;
 
       // Unalerted Ambient Routines + Vision Cone Detection
       if (!e.alerted) {
         e.aimRaiseAmount += (0 - e.aimRaiseAmount) * Math.min(1, dt * 6);
+        e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 6);
+        e.aimGlintActive = false;
 
         // Vision detection check (vision cone or close proximity, blocked by cover)
         const detectDist = playerCrouching ? 15.5 : 22.0;
@@ -1415,7 +2018,7 @@ export class EnemyManager {
             }
           } else {
             // ~30% slower ambient patrol speed
-            const spd = e.aiState === 'ambient_inspect' ? 0.90 : 0.96;
+            const spd = e.aiState === 'ambient_inspect' ? 0.9 : 0.96;
             let mx = (wx / wDist) * spd;
             let mz = (wz / wDist) * spd;
 
@@ -1447,13 +2050,28 @@ export class EnemyManager {
         }
       } else if (e.staggerTimer <= 0.05) {
         // ALERTED COMBAT AI
-        e.suppression = Math.max(0, e.suppression - dt * 0.24 * effCourage);
+        e.suppression = Math.max(0, e.suppression - dt);
         e.morale = Math.min(1.0, e.morale + dt * 0.07 * effCourage);
         e.repositionTimer -= dt;
         e.fireCooldown = Math.max(0, e.fireCooldown - dt);
         e.avoidTimer = Math.max(0, e.avoidTimer - dt);
+        e.offScreenTimer = e.onScreen ? 0 : e.offScreenTimer + dt;
 
-        // Compute clear LOS within ~33% shortened effective shooting range (forces enemies to advance to mid-range)
+        // Reload timer advancement
+        if (e.reloading) {
+          e.reloadTimer = Math.max(0, e.reloadTimer - dt);
+          e.hasAimLock = false;
+          e.aimGlintActive = false;
+          e.telegraphLean = 0;
+          if (e.reloadTimer <= 0) {
+            e.reloading = false;
+            e.ammo = e.maxAmmo;
+            e.fireCooldown = 0.12;
+            e.aiThinkTimer = 0.03;
+          }
+        }
+
+        // Compute clear LOS within engagement range
         spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
         const clearHighBlock =
           distP <= effShootRange + 1.0
@@ -1483,108 +2101,292 @@ export class EnemyManager {
         if (hasClearLos) {
           e.lastKnownPlayerX = playerX;
           e.lastKnownPlayerZ = playerZ;
+          if (e.onScreen && (e.lostLosTimer > 0.25 || !e.hasSpottedPlayer)) {
+            e.fireCooldown = Math.min(e.fireCooldown, 0.15 + Math.random() * 0.2);
+          }
           e.lostLosTimer = 0;
+          if (!e.hasSpottedPlayer && e.onScreen) {
+            e.hasSpottedPlayer = true;
+            this.tryTriggerCallout(e, 'spot');
+          }
         } else {
           e.lostLosTimer += dt;
-          // Wave units advancing from streets always know general player area so they push into the plaza
-          if (distP > effShootRange) {
+          if (distP > 13.5 || !e.onScreen) {
             e.lastKnownPlayerX = playerX;
             e.lastKnownPlayerZ = playerZ;
           }
         }
 
-        // Throttled Tactical Decision / Cover Query (~0.28..0.48s)
+        // Hard 16m / off-screen leash & flank check
+        const outsideLeash = distP > 16.0 || e.offScreenTimer > 0.25;
+        if (outsideLeash && e.aiState !== 'advance_cover') {
+          e.aiState = 'advance_cover';
+          e.sprinting = true;
+          e.planted = false;
+          e.hasOpenBoundPoint = false;
+          e.aiThinkTimer = 0;
+          e.hasAimLock = false;
+          e.aimGlintActive = false;
+          e.telegraphLean = 0;
+          e.burstLeft = 0;
+        } else if (!outsideLeash && e.coverColliderId >= 0) {
+          if (this.isCoverFlanked(e, playerX, playerZ, distP, spatialHash)) {
+            e.coverColliderId = -1;
+            e.hasOpenBoundPoint = false;
+            e.hasAimLock = false;
+            e.aimGlintActive = false;
+            e.telegraphLean = 0;
+            e.burstLeft = 0;
+            e.aiState = 'seek_cover';
+            e.aiThinkTimer = 0;
+          }
+        }
+
+        const suppressed = e.suppression > 0.05;
+
+        // Throttled Tactical Decision / Cover Query (~0.15..0.27s)
         if (e.aiThinkTimer <= 0) {
-          e.aiThinkTimer = 0.28 + Math.random() * 0.2;
+          e.aiThinkTimer = 0.15 + Math.random() * 0.12;
+          const lowMorale = e.morale < 0.36 / Math.min(1.3, effCourage);
 
-          const lowMorale = e.morale < 0.38 / Math.min(1.3, effCourage);
-          const highSuppression = e.suppression > 0.72 * Math.min(1.3, effCourage);
-
-          if (e.aiState === 'seek_cover') {
-            if (e.coverColliderId < 0) {
-              const found = this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, 'hold', spatialHash);
+          if (outsideLeash) {
+            const wpDistP =
+              e.coverColliderId >= 0
+                ? Math.hypot(e.coverSpotX - playerX, e.coverSpotZ - playerZ)
+                : 999;
+            if (e.coverColliderId < 0 || wpDistP > Math.max(14.0, distP - 0.8)) {
+              const found = this.findCoverSpot(
+                e,
+                playerX,
+                playerZ,
+                'advance',
+                spatialHash,
+                isWorldOnScreen
+              );
               if (!found) {
-                e.aiState = e.onScreen && hasClearLos ? 'cover_peek' : 'advance_cover';
-                e.aimTelegraphTimer = 0.55;
-                e.stateTimer = 2.0;
+                e.coverColliderId = -1;
+                if (!e.hasOpenBoundPoint) {
+                  this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                }
+              }
+            }
+            e.aiState = 'advance_cover';
+            e.stateTimer = 4.2;
+          } else if (e.reloading || suppressed) {
+            e.hasAimLock = false;
+            e.aimGlintActive = false;
+            e.telegraphLean = 0;
+            if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.8) {
+              e.aiState = 'cover_duck';
+              e.stateTimer = Math.max(e.stateTimer, e.reloading ? e.reloadTimer + 0.08 : e.suppression);
+            } else {
+              const found = this.findCoverSpot(
+                e,
+                playerX,
+                playerZ,
+                'hold',
+                spatialHash,
+                isWorldOnScreen
+              );
+              if (found) {
+                e.aiState = 'seek_cover';
+                e.stateTimer = 2.2;
+              } else {
+                e.coverColliderId = -1;
+                e.hasOpenBoundPoint = false;
+                e.aiState = 'seek_cover';
+                e.stateTimer = 0.7;
+              }
+            }
+          } else if (e.aiState === 'seek_cover') {
+            if (e.coverColliderId < 0) {
+              const mode = e.squadRole === 'flanker' ? 'flank' : 'hold';
+              const found = this.findCoverSpot(
+                e,
+                e.lastKnownPlayerX,
+                e.lastKnownPlayerZ,
+                mode,
+                spatialHash,
+                isWorldOnScreen
+              );
+              if (found && mode === 'flank') {
+                e.aiState = 'flank';
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                e.stateTimer = 3.2;
+                this.tryTriggerCallout(e, 'flank');
+              } else if (!found) {
+                if (e.onScreen && hasClearLos && distP >= 7.0 && distP <= 14.0) {
+                  e.aiState = 'cover_peek';
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphTimer = e.aimTelegraphDuration;
+                  e.hasAimLock = false;
+                  e.aimGlintActive = false;
+                  e.fireCooldown = Math.min(e.fireCooldown, 0.25);
+                  e.repositionTimer = 2.5 + Math.random() * 2.0;
+                  e.stateTimer = 2.2;
+                } else {
+                  if (!e.hasOpenBoundPoint) {
+                    this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                  }
+                  e.aiState = 'advance_cover';
+                  e.stateTimer = 2.2;
+                }
               }
             }
           } else if (e.aiState === 'cover_duck') {
             if (e.stateTimer <= 0) {
-              if (lowMorale || (highSuppression && e.hp < e.maxHp * 0.8)) {
-                if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash)) {
+              if (lowMorale && distP < 11.0 && e.onScreen) {
+                if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash, isWorldOnScreen)) {
                   e.aiState = 'fallback';
-                  e.stateTimer = 3.8;
+                  e.stateTimer = 2.8;
                 } else {
-                  e.stateTimer = 0.7;
+                  e.stateTimer = 0.4;
                 }
-              } else if (e.repositionTimer <= 0 && e.morale > 0.48 && e.suppression < 0.46) {
-                e.flankSign = Math.random() < 0.3 ? -e.flankSign : e.flankSign;
-                if (this.findCoverSpot(e, playerX, playerZ, 'flank', spatialHash)) {
+              } else if (
+                e.squadRole === 'flanker' &&
+                e.repositionTimer <= 0
+              ) {
+                e.flankSign = Math.random() < 0.25 ? -e.flankSign : e.flankSign;
+                if (this.findCoverSpot(e, playerX, playerZ, 'flank', spatialHash, isWorldOnScreen)) {
                   e.aiState = 'flank';
-                  e.repositionTimer = 3.6 + Math.random() * 2.8;
-                  e.stateTimer = 4.2;
+                  e.repositionTimer = 2.5 + Math.random() * 2.0;
+                  e.stateTimer = 3.4;
+                  this.tryTriggerCallout(e, 'flank');
                 } else if (e.onScreen && hasClearLos) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphTimer = 0.55;
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
+                  e.aimGlintActive = false;
                   e.isOpeningShot = true;
+                  e.repositionTimer = 2.5 + Math.random() * 2.0;
+                  peekingCount++;
+                } else {
+                  e.repositionTimer = 2.0;
                 }
-              } else if (e.onScreen && hasClearLos) {
+              } else if (
+                e.onScreen &&
+                hasClearLos &&
+                (e.squadRole === 'suppressor' || peekingCount < 2)
+              ) {
                 e.aiState = 'cover_peek';
-                e.stateTimer = 2.4;
-                e.aimTelegraphTimer = 0.55;
+                e.stateTimer = e.squadRole === 'suppressor' ? 2.4 : 2.1;
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                e.aimTelegraphTimer = e.aimTelegraphDuration;
                 e.hasAimLock = false;
+                e.aimGlintActive = false;
                 e.isOpeningShot = true;
-              } else if (distP > effShootRange * 0.75 || !hasClearLos) {
-                const mode = Math.random() < 0.45 ? 'flank' : 'advance';
-                if (this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, mode, spatialHash)) {
+                peekingCount++;
+              } else if (distP > 13.8 || !hasClearLos) {
+                const mode = e.squadRole === 'flanker' ? 'flank' : 'advance';
+                if (
+                  this.findCoverSpot(
+                    e,
+                    e.lastKnownPlayerX,
+                    e.lastKnownPlayerZ,
+                    mode,
+                    spatialHash,
+                    isWorldOnScreen
+                  )
+                ) {
                   e.aiState = mode === 'flank' ? 'flank' : 'advance_cover';
-                  e.stateTimer = 4.0;
+                  e.repositionTimer = 2.5 + Math.random() * 2.0;
+                  e.stateTimer = 3.2;
+                  if (mode === 'flank') {
+                    this.tryTriggerCallout(e, 'flank');
+                  }
                 } else {
                   e.aiState = 'advance_cover';
                   e.coverColliderId = -1;
-                  e.stateTimer = 1.4;
+                  this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                  e.stateTimer = 2.0;
                 }
               } else {
-                e.stateTimer = 0.5;
+                e.stateTimer = 0.25;
               }
             }
           } else if (e.aiState === 'cover_peek') {
-            if (lowMorale || highSuppression) {
+            if (lowMorale && distP < 11.0 && e.onScreen) {
               if (e.coverColliderId >= 0) {
                 e.aiState = 'cover_duck';
-                e.stateTimer = 0.9 + (e.suppression * 1.5) / effCourage;
+                e.stateTimer = 0.65;
                 e.hasAimLock = false;
-              } else if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash)) {
+                e.aimGlintActive = false;
+              } else if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash, isWorldOnScreen)) {
                 e.aiState = 'fallback';
-                e.stateTimer = 3.5;
+                e.stateTimer = 2.6;
                 e.hasAimLock = false;
+                e.aimGlintActive = false;
               }
-            } else if ((!e.onScreen || !hasClearLos) && e.lostLosTimer > 0.9) {
-              if (e.repositionTimer <= 0 && this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, 'flank', spatialHash)) {
+            } else if ((!e.onScreen || !hasClearLos) && e.lostLosTimer > 0.55) {
+              if (
+                e.squadRole === 'flanker' &&
+                e.repositionTimer <= 0 &&
+                this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, 'flank', spatialHash, isWorldOnScreen)
+              ) {
                 e.aiState = 'flank';
-                e.repositionTimer = 3.5 + Math.random() * 2.5;
-                e.stateTimer = 4.0;
-              } else if (this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, 'advance', spatialHash)) {
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                e.stateTimer = 3.2;
+                this.tryTriggerCallout(e, 'flank');
+              } else if (
+                this.findCoverSpot(e, e.lastKnownPlayerX, e.lastKnownPlayerZ, 'advance', spatialHash, isWorldOnScreen)
+              ) {
                 e.aiState = 'advance_cover';
-                e.stateTimer = 3.8;
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                e.stateTimer = 3.0;
               } else {
                 e.aiState = 'advance_cover';
                 e.coverColliderId = -1;
+                this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                e.stateTimer = 2.0;
+              }
+              e.hasAimLock = false;
+              e.aimGlintActive = false;
+            } else if (e.coverColliderId < 0 && e.squadRole === 'flanker' && e.repositionTimer <= 0) {
+              e.flankSign = -e.flankSign;
+              e.repositionTimer = 2.5 + Math.random() * 2.0;
+              if (this.findCoverSpot(e, playerX, playerZ, 'flank', spatialHash, isWorldOnScreen)) {
+                e.aiState = 'flank';
+                e.stateTimer = 3.0;
+              } else {
+                this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                e.aiState = 'flank';
                 e.stateTimer = 2.4;
               }
               e.hasAimLock = false;
+              e.aimGlintActive = false;
+              this.tryTriggerCallout(e, 'flank');
+            }
+          } else if (e.aiState === 'advance_cover' && e.coverColliderId < 0) {
+            const mode = e.squadRole === 'flanker' ? 'flank' : 'hold';
+            const found = this.findCoverSpot(
+              e,
+              playerX,
+              playerZ,
+              mode,
+              spatialHash,
+              isWorldOnScreen
+            );
+            if (found) {
+              if (mode === 'flank') {
+                e.aiState = 'flank';
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                e.stateTimer = 3.2;
+                this.tryTriggerCallout(e, 'flank');
+              } else {
+                e.stateTimer = 2.4;
+              }
             }
           }
         }
 
-        // State Execution & Movement (~30% global slowdown across all archetypes)
-        let mx = 0;
-        let mz = 0;
-        const baseSpd =
-          e.archetype === 'heavy' ? 1.58 : e.archetype === 'rusher' ? 2.65 : 2.05;
+        // State Execution & Bound-and-Plant Locomotion
+        const speeds = this.getMoveSpeeds(e);
+        let targetVx = 0;
+        let targetVz = 0;
+        e.planted = false;
+        e.sprinting = false;
 
         if (
           e.aiState === 'seek_cover' ||
@@ -1592,163 +2394,260 @@ export class EnemyManager {
           e.aiState === 'fallback' ||
           e.aiState === 'advance_cover'
         ) {
-          e.aimRaiseAmount += (0.25 - e.aimRaiseAmount) * Math.min(1, dt * 6);
-          e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 7);
+          e.aimGlintActive = false;
+          e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 10);
+          e.aimRaiseAmount += (0.2 - e.aimRaiseAmount) * Math.min(1, dt * 8);
 
-          const targetX = e.coverColliderId >= 0 ? e.waypointX : e.lastKnownPlayerX;
-          const targetZ = e.coverColliderId >= 0 ? e.waypointZ : e.lastKnownPlayerZ;
-          const tx = targetX - e.x;
-          const tz = targetZ - e.z;
-          const tDist = Math.hypot(tx, tz);
+          if (!outsideLeash && (e.reloading || suppressed) && e.coverColliderId < 0) {
+            // Caught without cover while suppressed/reloading: crouch & plant firmly
+            e.crouchAmount += (0.84 - e.crouchAmount) * Math.min(1, dt * 10);
+            e.planted = true;
+          } else {
+            e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 9);
 
-          if (e.coverColliderId >= 0 && (tDist < 0.62 || e.stateTimer <= 0)) {
-            if (e.aiState === 'fallback') {
-              e.aiState = 'cover_duck';
-              e.stateTimer = 1.2 + (e.suppression * 1.4) / effCourage;
-            } else if (e.onScreen && hasClearLos && e.morale > 0.55 && e.suppression < 0.38) {
-              e.aiState = 'cover_peek';
-              e.stateTimer = 2.3;
-              e.aimTelegraphTimer = 0.55;
-              e.hasAimLock = false;
-              e.isOpeningShot = true;
-            } else {
-              e.aiState = 'cover_duck';
-              e.stateTimer = 0.65 + Math.random() * 0.6 + (e.suppression * 1.2) / effCourage;
-            }
-          } else if (e.coverColliderId < 0) {
-            // Open ground fallback movement (flank/weave instead of straight-line advance)
-            const spd = baseSpd * (e.aiState === 'fallback' ? 1.05 : 0.92);
-            if (!hasClearLos || distP > 15) {
-              const fwdBias = 0.72;
-              const latBias = e.flankSign * 0.68;
-              mx = (dirPX * fwdBias - dirPZ * latBias) * spd;
-              mz = (dirPZ * fwdBias + dirPX * latBias) * spd;
-            } else if (distP < 8) {
-              mx = (-dirPX * 0.7 - dirPZ * e.flankSign * 0.5) * spd;
-              mz = (-dirPZ * 0.7 + dirPX * e.flankSign * 0.5) * spd;
-            } else {
-              mx = -dirPZ * e.flankSign * spd * 0.75;
-              mz = dirPX * e.flankSign * spd * 0.75;
-            }
+            if (e.coverColliderId >= 0) {
+              const tx = e.waypointX - e.x;
+              const tz = e.waypointZ - e.z;
+              const tDist = Math.hypot(tx, tz);
 
-            if (e.onScreen && hasClearLos && e.stateTimer <= 0.4) {
-              e.aiState = 'cover_peek';
-              e.stateTimer = 2.0;
-              e.aimTelegraphTimer = 0.55;
-              e.hasAimLock = false;
-              e.isOpeningShot = true;
-            }
-          } else if (tDist > 0.05) {
-            const spd = baseSpd * (e.aiState === 'flank' || e.aiState === 'fallback' ? 1.08 : 1.0);
-            const dx = tx / tDist;
-            const dz = tz / tDist;
-            if (e.avoidTimer > 0) {
-              mx = (dx * 0.45 - dz * e.avoidSign * 0.88) * spd;
-              mz = (dz * 0.45 + dx * e.avoidSign * 0.88) * spd;
+              if (tDist < 0.58 || e.stateTimer <= 0) {
+                e.planted = true;
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                if (e.aiState === 'fallback' || e.reloading || suppressed) {
+                  e.aiState = 'cover_duck';
+                  e.stateTimer = e.reloading
+                    ? e.reloadTimer + 0.08
+                    : suppressed
+                      ? Math.max(0.55, e.suppression)
+                      : 0.7;
+                } else if (e.onScreen && hasClearLos && !outsideLeash) {
+                  e.aiState = 'cover_peek';
+                  e.stateTimer = 2.2;
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphTimer = e.aimTelegraphDuration;
+                  e.hasAimLock = false;
+                  e.aimGlintActive = false;
+                  e.isOpeningShot = true;
+                } else {
+                  e.aiState = 'cover_duck';
+                  e.stateTimer = 0.4 + Math.random() * 0.35;
+                }
+              } else {
+                e.sprinting = true;
+                const spd = speeds.sprint;
+                const dx = tx / tDist;
+                const dz = tz / tDist;
+                if (e.avoidTimer > 0) {
+                  targetVx = (dx * 0.45 - dz * e.avoidSign * 0.88) * spd;
+                  targetVz = (dz * 0.45 + dx * e.avoidSign * 0.88) * spd;
+                } else {
+                  targetVx = dx * spd;
+                  targetVz = dz * spd;
+                }
+              }
             } else {
-              mx = dx * spd;
-              mz = dz * spd;
+              // Commit to a concrete bound destination rather than aimless drifting
+              if (!e.hasOpenBoundPoint) {
+                this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+              }
+              const tx = e.waypointX - e.x;
+              const tz = e.waypointZ - e.z;
+              const tDist = Math.hypot(tx, tz);
+
+              if (
+                tDist < 0.65 ||
+                (!outsideLeash && e.onScreen && hasClearLos && distP >= 7.0 && distP <= 13.8 && e.stateTimer <= 0)
+              ) {
+                e.hasOpenBoundPoint = false;
+                e.planted = true;
+                e.repositionTimer = 2.5 + Math.random() * 2.0;
+                if (!outsideLeash && e.onScreen && hasClearLos) {
+                  e.aiState = 'cover_peek';
+                  e.stateTimer = 2.2;
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphTimer = e.aimTelegraphDuration;
+                  e.hasAimLock = false;
+                  e.aimGlintActive = false;
+                  e.isOpeningShot = true;
+                } else {
+                  e.aiThinkTimer = 0;
+                }
+              } else {
+                e.sprinting = true;
+                const spd = speeds.sprint;
+                const dx = tx / tDist;
+                const dz = tz / tDist;
+                if (e.avoidTimer > 0) {
+                  targetVx = (dx * 0.45 - dz * e.avoidSign * 0.88) * spd;
+                  targetVz = (dz * 0.45 + dx * e.avoidSign * 0.88) * spd;
+                } else {
+                  targetVx = dx * spd;
+                  targetVz = dz * spd;
+                }
+              }
             }
           }
 
-          // Face movement direction unless close and aiming toward player
-          const faceYaw =
-            hasClearLos && distP < 16
+          const faceYaw = e.planted
+            ? Math.atan2(dirPX, dirPZ)
+            : !outsideLeash && hasClearLos && distP < 12.0
               ? Math.atan2(dirPX, dirPZ)
-              : Math.hypot(mx, mz) > 0.1
-                ? Math.atan2(mx, mz)
+              : Math.hypot(targetVx, targetVz) > 0.1
+                ? Math.atan2(targetVx, targetVz)
                 : Math.atan2(dirPX, dirPZ);
-          e.yaw = wrapAngle(e.yaw + wrapAngle(faceYaw - e.yaw) * Math.min(1, dt * 6.8));
+          e.yaw = wrapAngle(e.yaw + wrapAngle(faceYaw - e.yaw) * Math.min(1, dt * 11.5));
         } else if (e.aiState === 'cover_duck') {
+          e.aimGlintActive = false;
+          e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 12);
           const tx = e.coverSpotX - e.x;
           const tz = e.coverSpotZ - e.z;
           const tDist = Math.hypot(tx, tz);
-          if (tDist > 0.32) {
-            mx = (tx / tDist) * baseSpd * 0.85;
-            mz = (tz / tDist) * baseSpd * 0.85;
+          if (e.coverColliderId >= 0 && tDist > 0.34) {
+            targetVx = (tx / tDist) * speeds.tactical;
+            targetVz = (tz / tDist) * speeds.tactical;
+          } else {
+            e.planted = true;
           }
           const desiredYaw = Math.atan2(dirPX, dirPZ);
-          e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 6.5));
-          e.crouchAmount += ((e.coverIsHigh ? 0.55 : 1.0) - e.crouchAmount) * Math.min(1, dt * 8.5);
-          e.aimRaiseAmount += (0.15 - e.aimRaiseAmount) * Math.min(1, dt * 7);
+          e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 12.0));
+          const targetCrouch =
+            e.reloading || suppressed
+              ? e.coverIsHigh
+                ? 0.72
+                : 1.0
+              : e.coverIsHigh
+                ? 0.55
+                : 1.0;
+          e.crouchAmount += (targetCrouch - e.crouchAmount) * Math.min(1, dt * 11.0);
+          e.aimRaiseAmount += (0.1 - e.aimRaiseAmount) * Math.min(1, dt * 9);
         } else if (e.aiState === 'cover_peek') {
-          // Stand/step to peek position
-          const targetX = e.coverColliderId >= 0 ? e.peekSpotX : e.x;
-          const targetZ = e.coverColliderId >= 0 ? e.peekSpotZ : e.z;
-          const tx = targetX - e.x;
-          const tz = targetZ - e.z;
-          const tDist = Math.hypot(tx, tz);
-          if (e.coverColliderId >= 0 && tDist > 0.25) {
-            mx = (tx / tDist) * baseSpd * 0.85;
-            mz = (tz / tDist) * baseSpd * 0.85;
-          } else if (e.coverColliderId < 0 && e.aimTelegraphTimer <= 0) {
-            // Subtle weave when caught without cover
-            mx = -dirPZ * e.flankSign * baseSpd * 0.42;
-            mz = dirPX * e.flankSign * baseSpd * 0.42;
-          }
+          if (e.reloading || suppressed) {
+            e.hasAimLock = false;
+            e.aimGlintActive = false;
+            e.telegraphLean = 0;
+            e.aiState = e.coverColliderId >= 0 ? 'cover_duck' : 'seek_cover';
+            e.stateTimer = e.reloading ? e.reloadTimer + 0.08 : Math.max(0.55, e.suppression);
+          } else {
+            const targetX = e.coverColliderId >= 0 ? e.peekSpotX : e.x;
+            const targetZ = e.coverColliderId >= 0 ? e.peekSpotZ : e.z;
+            const tx = targetX - e.x;
+            const tz = targetZ - e.z;
+            const tDist = Math.hypot(tx, tz);
+            const inPreShotWindow =
+              e.aimTelegraphTimer > 0 && e.aimTelegraphTimer < e.aimTelegraphDuration - 0.01;
+            const steppingToPeek =
+              e.coverColliderId >= 0 && tDist > 0.32 && !e.hasAimLock && !inPreShotWindow;
 
-          const desiredYaw = Math.atan2(dirPX, dirPZ);
-          e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 7.8));
-          e.crouchAmount += (0.12 - e.crouchAmount) * Math.min(1, dt * 10);
+            if (steppingToPeek) {
+              targetVx = (tx / tDist) * speeds.tactical;
+              targetVz = (tz / tDist) * speeds.tactical;
+            } else {
+              // Feet firmly planted when holding angle, telegraphing, and firing
+              e.planted = true;
+            }
 
-          // Strict On-Screen + Clear LOS + 0.55s Aim Telegraph Gate
-          if (e.onScreen && hasClearLos) {
-            e.aimRaiseAmount += (1.0 - e.aimRaiseAmount) * Math.min(1, dt * 9);
-            if (e.aimTelegraphTimer > 0) {
-              e.aimTelegraphTimer = Math.max(0, e.aimTelegraphTimer - dt);
-              if (e.aimTelegraphTimer <= 0) {
-                e.hasAimLock = true;
+            const desiredYaw = Math.atan2(dirPX, dirPZ);
+            e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 12.5));
+            e.crouchAmount += (0.1 - e.crouchAmount) * Math.min(1, dt * 12);
+
+            if (e.onScreen && hasClearLos && !steppingToPeek) {
+              if (e.fireCooldown > e.aimTelegraphDuration) {
+                e.aimRaiseAmount += (0.68 - e.aimRaiseAmount) * Math.min(1, dt * 12);
+                e.telegraphLean += (0.35 - e.telegraphLean) * Math.min(1, dt * 12);
+                e.aimGlintActive = false;
+              } else {
+                e.aimRaiseAmount += (1.0 - e.aimRaiseAmount) * Math.min(1, dt * 18);
+                e.telegraphLean += (1.0 - e.telegraphLean) * Math.min(1, dt * 18);
+                if (e.aimTelegraphTimer > 0) {
+                  e.aimTelegraphTimer = Math.max(0, e.aimTelegraphTimer - dt);
+                  const glintWindow = Math.min(0.11, e.aimTelegraphDuration * 0.55);
+                  if (e.aimTelegraphTimer > 0 && e.aimTelegraphTimer <= glintWindow && e.muzzleFlashTimer <= 0) {
+                    e.aimGlintActive = true;
+                    e.aimGlintPhase = 1 - e.aimTelegraphTimer / glintWindow;
+                  } else {
+                    e.aimGlintActive = false;
+                  }
+                  if (e.aimTelegraphTimer <= 0) {
+                    e.hasAimLock = true;
+                    e.aimGlintActive = false;
+                  }
+                } else {
+                  e.aimGlintActive = false;
+                }
+              }
+            } else {
+              e.aimGlintActive = false;
+              e.telegraphLean += ((steppingToPeek ? 0.25 : 0) - e.telegraphLean) * Math.min(1, dt * 10);
+              e.aimRaiseAmount += ((steppingToPeek ? 0.55 : 0.3) - e.aimRaiseAmount) * Math.min(1, dt * 8);
+              if (e.lostLosTimer > 0.3) {
+                e.hasAimLock = false;
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                e.aimTelegraphTimer = e.aimTelegraphDuration;
               }
             }
-          } else {
-            e.aimRaiseAmount += (0.35 - e.aimRaiseAmount) * Math.min(1, dt * 6);
-            if (e.lostLosTimer > 0.35) {
-              e.hasAimLock = false;
-              e.aimTelegraphTimer = Math.max(e.aimTelegraphTimer, 0.55);
+          }
+        }
+
+        // Separation push & acceleration ONLY while moving (planted enemies stay completely still)
+        if (!e.planted && Math.hypot(targetVx, targetVz) > 0.05) {
+          for (let j = 0; j < this.enemies.length; j++) {
+            if (j === i) continue;
+            const o = this.enemies[j];
+            if (!o.alive) continue;
+            const sdx = e.x - o.x;
+            const sdz = e.z - o.z;
+            const sdSq = sdx * sdx + sdz * sdz;
+            if (sdSq > 0.001 && sdSq < 2.25) {
+              const sd = Math.sqrt(sdSq);
+              targetVx += (sdx / sd) * (1.5 - sd) * 2.4;
+              targetVz += (sdz / sd) * (1.5 - sd) * 2.4;
             }
           }
-        }
 
-        // Enemy separation push
-        for (let j = 0; j < this.enemies.length; j++) {
-          if (j === i) continue;
-          const o = this.enemies[j];
-          if (!o.alive) continue;
-          const sdx = e.x - o.x;
-          const sdz = e.z - o.z;
-          const sdSq = sdx * sdx + sdz * sdz;
-          if (sdSq > 0.001 && sdSq < 2.25) {
-            const sd = Math.sqrt(sdSq);
-            mx += (sdx / sd) * (1.5 - sd) * 2.4;
-            mz += (sdz / sd) * (1.5 - sd) * 2.4;
-          }
-        }
+          const accel = Math.min(1, dt * 14);
+          e.vx += (targetVx - e.vx) * accel;
+          e.vz += (targetVz - e.vz) * accel;
+          moveSpeed = Math.hypot(e.vx, e.vz);
 
-        moveSpeed = Math.hypot(mx, mz);
-        if (moveSpeed > 0.05) {
-          const prevX = e.x;
-          const prevZ = e.z;
-          spatialHash.resolveCircleMove(e.x, e.z, e.x + mx * dt, e.z + mz * dt, 0.44, moveOut);
-          e.x = moveOut.x;
-          e.z = moveOut.z;
-          e.walkPhase += dt * moveSpeed * 2.7;
+          if (moveSpeed > 0.05) {
+            const prevX = e.x;
+            const prevZ = e.z;
+            spatialHash.resolveCircleMove(
+              e.x,
+              e.z,
+              e.x + e.vx * dt,
+              e.z + e.vz * dt,
+              0.44,
+              moveOut
+            );
+            e.x = moveOut.x;
+            e.z = moveOut.z;
+            e.walkPhase += dt * moveSpeed * (e.sprinting ? 3.1 : 2.7);
 
-          const moved = Math.hypot(e.x - prevX, e.z - prevZ);
-          if (moved < moveSpeed * dt * 0.25) {
-            e.stuckAccum += dt;
-            if (e.stuckAccum > 0.24) {
-              e.avoidTimer = 0.7;
-              e.avoidSign = -e.avoidSign;
-              e.stuckAccum = 0;
+            const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+            if (moved < moveSpeed * dt * 0.25) {
+              e.stuckAccum += dt;
+              if (e.stuckAccum > 0.22) {
+                e.avoidTimer = 0.65;
+                e.avoidSign = -e.avoidSign;
+                e.stuckAccum = 0;
+              }
+            } else {
+              e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
             }
-          } else {
-            e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
           }
+        } else {
+          e.vx = 0;
+          e.vz = 0;
+          moveSpeed = 0;
         }
 
-        // Fire ONLY during cover_peek when onScreen, clear LOS, telegraph finished, and cooldown ready
+        // Fire ONLY during cover_peek when unsuppressed, loaded, onScreen, clear LOS, telegraph complete
         if (
           e.aiState === 'cover_peek' &&
+          !e.reloading &&
+          !suppressed &&
+          e.ammo > 0 &&
           e.onScreen &&
           hasClearLos &&
           e.hasAimLock &&
@@ -1769,6 +2668,11 @@ export class EnemyManager {
             onPlayerHit
           );
         }
+      } else {
+        e.vx = 0;
+        e.vz = 0;
+        e.sprinting = false;
+        e.aimGlintActive = false;
       }
 
       this.applyPose(e, moveSpeed);
@@ -1779,21 +2683,63 @@ export class EnemyManager {
     e.root.position.set(e.x, 0, e.z);
     e.root.rotation.y = e.yaw;
 
-    const stride = moveSpeed > 0.15 ? Math.sin(e.walkPhase) * 0.45 : 0;
+    const strideAmp =
+      e.planted || moveSpeed <= 0.1
+        ? 0
+        : e.sprinting
+          ? 0.68
+          : Math.min(0.52, 0.3 + moveSpeed * 0.055);
+    const stride = strideAmp > 0 ? Math.sin(e.walkPhase) * strideAmp : 0;
+    const suppFactor = e.suppression > 0.05 ? Math.min(1, e.suppression / 1.4) : 0;
     const crouchDrop = e.crouchAmount * 0.28 + e.flinchHunch * 0.14;
     e.leftLeg.rotation.x = stride - e.crouchAmount * 0.38;
     e.rightLeg.rotation.x = -stride - e.crouchAmount * 0.38;
 
     e.torsoGroup.position.y = 0.72 - crouchDrop;
-    e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52;
-    e.torsoGroup.rotation.y = e.flinchTwist;
-    e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
 
-    // Low-ready weapon pose when relaxed/ducked, smoothly raising to aimed during 0.55s telegraph
-    const lowReadyTilt = (1 - e.aimRaiseAmount) * 0.38;
-    e.rightArmGroup.rotation.x = lowReadyTilt - e.shoulderKick * 0.55;
-    e.rightArmGroup.rotation.y = e.shoulderKick * 0.35;
-    e.leftArmGroup.rotation.x = lowReadyTilt * 0.55 - e.flinchHunch * 0.35;
+    if (e.reloading && e.alive && e.freezeTimer <= 0) {
+      const reloadPhase = 1 - e.reloadTimer / Math.max(0.1, e.reloadDuration);
+      const magPulse = Math.sin(reloadPhase * Math.PI * 3) * 0.22;
+      e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + 0.26;
+      e.torsoGroup.rotation.y = e.flinchTwist + 0.12;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
+      e.headMesh.rotation.x = 0.25;
+      e.rightArmGroup.position.y = 0.52;
+      e.rightArmGroup.rotation.x = 0.52 - e.shoulderKick * 0.4;
+      e.rightArmGroup.rotation.y = 0.42;
+      e.leftArmGroup.position.y = 0.52;
+      e.leftArmGroup.rotation.x = 0.38 + magPulse - e.flinchHunch * 0.25;
+      e.leftArmGroup.rotation.y = -0.35;
+    } else if (suppFactor > 0.05 && e.alive && e.freezeTimer <= 0) {
+      e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + suppFactor * 0.22;
+      e.torsoGroup.rotation.y = e.flinchTwist;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
+      e.headMesh.rotation.x = suppFactor * 0.26;
+      e.rightArmGroup.position.y = 0.54;
+      e.rightArmGroup.rotation.x = 0.54 - e.shoulderKick * 0.5;
+      e.rightArmGroup.rotation.y = e.shoulderKick * 0.35;
+      e.leftArmGroup.position.y = 0.54;
+      e.leftArmGroup.rotation.x = 0.34 - e.flinchHunch * 0.35;
+      e.leftArmGroup.rotation.y = 0;
+    } else {
+      const lean = e.telegraphLean;
+      const sprintPitch = e.sprinting ? 0.15 : 0;
+      const armSwing = e.sprinting ? Math.sin(e.walkPhase) * 0.22 : 0;
+      e.torsoGroup.rotation.x =
+        e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + lean * 0.16 + sprintPitch;
+      e.torsoGroup.rotation.y = e.flinchTwist - lean * 0.14;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
+      e.headMesh.rotation.x = lean * 0.12 - sprintPitch * 0.4;
+
+      const lowReadyTilt = (1 - e.aimRaiseAmount) * 0.56 - lean * 0.1;
+      e.rightArmGroup.position.y = 0.56 + lean * 0.05;
+      e.rightArmGroup.rotation.x = lowReadyTilt - e.shoulderKick * 0.55 - armSwing * 0.45;
+      e.rightArmGroup.rotation.y = e.shoulderKick * 0.35 - lean * 0.08;
+      e.leftArmGroup.position.y = 0.56 + lean * 0.04;
+      e.leftArmGroup.rotation.x =
+        lowReadyTilt * 0.65 - lean * 0.14 - e.flinchHunch * 0.35 + armSwing;
+      e.leftArmGroup.rotation.y = lean * 0.1;
+    }
 
     const showFlash = e.muzzleFlashTimer > 0 && e.alive;
     e.muzzleFlashMesh.visible = showFlash;
@@ -1802,6 +2748,21 @@ export class EnemyManager {
       const zScale = e.weapon === 'rifle' ? s / 1.2 : s / 0.65;
       e.muzzleFlashMesh.scale.set(s, s, zScale * 1.3);
       e.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
+    }
+
+    const showGlint =
+      e.alive &&
+      e.freezeTimer <= 0 &&
+      !e.reloading &&
+      e.suppression <= 0.05 &&
+      e.aimGlintActive &&
+      !showFlash;
+    e.aimGlintMesh.visible = showGlint;
+    if (showGlint) {
+      const s = 0.55 + Math.sin(e.aimGlintPhase * Math.PI) * 0.55;
+      const zScale = e.weapon === 'rifle' ? s / 1.2 : s / 0.65;
+      e.aimGlintMesh.scale.set(s, s, zScale);
+      e.aimGlintMesh.rotation.z = e.aimGlintPhase * 1.4;
     }
   }
 

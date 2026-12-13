@@ -73,6 +73,37 @@ body {
   will-change: opacity;
 }
 
+/* Pooled floating enemy tactical callouts */
+#callout-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.enemy-callout {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: rgba(214, 219, 212, 0.86);
+  text-shadow:
+    0 1px 2px rgba(8, 10, 12, 0.94),
+    1px 0 2px rgba(8, 10, 12, 0.8),
+    -1px 0 2px rgba(8, 10, 12, 0.8);
+  padding: 1px 4px;
+  background: rgba(13, 16, 18, 0.28);
+  border-radius: 2px;
+  will-change: transform, opacity;
+}
+
 .hidden {
   display: none !important;
 }

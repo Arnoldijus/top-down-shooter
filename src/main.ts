@@ -38,7 +38,32 @@ const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'))
 const hpValueEl = document.getElementById('hp-value')!;
 const hpBarFillEl = document.getElementById('hp-bar-fill')!;
 const damageVignetteEl = document.getElementById('damage-vignette')!;
+const calloutLayerEl = document.getElementById('callout-layer')!;
 const deathOverlayEl = document.getElementById('death-overlay')!;
+
+const CALLOUT_POOL_SIZE = 4;
+const calloutEls: HTMLDivElement[] = [];
+const calloutLastText: string[] = [];
+const calloutVisible: boolean[] = [];
+const calloutScreen = { x: 0, y: 0 };
+
+for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
+  const el = document.createElement('div');
+  el.className = 'enemy-callout';
+  calloutLayerEl.appendChild(el);
+  calloutEls.push(el);
+  calloutLastText.push('');
+  calloutVisible.push(false);
+}
+
+function hideAllCallouts(): void {
+  for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
+    if (calloutVisible[i]) {
+      calloutEls[i].style.display = 'none';
+      calloutVisible[i] = false;
+    }
+  }
+}
 
 const reticleSvg = document.getElementById('reticle-svg') as unknown as SVGSVGElement;
 const retTop = document.getElementById('ret-top')!;
@@ -103,6 +128,210 @@ function showWaveBanner(text: string, duration = 3.2): void {
   waveBannerTimer = duration;
 }
 
+const WAVE_ANGLE_OFFSETS = [
+  0, 0.16, -0.16, 0.34, -0.34, 0.54, -0.54, 0.8, -0.8, 1.1, -1.1, 1.45, -1.45, 1.85, -1.85, 2.3, -2.3, 2.8, Math.PI
+];
+const CLUSTER_MEMBER_OFFSETS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  [
+    [0, 0],
+    [1.8, 1.2],
+    [-1.8, 1.2],
+    [0, 2.2],
+    [2.8, 2.0],
+    [-2.8, 2.0]
+  ],
+  [
+    [2.3, 0.8],
+    [3.2, 1.8],
+    [1.7, 2.3],
+    [-2.3, 0.8],
+    [3.6, -0.4],
+    [0, 2.5]
+  ],
+  [
+    [-2.3, 0.8],
+    [-3.2, 1.8],
+    [-1.7, 2.3],
+    [2.3, 0.8],
+    [-3.6, -0.4],
+    [0, 2.5]
+  ]
+];
+const spawnScreen = { x: 0, y: 0 };
+
+function isPointOffScreen(wx: number, wz: number, paddingPx = 44): boolean {
+  if (pixelRenderer.isWorldPointOnScreen(wx, 1.1, wz, 1.05)) {
+    return false;
+  }
+  if (paddingPx > 0) {
+    pixelRenderer.worldToScreen(wx, 1.1, wz, spawnScreen);
+    if (
+      spawnScreen.x >= -paddingPx &&
+      spawnScreen.x <= window.innerWidth + paddingPx &&
+      spawnScreen.y >= -paddingPx &&
+      spawnScreen.y <= window.innerHeight + paddingPx
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findOffScreenClusterAnchor(
+  basePt: { x: number; z: number; yaw: number },
+  street: 0 | 1 | 2,
+  clusterIdx: number,
+  playerX: number,
+  playerZ: number
+): { x: number; z: number; ang: number } {
+  const g = builtWorld.grid;
+  const spatialHash = builtWorld.spatialHash;
+  const maxBound = g.halfWorld - 2.2;
+
+  let dx = basePt.x - playerX;
+  let dz = basePt.z - playerZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.5) {
+    dx = street === 0 ? -0.75 : street === 1 ? 0.75 : 0.95;
+    dz = street === 2 ? -0.25 : 0.66;
+  }
+  const clusterAngOffset =
+    clusterIdx === 0 ? 0 : clusterIdx % 2 === 1 ? 0.28 : -0.28;
+  const baseAng = Math.atan2(dx, dz) + clusterAngOffset;
+
+  const radii = [22.5, 24.5, 21.0, 26.5, 28.0, 20.0];
+  for (let ri = 0; ri < radii.length; ri++) {
+    const r = radii[ri];
+    for (let ai = 0; ai < WAVE_ANGLE_OFFSETS.length; ai++) {
+      const ang = baseAng + WAVE_ANGLE_OFFSETS[ai];
+      const cx = playerX + Math.sin(ang) * r;
+      const cz = playerZ + Math.cos(ang) * r;
+      if (Math.abs(cx) > maxBound || Math.abs(cz) > maxBound) continue;
+      if (spatialHash.isPointBlocked(cx, cz, 0.65)) continue;
+      if (!isPointOffScreen(cx, cz, 44)) continue;
+      return { x: cx, z: cz, ang };
+    }
+  }
+
+  // Fallback pass relaxing viewport pixel padding if at extreme aspect/corner
+  const fallbackRadii = [26.0, 24.0, 22.0, 20.0, 18.5];
+  for (let ri = 0; ri < fallbackRadii.length; ri++) {
+    const r = fallbackRadii[ri];
+    for (let ai = 0; ai < WAVE_ANGLE_OFFSETS.length; ai++) {
+      const ang = baseAng + WAVE_ANGLE_OFFSETS[ai];
+      const cx = playerX + Math.sin(ang) * r;
+      const cz = playerZ + Math.cos(ang) * r;
+      if (Math.abs(cx) > maxBound || Math.abs(cz) > maxBound) continue;
+      if (spatialHash.isPointBlocked(cx, cz, 0.6)) continue;
+      if (!pixelRenderer.isWorldPointOnScreen(cx, 1.1, cz, 1.0)) {
+        return { x: cx, z: cz, ang };
+      }
+    }
+  }
+
+  const clampX = Math.max(-maxBound, Math.min(maxBound, basePt.x));
+  const clampZ = Math.max(-maxBound, Math.min(maxBound, basePt.z));
+  return {
+    x: clampX,
+    z: clampZ,
+    ang: Math.atan2(clampX - playerX, clampZ - playerZ)
+  };
+}
+
+function findClusterMemberSpawn(
+  anchor: { x: number; z: number; ang: number },
+  memberSlot: number,
+  usedSpawns: Array<{ x: number; z: number }>,
+  playerX: number,
+  playerZ: number
+): { x: number; z: number; yaw: number } {
+  const g = builtWorld.grid;
+  const spatialHash = builtWorld.spatialHash;
+  const maxBound = g.halfWorld - 2.2;
+
+  const fwdX = Math.sin(anchor.ang);
+  const fwdZ = Math.cos(anchor.ang);
+  const rightX = fwdZ;
+  const rightZ = -fwdX;
+
+  const offsets = CLUSTER_MEMBER_OFFSETS[memberSlot % CLUSTER_MEMBER_OFFSETS.length];
+  for (let pass = 0; pass < 2; pass++) {
+    const pad = pass === 0 ? 36 : 0;
+    const minDist = pass === 0 ? 19.5 : 18.0;
+    for (let k = 0; k < offsets.length; k++) {
+      const lat = offsets[k][0];
+      const depth = offsets[k][1];
+      const cx = anchor.x + rightX * lat + fwdX * depth;
+      const cz = anchor.z + rightZ * lat + fwdZ * depth;
+      if (Math.abs(cx) > maxBound || Math.abs(cz) > maxBound) continue;
+      const distP = Math.hypot(cx - playerX, cz - playerZ);
+      if (distP < minDist || distP > 28.5) continue;
+      if (spatialHash.isPointBlocked(cx, cz, 0.58)) continue;
+      if (!isPointOffScreen(cx, cz, pad)) continue;
+
+      let tooClose = false;
+      for (let j = 0; j < usedSpawns.length; j++) {
+        const sdx = cx - usedSpawns[j].x;
+        const sdz = cz - usedSpawns[j].z;
+        if (sdx * sdx + sdz * sdz < 1.7 * 1.7) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      return {
+        x: cx,
+        z: cz,
+        yaw: Math.atan2(playerX - cx, playerZ - cz)
+      };
+    }
+  }
+
+  // Fallback radial search around the cluster's approach angle
+  const radii = [22.0, 24.0, 26.0, 20.5, 27.8];
+  const smallAngles = [
+    0, 0.12, -0.12, 0.24, -0.24, 0.38, -0.38, 0.55, -0.55, 0.8, -0.8, 1.15, -1.15, 1.6, -1.6, 2.2, -2.2, Math.PI
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    const pad = pass === 0 ? 32 : 0;
+    for (let ri = 0; ri < radii.length; ri++) {
+      const r = radii[ri];
+      for (let ai = 0; ai < smallAngles.length; ai++) {
+        const ang = anchor.ang + smallAngles[ai];
+        const cx = playerX + Math.sin(ang) * r;
+        const cz = playerZ + Math.cos(ang) * r;
+        if (Math.abs(cx) > maxBound || Math.abs(cz) > maxBound) continue;
+        if (spatialHash.isPointBlocked(cx, cz, 0.58)) continue;
+        if (!isPointOffScreen(cx, cz, pad)) continue;
+
+        let tooClose = false;
+        for (let j = 0; j < usedSpawns.length; j++) {
+          const sdx = cx - usedSpawns[j].x;
+          const sdz = cz - usedSpawns[j].z;
+          if (sdx * sdx + sdz * sdz < 1.7 * 1.7) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
+        return {
+          x: cx,
+          z: cz,
+          yaw: Math.atan2(playerX - cx, playerZ - cz)
+        };
+      }
+    }
+  }
+
+  return {
+    x: anchor.x,
+    z: anchor.z,
+    yaw: Math.atan2(playerX - anchor.x, playerZ - anchor.z)
+  };
+}
+
 function spawnWave(waveNum: number): void {
   currentWave = waveNum;
   const g = builtWorld.grid;
@@ -138,28 +367,38 @@ function spawnWave(waveNum: number): void {
   }
 
   const perStreetCursor = [0, 0, 0];
+  const clusterAnchors = new Map<string, { x: number; z: number; ang: number }>();
+  const usedSpawns: Array<{ x: number; z: number }> = [];
+  const clusterSize = 3;
+
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     const pts = g.streetSpawns[u.street];
     const spIdx = perStreetCursor[u.street]++;
-    const basePt = pts[spIdx % pts.length];
-    const rowOffset = Math.floor(spIdx / pts.length) * 1.9;
-    const jitterX = ((i * 73) % 11 - 5) * 0.22;
-    const jitterZ = ((i * 41) % 11 - 5) * 0.22;
+    const clusterIdx = Math.floor(spIdx / clusterSize);
+    const memberSlot = spIdx % clusterSize;
+    const basePt = pts[(clusterIdx * clusterSize) % pts.length];
 
-    const sx = basePt.x + jitterX;
-    const sz = basePt.z + jitterZ + (u.street < 2 ? rowOffset * 0.3 : 0);
+    const clusterKey = `${u.street}:${clusterIdx}`;
+    let anchor = clusterAnchors.get(clusterKey);
+    if (!anchor) {
+      anchor = findOffScreenClusterAnchor(basePt, u.street, clusterIdx, player.x, player.z);
+      clusterAnchors.set(clusterKey, anchor);
+    }
+
+    const placed = findClusterMemberSpawn(anchor, memberSlot, usedSpawns, player.x, player.z);
+    usedSpawns.push({ x: placed.x, z: placed.z });
 
     const spawn: EnemySpawn = {
-      x: sx,
-      z: sz,
-      yaw: basePt.yaw,
+      x: placed.x,
+      z: placed.z,
+      yaw: placed.yaw,
       armored: u.archetype === 'heavy',
       archetype: u.archetype,
       weapon: u.archetype === 'heavy' ? 'rifle' : u.archetype === 'rusher' ? 'pistol' : i % 2 === 0 ? 'pistol' : 'rifle',
       subArea: basePt.subArea,
-      coverX: sx,
-      coverZ: sz,
+      coverX: placed.x,
+      coverZ: placed.z,
       hasCover: false,
       startAlerted: true
     };
@@ -173,9 +412,11 @@ function buildOrRebuildWorld(seed: number): void {
     builtWorld.dispose();
   }
   if (enemyMgr) {
+    enemyMgr.clearCallouts();
     pixelRenderer.scene.remove(enemyMgr.group);
     enemyMgr.dispose();
   }
+  hideAllCallouts();
   fx.clearPersistentClutter();
 
   const grid = generateWorld(seed, settings.arenaSize);
@@ -205,8 +446,8 @@ function buildOrRebuildWorld(seed: number): void {
   }
 
   betweenWaveTimer = 0;
-  spawnWave(1);
   pixelRenderer.snapFocus(player.x, player.z);
+  spawnWave(1);
   damageVignetteOpacity = 0;
   lastVignetteOpacity = 0;
   damageVignetteEl.style.opacity = '0';
@@ -284,6 +525,7 @@ function enterDeadState(): void {
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
+  hideAllCallouts();
   deathOverlayEl.classList.remove('hidden');
   debugStateAccum = 0;
   exposeDebugState();
@@ -517,6 +759,54 @@ function updateHudAndReticle(): void {
   enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount()}`;
 }
 
+function updateEnemyCallouts(): void {
+  if (gameState !== 'PLAYING') {
+    hideAllCallouts();
+    return;
+  }
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const list = enemyMgr.callouts;
+
+  for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
+    const c = list[i];
+    const el = calloutEls[i];
+
+    if (!c || !c.active || !pixelRenderer.isWorldPointOnScreen(c.anchorX, c.anchorY, c.anchorZ, 0.99)) {
+      if (calloutVisible[i]) {
+        el.style.display = 'none';
+        calloutVisible[i] = false;
+      }
+      continue;
+    }
+
+    pixelRenderer.worldToScreen(c.anchorX, c.anchorY, c.anchorZ, calloutScreen);
+    const t = Math.max(0, Math.min(1, c.age / Math.max(0.01, c.duration)));
+    let alpha = 0.88;
+    if (t < 0.1) {
+      alpha = (t / 0.1) * 0.88;
+    } else if (t > 0.7) {
+      alpha = Math.max(0, ((1 - t) / 0.3) * 0.88);
+    }
+
+    const liftPx = 8 + t * 8;
+    const sx = Math.max(58, Math.min(vw - 58, Math.round(calloutScreen.x)));
+    const sy = Math.max(26, Math.min(vh - 26, Math.round(calloutScreen.y - liftPx)));
+
+    if (calloutLastText[i] !== c.text) {
+      el.textContent = c.text;
+      calloutLastText[i] = c.text;
+    }
+    if (!calloutVisible[i]) {
+      el.style.display = 'block';
+      calloutVisible[i] = true;
+    }
+    el.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+    el.style.opacity = alpha.toFixed(2);
+  }
+}
+
 const canopyEnemyTargets: EnemyCanopyTarget[] = [];
 
 function exposeDebugState(): void {
@@ -525,6 +815,9 @@ function exposeDebugState(): void {
   let living = 0;
   let alertedCount = 0;
   let onScreenCount = 0;
+  let suppressedCount = 0;
+  let reloadingCount = 0;
+  let maxDistFromPlayer = 0;
   const archetypeCounts: Record<string, number> = {};
 
   for (let i = 0; i < list.length; i++) {
@@ -533,7 +826,16 @@ function exposeDebugState(): void {
     living++;
     if (e.alerted) alertedCount++;
     if (e.onScreen) onScreenCount++;
+    if (e.suppression > 0.05) suppressedCount++;
+    if (e.reloading) reloadingCount++;
+    const d = Math.hypot(e.x - player.x, e.z - player.z);
+    if (d > maxDistFromPlayer) maxDistFromPlayer = d;
     archetypeCounts[e.archetype] = (archetypeCounts[e.archetype] || 0) + 1;
+  }
+
+  let activeCallouts = 0;
+  for (let i = 0; i < enemyMgr.callouts.length; i++) {
+    if (enemyMgr.callouts[i].active) activeCallouts++;
   }
 
   const headlightsOnCount = g.cars.filter((c) => c.headlightsOn).length;
@@ -561,6 +863,10 @@ function exposeDebugState(): void {
       living,
       alertedCount,
       onScreenCount,
+      suppressedCount,
+      reloadingCount,
+      activeCallouts,
+      maxDistFromPlayer: Number(maxDistFromPlayer.toFixed(2)),
       shotsFiredOffScreen: enemyMgr.shotsFiredOffScreen,
       archetypeCounts
     },
@@ -726,6 +1032,7 @@ function tick(now: number): void {
   );
 
   updateHudAndReticle();
+  updateEnemyCallouts();
 
   debugStateAccum += Math.max(0, rawDt);
   if (debugStateAccum >= 0.25) {
