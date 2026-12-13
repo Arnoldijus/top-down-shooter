@@ -6,13 +6,14 @@ export const enum SurfaceType {
 }
 
 export type SubAreaId =
-  | 'road_checkpoint'
-  | 'sunken_plaza'
-  | 'parking_yard'
-  | 'wooded_edge'
-  | 'alley_cutthrough';
+  | 'town_hall'
+  | 'rotuses_plaza'
+  | 'vokieciu_street'
+  | 'didzioji_street'
+  | 'stikliu_alley';
 
 export type WeaponId = 'pistol' | 'rifle';
+export type EnemyArchetype = 'trooper' | 'rusher' | 'heavy';
 
 export type ColliderHeight = 'low' | 'high' | 'boundary';
 export type ColliderKind = 'prop' | 'car' | 'tree' | 'wall' | 'curb';
@@ -30,6 +31,7 @@ export interface ColliderBox {
   kind: ColliderKind;
   refIndex: number;
   isCarCabin?: boolean;
+  disabled?: boolean;
 }
 
 export type EnemyAIState =
@@ -68,6 +70,7 @@ export interface CarPlacement {
   halfL: number;
   colorHex: number;
   subArea: SubAreaId;
+  headlightsOn: boolean;
 }
 
 export interface TreePlacement {
@@ -108,7 +111,9 @@ export interface WallSegment {
   d: number;
   yaw: number;
   colorHex: number;
-  kind: 'ruin' | 'curb' | 'planter' | 'rubble';
+  kind: 'ruin' | 'curb' | 'planter' | 'rubble' | 'building' | 'column' | 'step' | 'fountain' | 'bench' | 'lamp' | 'pediment';
+  yOffset?: number;
+  occluder?: boolean;
 }
 
 export interface GrassPlacement {
@@ -119,16 +124,26 @@ export interface GrassPlacement {
   colorHex: number;
 }
 
+export interface StreetSpawnPoint {
+  x: number;
+  z: number;
+  yaw: number;
+  streetIndex: 0 | 1 | 2;
+  subArea: SubAreaId;
+}
+
 export interface EnemySpawn {
   x: number;
   z: number;
   yaw: number;
   armored: boolean;
+  archetype: EnemyArchetype;
   weapon: WeaponId;
   subArea: SubAreaId;
   coverX: number;
   coverZ: number;
   hasCover: boolean;
+  startAlerted?: boolean;
 }
 
 export interface EcologicalAudit {
@@ -172,11 +187,14 @@ export interface WorldGrid {
   colliders: ColliderBox[];
   playerSpawn: { x: number; z: number; yaw: number };
   enemySpawns: EnemySpawn[];
+  streetSpawns: [StreetSpawnPoint[], StreetSpawnPoint[], StreetSpawnPoint[]];
+  fountainCenter: { x: number; z: number; radius: number };
   audit: EcologicalAudit;
 }
 
 export interface GameSettings {
-  mapSizeScale: number;
+  arenaSize: number;
+  dashCooldown: number;
   cameraLookAhead: number;
   pistolTurnSpeed: number;
   rifleTurnSpeed: number;
@@ -196,7 +214,8 @@ export interface GameSettings {
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
-  mapSizeScale: 1.0,
+  arenaSize: 100,
+  dashCooldown: 10,
   cameraLookAhead: 2.8,
   pistolTurnSpeed: 10.5,
   rifleTurnSpeed: 5.0,
@@ -274,9 +293,9 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
 };
 
 export const SUBAREA_NAMES: Record<SubAreaId, string> = {
-  road_checkpoint: 'QUARANTINE CHECKPOINT',
-  sunken_plaza: 'SUNKEN TILED PLAZA',
-  parking_yard: 'LOADING & PARKING YARD',
-  wooded_edge: 'OVERGROWN FOOTPATH',
-  alley_cutthrough: 'COLLAPSED ALLEYWAY'
+  town_hall: 'VILNIUS TOWN HALL',
+  rotuses_plaza: 'ROTUŠĖS AIKŠTĖ',
+  vokieciu_street: 'VOKIEČIŲ G.',
+  didzioji_street: 'DIDŽIOJI G.',
+  stikliu_alley: 'STIKLIŲ ALLEY'
 };

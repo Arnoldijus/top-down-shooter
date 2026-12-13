@@ -5,10 +5,11 @@ import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
   DEFAULT_SETTINGS,
+  EnemyArchetype,
   EnemyCanopyTarget,
+  EnemySpawn,
   GameSettings,
-  SUBAREA_NAMES,
-  SurfaceType
+  SUBAREA_NAMES
 } from './types';
 import { buildWorldScene, BuiltWorld } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
@@ -22,6 +23,8 @@ const diagCountsEl = document.getElementById('diag-counts')!;
 const diagErrorEl = document.getElementById('diag-error')!;
 
 const subareaLabelEl = document.getElementById('subarea-label')!;
+const waveLabelEl = document.getElementById('wave-label')!;
+const waveBannerEl = document.getElementById('wave-banner')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
 const coverBadgeEl = document.getElementById('cover-badge')!;
 const weaponNameEl = document.getElementById('weapon-name')!;
@@ -29,6 +32,8 @@ const ammoCurrentEl = document.getElementById('ammo-current')!;
 const ammoMaxEl = document.getElementById('ammo-max')!;
 const reloadTrackEl = document.getElementById('reload-bar-track')!;
 const reloadFillEl = document.getElementById('reload-bar-fill')!;
+const dashBarFillEl = document.getElementById('dash-bar-fill')!;
+const dashStatusEl = document.getElementById('dash-status')!;
 const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'));
 const hpValueEl = document.getElementById('hp-value')!;
 const hpBarFillEl = document.getElementById('hp-bar-fill')!;
@@ -87,6 +92,81 @@ let playerMaxHp = 100;
 let damageVignetteOpacity = 0;
 let lastVignetteOpacity = -1;
 
+// Staged street-by-street wave state
+let currentWave = 1;
+let betweenWaveTimer = 0;
+let waveBannerTimer = 0;
+
+function showWaveBanner(text: string, duration = 3.2): void {
+  waveBannerEl.textContent = text;
+  waveBannerEl.classList.remove('hidden');
+  waveBannerTimer = duration;
+}
+
+function spawnWave(waveNum: number): void {
+  currentWave = waveNum;
+  const g = builtWorld.grid;
+
+  // Staged street-by-street wave plan:
+  // Wave 1: Basic Troopers ONLY from 1 street (Street 0: Vokiečių g. bottom-left)
+  // Wave 2: Basic Troopers from 2 streets (Street 0 + Street 1: Didžioji g. bottom-right)
+  // Wave 3+: Introduce Rushers & Heavies and open Street 2 (Stiklių alley east side)
+  const units: Array<{ archetype: EnemyArchetype; street: 0 | 1 | 2 }> = [];
+  if (waveNum === 1) {
+    for (let i = 0; i < 5; i++) units.push({ archetype: 'trooper', street: 0 });
+    showWaveBanner('WAVE 1 · VOKIEČIŲ G.');
+  } else if (waveNum === 2) {
+    for (let i = 0; i < 7; i++) {
+      units.push({ archetype: 'trooper', street: (i % 2) as 0 | 1 });
+    }
+    showWaveBanner('WAVE 2 · VOKIEČIŲ G. + DIDŽIOJI G.');
+  } else {
+    const troopers = Math.min(8, 4 + (waveNum - 2));
+    const rushers = Math.min(4, 1 + Math.floor((waveNum - 2) * 0.8));
+    const heavies = Math.min(3, Math.floor((waveNum - 1) * 0.6));
+    let cursor = 0;
+    for (let i = 0; i < troopers; i++) {
+      units.push({ archetype: 'trooper', street: (cursor++ % 3) as 0 | 1 | 2 });
+    }
+    for (let i = 0; i < rushers; i++) {
+      units.push({ archetype: 'rusher', street: (cursor++ % 3) as 0 | 1 | 2 });
+    }
+    for (let i = 0; i < heavies; i++) {
+      units.push({ archetype: 'heavy', street: (cursor++ % 3) as 0 | 1 | 2 });
+    }
+    showWaveBanner(`WAVE ${waveNum} · ALL 3 STREETS ACTIVE`);
+  }
+
+  const perStreetCursor = [0, 0, 0];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    const pts = g.streetSpawns[u.street];
+    const spIdx = perStreetCursor[u.street]++;
+    const basePt = pts[spIdx % pts.length];
+    const rowOffset = Math.floor(spIdx / pts.length) * 1.9;
+    const jitterX = ((i * 73) % 11 - 5) * 0.22;
+    const jitterZ = ((i * 41) % 11 - 5) * 0.22;
+
+    const sx = basePt.x + jitterX;
+    const sz = basePt.z + jitterZ + (u.street < 2 ? rowOffset * 0.3 : 0);
+
+    const spawn: EnemySpawn = {
+      x: sx,
+      z: sz,
+      yaw: basePt.yaw,
+      armored: u.archetype === 'heavy',
+      archetype: u.archetype,
+      weapon: u.archetype === 'heavy' ? 'rifle' : u.archetype === 'rusher' ? 'pistol' : i % 2 === 0 ? 'pistol' : 'rifle',
+      subArea: basePt.subArea,
+      coverX: sx,
+      coverZ: sz,
+      hasCover: false,
+      startAlerted: true
+    };
+    enemyMgr.spawnWaveUnit(spawn, player.x, player.z);
+  }
+}
+
 function buildOrRebuildWorld(seed: number): void {
   if (builtWorld) {
     pixelRenderer.scene.remove(builtWorld.group);
@@ -98,11 +178,11 @@ function buildOrRebuildWorld(seed: number): void {
   }
   fx.clearPersistentClutter();
 
-  const grid = generateWorld(seed, settings.mapSizeScale);
+  const grid = generateWorld(seed, settings.arenaSize);
   builtWorld = buildWorldScene(grid, settings);
   pixelRenderer.scene.add(builtWorld.group);
 
-  enemyMgr = new EnemyManager(grid.enemySpawns);
+  enemyMgr = new EnemyManager([]);
   pixelRenderer.scene.add(enemyMgr.group);
 
   if (!player) {
@@ -124,6 +204,8 @@ function buildOrRebuildWorld(seed: number): void {
     player.hp = playerMaxHp;
   }
 
+  betweenWaveTimer = 0;
+  spawnWave(1);
   pixelRenderer.snapFocus(player.x, player.z);
   damageVignetteOpacity = 0;
   lastVignetteOpacity = 0;
@@ -166,7 +248,19 @@ const keys = new Set<string>();
 let mouseScreenX = window.innerWidth * 0.56;
 let mouseScreenY = window.innerHeight * 0.44;
 let leftMouseDown = false;
-const aimWorld = { x: player.x + 4, z: player.z };
+const aimWorld = { x: player.x, z: player.z + 6 };
+
+function getMoveInput(): { moveX: number; moveZ: number } {
+  let moveX = 0;
+  let moveZ = 0;
+  if (gameState === 'PLAYING') {
+    if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ -= 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+  }
+  return { moveX, moveZ };
+}
 
 // FPS & HUD update helpers
 let lastTime = performance.now();
@@ -271,6 +365,13 @@ window.addEventListener('keydown', (e) => {
   syncGameState();
   if (gameState !== 'PLAYING') return;
 
+  if (code === 'Space') {
+    e.preventDefault();
+    const mv = getMoveInput();
+    player.triggerDash(mv.moveX, mv.moveZ, settings, fx);
+    return;
+  }
+
   keys.add(code);
 
   if (code === 'KeyR') {
@@ -324,6 +425,19 @@ function updateHudAndReticle(): void {
     reloadTrackEl.classList.remove('active');
     reloadFillEl.style.width = '0%';
     retReloadRing.classList.add('hidden');
+  }
+
+  // DASH HUD status
+  const dashMaxCd = Math.max(4, settings.dashCooldown);
+  if (player.dashCooldownTimer <= 0.01) {
+    dashBarFillEl.style.width = '100%';
+    dashStatusEl.textContent = 'RDY';
+    dashStatusEl.classList.add('ready');
+  } else {
+    const readyFrac = Math.max(0, Math.min(1, 1 - player.dashCooldownTimer / dashMaxCd));
+    dashBarFillEl.style.width = `${(readyFrac * 100).toFixed(1)}%`;
+    dashStatusEl.textContent = `${Math.ceil(player.dashCooldownTimer)}s`;
+    dashStatusEl.classList.remove('ready');
   }
 
   for (let i = 0; i < cryoPips.length; i++) {
@@ -392,17 +506,14 @@ function updateHudAndReticle(): void {
     barrelMarkerEl.style.display = 'none';
   }
 
-  // Sub-area name & remaining hostiles
+  // Sub-area name, wave & remaining hostiles
   const g = builtWorld.grid;
   const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
   const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
   const cIdx = gz * g.gridSize + gx;
-  const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'road_checkpoint';
-  const surf = g.surfaces[cIdx];
-  subareaLabelEl.textContent =
-    surf === SurfaceType.ASPHALT && subId === 'road_checkpoint'
-      ? 'QUARANTINE CHECKPOINT'
-      : SUBAREA_NAMES[subId];
+  const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
+  subareaLabelEl.textContent = SUBAREA_NAMES[subId];
+  waveLabelEl.textContent = `WAVE ${currentWave}`;
   enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount()}`;
 }
 
@@ -414,22 +525,7 @@ function exposeDebugState(): void {
   let living = 0;
   let alertedCount = 0;
   let onScreenCount = 0;
-  let moraleSum = 0;
-  let suppSum = 0;
-  const stateCounts: Record<string, number> = {};
-  const sample: Array<{
-    id: number;
-    aiState: string;
-    alerted: boolean;
-    onScreen: boolean;
-    morale: number;
-    suppression: number;
-    aimTelegraphTimer: number;
-    crouchAmount: number;
-    x: number;
-    z: number;
-    dist: number;
-  }> = [];
+  const archetypeCounts: Record<string, number> = {};
 
   for (let i = 0; i < list.length; i++) {
     const e = list[i];
@@ -437,59 +533,28 @@ function exposeDebugState(): void {
     living++;
     if (e.alerted) alertedCount++;
     if (e.onScreen) onScreenCount++;
-    moraleSum += e.morale;
-    suppSum += e.suppression;
-    stateCounts[e.aiState] = (stateCounts[e.aiState] || 0) + 1;
-    const dist = Math.hypot(e.x - player.x, e.z - player.z);
-    if (sample.length < 10 || dist < 24) {
-      sample.push({
-        id: e.id,
-        aiState: e.aiState,
-        alerted: e.alerted,
-        onScreen: e.onScreen,
-        morale: Number(e.morale.toFixed(2)),
-        suppression: Number(e.suppression.toFixed(2)),
-        aimTelegraphTimer: Number(e.aimTelegraphTimer.toFixed(2)),
-        crouchAmount: Number(e.crouchAmount.toFixed(2)),
-        x: Number(e.x.toFixed(2)),
-        z: Number(e.z.toFixed(2)),
-        dist: Number(dist.toFixed(2))
-      });
-    }
+    archetypeCounts[e.archetype] = (archetypeCounts[e.archetype] || 0) + 1;
   }
-  sample.sort((a, b) => a.dist - b.dist);
-  if (sample.length > 10) sample.length = 10;
+
+  const headlightsOnCount = g.cars.filter((c) => c.headlightsOn).length;
 
   (window as unknown as Record<string, unknown>).__GAME_DEBUG__ = {
     worldSize: g.worldSize,
     gridSize: g.gridSize,
     seed: g.seed,
     fps: Math.round(currentFps),
-    audit: g.audit,
+    wave: currentWave,
+    carsTotal: g.cars.length,
+    carsHeadlightsOn: headlightsOnCount,
     player: {
       x: Number(player.x.toFixed(2)),
       z: Number(player.z.toFixed(2)),
       hp: Math.round(player.hp),
       weapon: player.weapon,
       ammo: player.ammo[player.weapon],
-      reloading: player.reloading,
-      torsoYaw: Number(player.torsoYaw.toFixed(3)),
-      aimYaw: Number(player.aimYaw.toFixed(3)),
-      currentSpread: Number(player.currentSpread.toFixed(4)),
-      inAutoCover: player.inAutoCover,
-      crouchAmount: Number(player.crouchAmount.toFixed(2)),
-      peekAmount: Number(player.peekAmount.toFixed(2)),
-      ownLowCoverCount: player.ownLowCoverIds.size,
-      lastMuzzleWorld: {
-        x: Number(player.lastMuzzleWorld.x.toFixed(3)),
-        y: Number(player.lastMuzzleWorld.y.toFixed(3)),
-        z: Number(player.lastMuzzleWorld.z.toFixed(3))
-      },
-      lastEjectWorld: {
-        x: Number(player.lastEjectWorld.x.toFixed(3)),
-        y: Number(player.lastEjectWorld.y.toFixed(3)),
-        z: Number(player.lastEjectWorld.z.toFixed(3))
-      }
+      dashCooldownTimer: Number(player.dashCooldownTimer.toFixed(2)),
+      dashActive: player.dashTimer > 0,
+      invulnerable: player.isInvulnerable()
     },
     enemies: {
       total: list.length,
@@ -497,19 +562,15 @@ function exposeDebugState(): void {
       alertedCount,
       onScreenCount,
       shotsFiredOffScreen: enemyMgr.shotsFiredOffScreen,
-      avgMorale: living > 0 ? Number((moraleSum / living).toFixed(2)) : 1,
-      avgSuppression: living > 0 ? Number((suppSum / living).toFixed(2)) : 0,
-      stateCounts,
-      nearbySample: sample
+      archetypeCounts
     },
-    trees: {
-      total: builtWorld.treeStates.length,
-      fadedCount: builtWorld.getFadedTreeCount()
+    occlusion: {
+      fadedTrees: builtWorld.getFadedTreeCount(),
+      fadedOccluders: builtWorld.getFadedOccluderCount()
     },
     settings: {
-      enemyAccuracy: settings.enemyAccuracy,
-      enemyCourage: settings.enemyCourage,
-      canopyFadeOpacity: settings.canopyFadeOpacity
+      arenaSize: settings.arenaSize,
+      dashCooldown: settings.dashCooldown
     },
     fxActive: fx.getActiveCount(),
     gameState,
@@ -532,7 +593,7 @@ function tick(now: number): void {
     fpsAccum = 0;
     fpsFrames = 0;
     diagFpsEl.textContent = `${Math.round(currentFps)} FPS`;
-    const activeBodies = enemyMgr.enemies.length + 1;
+    const activeBodies = enemyMgr.getLivingCount() + 1;
     diagCountsEl.textContent = `${activeBodies} bodies · ${fx.getActiveCount()} fx`;
   }
 
@@ -545,16 +606,29 @@ function tick(now: number): void {
   }
 
   if (gameState === 'PLAYING') {
+    // Wave banner fadeout & between-wave progression
+    if (waveBannerTimer > 0) {
+      waveBannerTimer = Math.max(0, waveBannerTimer - dt);
+      if (waveBannerTimer <= 0) {
+        waveBannerEl.classList.add('hidden');
+      }
+    }
+    if (enemyMgr.getLivingCount() === 0) {
+      if (betweenWaveTimer <= 0) {
+        betweenWaveTimer = 3.0;
+        showWaveBanner(`WAVE ${currentWave} CLEARED — NEXT WAVE IN 3s`, 3.0);
+      } else {
+        betweenWaveTimer -= dt;
+        if (betweenWaveTimer <= 0) {
+          spawnWave(currentWave + 1);
+        }
+      }
+    }
+
     // Project cursor onto aim plane every frame
     pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
 
-    // Movement vector
-    let moveX = 0;
-    let moveZ = 0;
-    if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ -= 1;
-    if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ += 1;
-    if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
-    if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+    const { moveX, moveZ } = getMoveInput();
 
     // Update player & heavy gunplay
     player.update(
@@ -584,7 +658,7 @@ function tick(now: number): void {
       settings.cameraLookAhead
     );
 
-    // Update enemies & tactical AI
+    // Update enemies & tactical AI (respect Dash ~0.25s i-frames)
     enemyMgr.update(
       dt,
       player.x,
@@ -595,7 +669,7 @@ function tick(now: number): void {
       settings,
       (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
       (damage, dirX, dirZ) => {
-        if (gameState !== 'PLAYING') return;
+        if (gameState !== 'PLAYING' || player.isInvulnerable()) return;
         player.hp = Math.max(0, player.hp - damage);
         damageVignetteOpacity = Math.min(
           0.95,
@@ -626,7 +700,7 @@ function tick(now: number): void {
     });
   }
 
-  // Update tree height scale, sway, and per-tree canopy occlusion fade (player + combat enemies)
+  // Update tree canopy & high wall/column occlusion fade (player + combat enemies)
   const camDir = pixelRenderer.getCamForwardXZ();
   enemyMgr.collectCanopyFadeTargets(player.x, player.z, canopyEnemyTargets);
   builtWorld.updateTrees(
@@ -639,6 +713,16 @@ function tick(now: number): void {
     camDir.z,
     canopyEnemyTargets,
     settings
+  );
+  builtWorld.updateOccluders(
+    dt,
+    player.x,
+    player.z,
+    aimWorld.x,
+    aimWorld.z,
+    camDir.x,
+    camDir.z,
+    canopyEnemyTargets
   );
 
   updateHudAndReticle();

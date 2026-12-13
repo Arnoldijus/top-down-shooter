@@ -154,9 +154,32 @@ body {
   font-weight: 600;
 }
 
+#wave-label {
+  color: #b7d3ad;
+  font-weight: 600;
+}
+
 #enemy-remaining {
   color: var(--accent-amber);
   font-variant-numeric: tabular-nums;
+}
+
+#wave-banner {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  background: rgba(14, 18, 20, 0.84);
+  border: 1px solid rgba(199, 164, 91, 0.45);
+  border-radius: 4px;
+  padding: 5px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: #e6cf92;
+  pointer-events: none;
 }
 
 /* Bottom-left controls hint */
@@ -263,6 +286,48 @@ body {
   border-radius: 2px;
   overflow: hidden;
   margin-bottom: 6px;
+}
+
+.dash-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+}
+
+.dash-label {
+  color: var(--text-muted);
+}
+
+.dash-track {
+  width: 48px;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.dash-fill {
+  height: 100%;
+  width: 100%;
+  background: #8fb4d1;
+  transition: width 60ms linear;
+}
+
+.dash-status {
+  min-width: 24px;
+  text-align: right;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-status.ready {
+  color: #a6cbe6;
+  font-weight: 600;
 }
 
 .reload-fill {

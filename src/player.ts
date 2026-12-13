@@ -73,6 +73,15 @@ export class PlayerController {
   cryoRechargeTimer = 0;
   cryoThrowCooldown = 0;
 
+  // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
+  dashTimer = 0;
+  dashDuration = 0.22;
+  dashCooldownTimer = 0;
+  dashIframeTimer = 0;
+  private dashDirX = 0;
+  private dashDirZ = 1;
+  private dashDustAccum = 0;
+
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
   private readonly tmpBarrelFwd = new THREE.Vector3();
@@ -114,10 +123,12 @@ export class PlayerController {
     this.shadowMesh.position.y = 0.025;
     this.root.add(this.shadowMesh);
 
-    const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x353c45 }));
-    const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x52604f }));
-    const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x453e33 }));
-    const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xd0ad94 }));
+    const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x38414b }));
+    // Lighter muted slate-blue upper-body jacket + shoulder highlight for clear readability on dark tiles/asphalt
+    const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x6f8ba3 }));
+    const shoulderMat = addMat(new THREE.MeshLambertMaterial({ color: 0x8da9bf }));
+    const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x564e41 }));
+    const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
     const hairMat = addMat(new THREE.MeshLambertMaterial({ color: 0x3a2d24 }));
     const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262a2e }));
     const flashMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffe49e }));
@@ -136,6 +147,11 @@ export class PlayerController {
     const torsoMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.54, 0.68, 0.32)), jacketMat);
     torsoMesh.position.y = 0.34;
     this.torsoGroup.add(torsoMesh);
+
+    // Subtle high-contrast shoulder yoke / pads so silhouette reads cleanly from 2.5D camera
+    const shoulderYoke = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.64, 0.16, 0.35)), shoulderMat);
+    shoulderYoke.position.set(0, 0.61, 0);
+    this.torsoGroup.add(shoulderYoke);
 
     // Tactical backpack on back (-Z; character faces +Z)
     const packMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.42, 0.5, 0.22)), packMat);
@@ -221,10 +237,55 @@ export class PlayerController {
     this.recoilKickArm = 0;
     this.cryoCharges = this.maxCryoCharges;
     this.cryoRechargeTimer = 0;
+    this.dashTimer = 0;
+    this.dashCooldownTimer = 0;
+    this.dashIframeTimer = 0;
     this.ownLowCoverIds.clear();
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
+  }
+
+  isInvulnerable(): boolean {
+    return this.dashIframeTimer > 0;
+  }
+
+  /**
+   * Sharp, grounded directional Dash in current WASD direction (or aim direction if standing still).
+   * Brief ~0.25s i-frame window, crisp foot dust puff, zero bullet time or hitstop.
+   */
+  triggerDash(moveX: number, moveZ: number, settings: GameSettings, fx: FxPoolManager): boolean {
+    if (this.dashCooldownTimer > 0 || this.dashTimer > 0) return false;
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 0.01) {
+      this.dashDirX = moveX / len;
+      this.dashDirZ = moveZ / len;
+    } else {
+      this.dashDirX = Math.sin(this.aimYaw);
+      this.dashDirZ = Math.cos(this.aimYaw);
+    }
+    this.dashTimer = this.dashDuration;
+    this.dashIframeTimer = 0.25;
+    this.dashCooldownTimer = Math.max(4, Math.min(30, settings.dashCooldown));
+    this.dashDustAccum = 0;
+    this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
+
+    for (let i = 0; i < 4; i++) {
+      fx.spawnSmoke(
+        this.x + (Math.random() - 0.5) * 0.35,
+        0.16,
+        this.z + (Math.random() - 0.5) * 0.35,
+        -this.dashDirX * (1.8 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.9,
+        0.45 + Math.random() * 0.35,
+        -this.dashDirZ * (1.8 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.9,
+        0.24 + Math.random() * 0.12,
+        0xc4c9cd,
+        0.38,
+        1.15
+      );
+    }
+    fx.spawnChipBurst(this.x, 0.12, this.z, -this.dashDirX, -this.dashDirZ, 6, 0xbec4c8, 0.75);
+    return true;
   }
 
   switchWeapon(next: WeaponId): void {
@@ -306,6 +367,8 @@ export class PlayerController {
       }
     }
     this.cryoThrowCooldown = Math.max(0, this.cryoThrowCooldown - dt);
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
+    this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
 
     // 1. Instant mouse aim angle vs weighted weapon turn lag
     const toAimX = input.aimWorldX - this.x;
@@ -331,8 +394,8 @@ export class PlayerController {
     const coverInfo = spatialHash.queryCoverNear(this.x, this.z, 1.38);
     this.inAutoCover = coverInfo !== null;
 
-    const wantCrouch = this.manualCrouch || this.inAutoCover;
-    const wantPeek = this.inAutoCover && input.firing && !this.reloading;
+    const wantCrouch = this.dashTimer <= 0 && (this.manualCrouch || this.inAutoCover);
+    const wantPeek = this.inAutoCover && input.firing && !this.reloading && this.dashTimer <= 0;
     this.crouchAmount += ((wantCrouch ? 1 : 0) - this.crouchAmount) * Math.min(1, dt * 11);
     this.peekAmount += ((wantPeek ? 1 : 0) - this.peekAmount) * Math.min(1, dt * 13);
 
@@ -342,22 +405,16 @@ export class PlayerController {
       this.ownLowCoverIds.clear();
     }
 
-    // 3. Movement with collision sliding
-    const inLen = Math.hypot(input.moveX, input.moveZ);
-    const nx = inLen > 0.01 ? input.moveX / inLen : 0;
-    const nz = inLen > 0.01 ? input.moveZ / inLen : 0;
-    const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
-    const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
-    const maxSpd = 5.9 * crouchMul * weaponMul;
+    // 3. Movement with collision sliding (or crisp directional Dash burst)
+    let speed = 0;
+    if (this.dashTimer > 0) {
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      const frac = this.dashTimer / this.dashDuration;
+      const dashSpd = 12.5 + frac * 6.5; // crisp burst decaying smoothly into normal stride
+      this.vx = this.dashDirX * dashSpd;
+      this.vz = this.dashDirZ * dashSpd;
+      speed = dashSpd;
 
-    const targetVx = nx * maxSpd;
-    const targetVz = nz * maxSpd;
-    const accel = inLen > 0.01 ? 16.0 : 14.0;
-    this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
-    this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
-
-    const speed = Math.hypot(this.vx, this.vz);
-    if (speed > 0.02) {
       const moved = { x: this.x, z: this.z };
       spatialHash.resolveCircleMove(
         this.x,
@@ -369,14 +426,61 @@ export class PlayerController {
       );
       this.x = moved.x;
       this.z = moved.z;
-      this.walkPhase += dt * speed * 2.8;
+      this.walkPhase += dt * speed * 2.2;
+      this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
 
-      const moveYaw = Math.atan2(this.vx, this.vz);
-      const legErr = wrapAngle(moveYaw - this.legYaw);
-      this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 10));
+      this.dashDustAccum += dt;
+      if (this.dashDustAccum >= 0.055) {
+        this.dashDustAccum = 0;
+        fx.spawnSmoke(
+          this.x,
+          0.14,
+          this.z,
+          -this.dashDirX * 1.2 + (Math.random() - 0.5) * 0.5,
+          0.32,
+          -this.dashDirZ * 1.2 + (Math.random() - 0.5) * 0.5,
+          0.22,
+          0xc8cdd1,
+          0.32,
+          1.1
+        );
+      }
     } else {
-      const legErr = wrapAngle(this.torsoYaw - this.legYaw);
-      this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 6));
+      const inLen = Math.hypot(input.moveX, input.moveZ);
+      const nx = inLen > 0.01 ? input.moveX / inLen : 0;
+      const nz = inLen > 0.01 ? input.moveZ / inLen : 0;
+      const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
+      const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
+      const maxSpd = 5.9 * crouchMul * weaponMul;
+
+      const targetVx = nx * maxSpd;
+      const targetVz = nz * maxSpd;
+      const accel = inLen > 0.01 ? 16.0 : 14.0;
+      this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
+      this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
+
+      speed = Math.hypot(this.vx, this.vz);
+      if (speed > 0.02) {
+        const moved = { x: this.x, z: this.z };
+        spatialHash.resolveCircleMove(
+          this.x,
+          this.z,
+          this.x + this.vx * dt,
+          this.z + this.vz * dt,
+          0.46,
+          moved
+        );
+        this.x = moved.x;
+        this.z = moved.z;
+        this.walkPhase += dt * speed * 2.8;
+
+        const moveYaw = Math.atan2(this.vx, this.vz);
+        const legErr = wrapAngle(moveYaw - this.legYaw);
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 10));
+      } else {
+        const legErr = wrapAngle(this.torsoYaw - this.legYaw);
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 6));
+      }
     }
 
     // 4. Reload handling (R or auto-trigger on empty click)
@@ -668,8 +772,32 @@ export class PlayerController {
         world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
         fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
         fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
+      } else if (kind === 'prop') {
+        const propRes = world.hitProp(worldHit.collider.refIndex, spec.damage);
+        if (propRes.kind === 'wood') {
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0x9e7c54, 0.9);
+          fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.6, 0.4, -dirZ * 0.6, 0.22, 0xc9b89e, 0.36, 0.95);
+          if (propRes.destroyed) {
+            fx.spawnShardBurst(worldHit.x, hy, worldHit.z, dirX, dirZ, 18, 0x9a7850, 1.2);
+            fx.spawnSmoke(worldHit.x, hy, worldHit.z, 0, 0.7, 0, 0.65, 0xc4b59d, 0.65, 1.15);
+          }
+        } else if (propRes.kind === 'plastic') {
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0x7c97a8, 0.9);
+          if (propRes.destroyed) {
+            fx.spawnShardBurst(worldHit.x, hy, worldHit.z, dirX, dirZ, 16, 0x6f8b9c, 1.15);
+            fx.spawnSmoke(worldHit.x, hy, worldHit.z, 0, 0.6, 0, 0.55, 0xc2ccd2, 0.55, 1.05);
+          }
+        } else if (propRes.kind === 'metal') {
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 7, 0xffd27a, 1.1);
+        } else {
+          // Clean concrete Jersey barrier: light-grey concrete dust puff + tiny pale debris chips (NO darkening)
+          fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.85, 0.48, -dirZ * 0.85, 0.30, 0xcfd4d8, 0.48, 1.1);
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xd8dcdf, 0.78);
+        }
       } else {
-        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xa8adaf, 0.9);
+        // Concrete/stone walls & columns: light-grey concrete dust puff + tiny pale debris chips (NO darkening)
+        fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.85, 0.48, -dirZ * 0.85, 0.30, 0xcfd4d8, 0.48, 1.1);
+        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xd8dcdf, 0.78);
       }
     } else {
       fx.spawnTracer(mx, my, mz, mx + dirX * spec.range, my, mz + dirZ * spec.range);
@@ -681,13 +809,20 @@ export class PlayerController {
     this.legsGroup.rotation.y = this.legYaw;
     this.torsoGroup.rotation.y = this.torsoYaw;
 
+    const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
     const stride = speed > 0.15 ? Math.sin(this.walkPhase) * 0.48 : 0;
     this.leftLeg.rotation.x = stride - effectiveCrouch * 0.42;
     this.rightLeg.rotation.x = -stride - effectiveCrouch * 0.42;
 
-    this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3;
-    this.torsoGroup.rotation.x = effectiveCrouch * 0.24 + this.reloadLower * 0.16;
+    // Grounded slight body lean during Dash (zero tumbling/somersault)
+    const relDashAngle = wrapAngle(Math.atan2(this.dashDirX, this.dashDirZ) - this.torsoYaw);
+    const dashLeanFwd = dashFrac > 0 ? Math.cos(relDashAngle) * 0.28 * dashFrac : 0;
+    const dashLeanSide = dashFrac > 0 ? -Math.sin(relDashAngle) * 0.24 * dashFrac : 0;
+
+    this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3 - dashFrac * 0.08;
+    this.torsoGroup.rotation.x = effectiveCrouch * 0.24 + this.reloadLower * 0.16 + dashLeanFwd;
+    this.torsoGroup.rotation.z = dashLeanSide;
 
     this.updateWeaponArmAndFlash();
   }
