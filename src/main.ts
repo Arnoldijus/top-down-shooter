@@ -11,7 +11,7 @@ import {
   GameSettings,
   SUBAREA_NAMES
 } from './types';
-import { buildWorldScene, BuiltWorld } from './worldBuilder';
+import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
 type GameState = 'PLAYING' | 'PAUSED' | 'DEAD';
@@ -839,6 +839,15 @@ function exposeDebugState(): void {
   }
 
   const headlightsOnCount = g.cars.filter((c) => c.headlightsOn).length;
+  let carsBurning = 0;
+  let carsBurnedOut = 0;
+  let carsExploded = 0;
+  for (let i = 0; i < builtWorld.carStates.length; i++) {
+    const st = builtWorld.carStates[i].state;
+    if (st === 'burning') carsBurning++;
+    else if (st === 'burned_out') carsBurnedOut++;
+    else if (st === 'exploded') carsExploded++;
+  }
 
   (window as unknown as Record<string, unknown>).__GAME_DEBUG__ = {
     worldSize: g.worldSize,
@@ -848,6 +857,9 @@ function exposeDebugState(): void {
     wave: currentWave,
     carsTotal: g.cars.length,
     carsHeadlightsOn: headlightsOnCount,
+    carsBurning,
+    carsBurnedOut,
+    carsExploded,
     player: {
       x: Number(player.x.toFixed(2)),
       z: Number(player.z.toFixed(2)),
@@ -883,6 +895,166 @@ function exposeDebugState(): void {
     settingsOpen: settingsUI.isOpen
   };
 }
+
+const explodingCarColliderIds = new Set<number>();
+
+function applyPlayerDamage(
+  damage: number,
+  dirX: number,
+  dirZ: number,
+  kickStrength: number
+): void {
+  if (gameState !== 'PLAYING' || player.isInvulnerable() || damage <= 0) return;
+  player.hp = Math.max(0, player.hp - damage);
+  damageVignetteOpacity = Math.min(
+    0.95,
+    damageVignetteOpacity + Math.max(0.38, Math.min(0.65, damage * 0.025))
+  );
+  pixelRenderer.addDirectionalKick(dirX, dirZ, kickStrength);
+  fx.spawnBloodSplatter(
+    player.x,
+    1.12 - player.crouchAmount * 0.28,
+    player.z,
+    dirX,
+    dirZ,
+    damage >= 24 ? 1.25 : 0.95
+  );
+  if (player.hp <= 0) {
+    enterDeadState();
+  }
+}
+
+function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
+  fx.spawnCarExplosion(cx, cz, radius);
+  enemyMgr.alertNearby(cx, cz, 28, cx, cz);
+
+  explodingCarColliderIds.clear();
+  const colliders = builtWorld.grid.colliders;
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    if (c.kind === 'car' && c.refIndex === carIdx) {
+      explodingCarColliderIds.add(c.id);
+    }
+  }
+
+  enemyMgr.applyExplosionDamage(
+    cx,
+    cz,
+    radius,
+    explodingCarColliderIds,
+    builtWorld.spatialHash,
+    settings,
+    fx
+  );
+
+  // Chain blast damage to nearby intact/burning vehicles
+  for (let j = 0; j < builtWorld.carStates.length; j++) {
+    if (j === carIdx) continue;
+    const other = builtWorld.carStates[j];
+    if (other.state === 'burned_out' || other.state === 'exploded') continue;
+    const cdx = other.placement.x - cx;
+    const cdz = other.placement.z - cz;
+    const cDist = Math.hypot(cdx, cdz);
+    if (cDist <= radius + 1.4) {
+      const cnx = cDist > 0.001 ? cdx / cDist : 0;
+      const cnz = cDist > 0.001 ? cdz / cDist : 1;
+      const falloff = Math.max(0.35, 1 - cDist / (radius + 2.0));
+      const res = builtWorld.hitCar(
+        j,
+        other.placement.x,
+        other.placement.z,
+        cnx,
+        cnz,
+        Math.round(58 * falloff)
+      );
+      fx.spawnCarHitEffects(
+        other.placement.x,
+        0.9,
+        other.placement.z,
+        cnx,
+        cnz,
+        res.carX,
+        res.carZ,
+        res.colorHex,
+        res.brokeHeadlights,
+        res.brokeGlass,
+        res.detachedParts,
+        res.ignited,
+        false
+      );
+    }
+  }
+
+  if (gameState === 'PLAYING') {
+    const pdx = player.x - cx;
+    const pdz = player.z - cz;
+    const pDist = Math.hypot(pdx, pdz);
+    const pnx = pDist > 0.001 ? pdx / pDist : 0;
+    const pnz = pDist > 0.001 ? pdz / pDist : 1;
+
+    const kickScale = Math.max(0.45, settings.cameraKickback);
+    pixelRenderer.addDirectionalKick(
+      pnx,
+      pnz,
+      (0.45 + 0.95 * Math.max(0, 1 - pDist / 20)) * kickScale
+    );
+
+    if (pDist <= radius && !player.isInvulnerable()) {
+      const playerCrouched = player.crouchAmount > 0.45 && player.peekAmount < 0.35;
+      const rayDist = Math.max(0.1, pDist - 0.35);
+      const highBlock = builtWorld.spatialHash.raycast2D(
+        cx,
+        cz,
+        pnx,
+        pnz,
+        rayDist,
+        -1,
+        true,
+        explodingCarColliderIds
+      );
+      const anyBlock =
+        highBlock ??
+        builtWorld.spatialHash.raycast2D(
+          cx,
+          cz,
+          pnx,
+          pnz,
+          rayDist,
+          -1,
+          false,
+          explodingCarColliderIds
+        );
+      const coverMul = anyBlock && playerCrouched ? 0.65 : highBlock ? 0.7 : 1.0;
+      const falloff = Math.max(
+        0.3,
+        1 - (Math.max(0, pDist - 1.5) / Math.max(0.5, radius - 1.5)) * 0.7
+      );
+      player.applyKnockback(pnx, pnz, 8.8 * falloff * coverMul, builtWorld.spatialHash);
+      applyPlayerDamage(Math.round(58 * falloff * coverMul), pnx, pnz, 0.35);
+    }
+  }
+}
+
+const carUpdateCallbacks: CarUpdateCallbacks = {
+  emitSmoke: (x, y, z, vx, vy, vz, size, colorHex, maxLife = 1.4, grow = 1.1) => {
+    fx.spawnSmoke(x, y, z, vx, vy, vz, size, colorHex, maxLife, grow);
+  },
+  emitFlame: (x, y, z, vx, vy, vz, size, colorHex, maxLife) => {
+    fx.spawnFlame(x, y, z, vx, vy, vz, size, colorHex, maxLife);
+  },
+  emitSparkBurst: (x, y, z, dirX, dirZ, count, colorHex, speedMul = 1.0) => {
+    fx.spawnChipBurst(x, y, z, dirX, dirZ, count, colorHex, speedMul);
+  },
+  requestFireLight: (x, y, z, colorHex, intensity, distance = 12) => {
+    fx.requestFireLight(x, y, z, colorHex, intensity, distance);
+  },
+  onCarBurnout: (x, z, halfL, halfW) => {
+    fx.spawnScorchPatch(x, z, halfL, halfW, 8);
+  },
+  onCarExplode: (x, z, radius, carIdx) => {
+    handleCarExplosion(x, z, radius, carIdx);
+  }
+};
 
 function tick(now: number): void {
   requestAnimationFrame(tick);
@@ -970,37 +1142,23 @@ function tick(now: number): void {
       player.x,
       player.z,
       player.crouchAmount > 0.5 && player.peekAmount < 0.25,
+      builtWorld,
       builtWorld.spatialHash,
       fx,
       settings,
       (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
-      (damage, dirX, dirZ) => {
-        if (gameState !== 'PLAYING' || player.isInvulnerable()) return;
-        player.hp = Math.max(0, player.hp - damage);
-        damageVignetteOpacity = Math.min(
-          0.95,
-          damageVignetteOpacity + Math.max(0.38, Math.min(0.65, damage * 0.025))
-        );
-        pixelRenderer.addDirectionalKick(dirX, dirZ, 0.28);
-        if (player.hp <= 0) {
-          enterDeadState();
-        }
-      }
+      (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28)
     );
 
-    // Update cars (wobble & damaged hood smoke)
-    builtWorld.updateCars(dt, (x, y, z, vx, vy, vz, size, color) => {
-      fx.spawnSmoke(x, y, z, vx, vy, vz, size, color, 1.4, 1.1);
-    });
+    // Update cars (wobble, smoking, fire, burnout & explosions)
+    builtWorld.updateCars(dt, carUpdateCallbacks);
 
     // Update FX pools & handle cryo detonations
     fx.update(dt, (cx, cz, radius) => {
       enemyMgr.freezeInRadius(cx, cz, radius, fx);
     });
   } else if (gameState === 'DEAD') {
-    builtWorld.updateCars(dt, (x, y, z, vx, vy, vz, size, color) => {
-      fx.spawnSmoke(x, y, z, vx, vy, vz, size, color, 1.4, 1.1);
-    });
+    builtWorld.updateCars(dt, carUpdateCallbacks);
     fx.update(dt, (cx, cz, radius) => {
       enemyMgr.freezeInRadius(cx, cz, radius, fx);
     });

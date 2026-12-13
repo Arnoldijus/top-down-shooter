@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { bakeGroundTexture, getMaterialTextureSet } from './textures';
 import { SpatialHash } from './spatialHash';
+import { StructureHitFxPayload, StructureMaterialKind } from './particles';
 import {
   CarPlacement,
+  ColliderBox,
   EnemyCanopyTarget,
   GameSettings,
   PropArchetype,
@@ -12,12 +14,92 @@ import {
   WorldGrid
 } from './types';
 
+export type StructureHitResult = StructureHitFxPayload;
+
+const FLAME_COLORS_WB = [0xff6a18, 0xff9224, 0xffb638] as const;
+
+export type CarLifeState = 'intact' | 'burning' | 'burned_out' | 'exploded';
+
+export interface CarHitResult {
+  brokeHeadlights: boolean;
+  brokeGlass: boolean;
+  detachedParts: number;
+  ignited: boolean;
+  willExplode: boolean;
+  carX: number;
+  carZ: number;
+  colorHex: number;
+  detachStage?: 'none' | 'trim' | 'panel';
+  tireBurst?: boolean;
+  tireX?: number;
+  tireZ?: number;
+}
+
+export interface CarUpdateCallbacks {
+  emitSmoke: (
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    size: number,
+    colorHex: number,
+    maxLife?: number,
+    grow?: number
+  ) => void;
+  emitFlame: (
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    size: number,
+    colorHex: number,
+    maxLife: number
+  ) => void;
+  emitSparkBurst: (
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    count: number,
+    colorHex: number,
+    speedMul?: number
+  ) => void;
+  requestFireLight: (
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    intensity: number,
+    distance?: number
+  ) => void;
+  onCarBurnout: (x: number, z: number, halfL: number, halfW: number) => void;
+  onCarExplode: (x: number, z: number, radius: number, carIdx: number) => void;
+}
+
 export interface CarRuntimeState {
   placement: CarPlacement;
   hp: number;
+  maxHp: number;
+  state: CarLifeState;
   headlightsBroken: boolean;
+  glassBroken: boolean;
+  partStage75Done: boolean;
+  partStage45Done: boolean;
   smoking: boolean;
   smokeAccum: number;
+  flameAccum: number;
+  flareSparkAccum: number;
+  fireTimer: number;
+  fireDuration: number;
+  residualSmokeTimer: number;
+  willExplode: boolean;
+  explodeDelay: number;
+  baseColorHex: number;
   wobbleTimer: number;
   wobbleDirX: number;
   wobbleDirZ: number;
@@ -25,10 +107,17 @@ export interface CarRuntimeState {
   glassIndices: number[];
   headlightIndices: number[];
   beamIndices: number[];
+  wheelIndices: number[];
   baseChassisMatrices: THREE.Matrix4[];
   baseGlassMatrices: THREE.Matrix4[];
   baseHeadlightMatrices: THREE.Matrix4[];
   baseBeamMatrices: THREE.Matrix4[];
+  baseWheelMatrices: THREE.Matrix4[];
+  stage85GlassDone: boolean;
+  stage70TrimDone: boolean;
+  stage55TireDone: boolean;
+  stage40PanelDone: boolean;
+  stage25SmokeDone: boolean;
 }
 
 interface PropRuntimeState {
@@ -151,17 +240,24 @@ export interface BuiltWorld {
     hitX: number,
     hitZ: number,
     dirX: number,
-    dirZ: number
-  ) => { brokeHeadlights: boolean };
+    dirZ: number,
+    damage?: number
+  ) => CarHitResult;
   hitProp: (
     propIdx: number,
     damage: number
   ) => { kind: 'wood' | 'plastic' | 'metal' | 'concrete'; destroyed: boolean };
+  hitStructure: (
+    collider: ColliderBox,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    dirX: number,
+    dirZ: number,
+    damage: number
+  ) => StructureHitResult;
   hitTree: (treeIdx: number, dirX: number, dirZ: number) => void;
-  updateCars: (
-    dt: number,
-    emitSmoke: (x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, color: number) => void
-  ) => void;
+  updateCars: (dt: number, callbacks: CarUpdateCallbacks) => void;
   dispose: () => void;
 }
 
@@ -371,13 +467,32 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     group.add(pedMesh);
   }
 
-  // 2d. Wooden/Stone Benches
+  // 2d. Wooden/Stone Benches (destructible planks + stone base)
+  interface BenchRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    w: number;
+    d: number;
+    colorHex: number;
+    hp: number;
+    maxHp: number;
+    destroyed: boolean;
+    seatIdx: number;
+    baseIdx: number;
+    colliderIds: number[];
+  }
+  const benchStates: BenchRuntimeState[] = [];
+  let benchMeshRef: THREE.InstancedMesh | null = null;
+
   if (benchSegs.length > 0) {
     const benchMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0xffffff }));
     const benchMesh = new THREE.InstancedMesh(wallGeo, benchMat, benchSegs.length * 2);
     benchMesh.frustumCulled = false;
+    benchMeshRef = benchMesh;
     let bi = 0;
     for (const b of benchSegs) {
+      const seatIdx = bi;
       // Seat plank
       dummy.position.set(b.x, 0.44, b.z);
       dummy.rotation.set(0, -b.yaw, 0);
@@ -387,6 +502,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       benchMesh.setColorAt(bi, tempColor.setHex(b.colorHex));
       bi++;
 
+      const baseIdx = bi;
       // Stone base block
       dummy.position.set(b.x, 0.2, b.z);
       dummy.rotation.set(0, -b.yaw, 0);
@@ -395,13 +511,44 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       benchMesh.setMatrixAt(bi, dummy.matrix);
       benchMesh.setColorAt(bi, tempColor.setHex(0x8a8f94));
       bi++;
+
+      benchStates.push({
+        x: b.x,
+        z: b.z,
+        yaw: b.yaw,
+        w: b.w,
+        d: b.d,
+        colorHex: b.colorHex,
+        hp: 45,
+        maxHp: 45,
+        destroyed: false,
+        seatIdx,
+        baseIdx,
+        colliderIds: []
+      });
     }
     benchMesh.instanceMatrix.needsUpdate = true;
     if (benchMesh.instanceColor) benchMesh.instanceColor.needsUpdate = true;
     group.add(benchMesh);
   }
 
-  // 2e. Period Streetlamps (slender dark-iron posts + warm muted lantern heads)
+  // 2e. Period Streetlamps (slender dark-iron posts + emissive lantern heads + cheap light pools + max 2 PointLights)
+  interface LampRuntimeState {
+    x: number;
+    z: number;
+    h: number;
+    hp: number;
+    lit: boolean;
+    poleIdx: number;
+    bulbIdx: number;
+    pointLight: THREE.PointLight | null;
+    colliderIds: number[];
+  }
+  const lampStates: LampRuntimeState[] = [];
+  let lampBulbMeshRef: THREE.InstancedMesh | null = null;
+  let lampGlowMeshRef: THREE.InstancedMesh | null = null;
+  let lampGlowTex: THREE.CanvasTexture | null = null;
+
   if (lampSegs.length > 0) {
     const poleGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.13, 1, 6));
     const poleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2a3036 }));
@@ -409,9 +556,47 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     poleMesh.frustumCulled = false;
 
     const bulbGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.42, 0.32));
-    const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xf4dca4 }));
+    const bulbMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
     const bulbMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampSegs.length);
     bulbMesh.frustumCulled = false;
+    lampBulbMeshRef = bulbMesh;
+
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const gCtx = glowCanvas.getContext('2d');
+    if (gCtx) {
+      const grad = gCtx.createRadialGradient(32, 32, 1, 32, 32, 31);
+      grad.addColorStop(0, 'rgba(255, 224, 152, 0.34)');
+      grad.addColorStop(0.45, 'rgba(246, 200, 118, 0.15)');
+      grad.addColorStop(1, 'rgba(246, 200, 118, 0.0)');
+      gCtx.fillStyle = grad;
+      gCtx.fillRect(0, 0, 64, 64);
+    }
+    lampGlowTex = new THREE.CanvasTexture(glowCanvas);
+    const glowGeo = trackGeo(new THREE.PlaneGeometry(7.2, 7.2));
+    glowGeo.rotateX(-Math.PI * 0.5);
+    const glowMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: lampGlowTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    const lampGlowMesh = new THREE.InstancedMesh(glowGeo, glowMat, lampSegs.length);
+    lampGlowMesh.frustumCulled = false;
+    lampGlowMeshRef = lampGlowMesh;
+
+    // Pick at most 2 central lamps to receive a real non-shadow PointLight
+    const rankedLampIndices = lampSegs
+      .map((lp, idx) => ({ idx, distSq: lp.x * lp.x + lp.z * lp.z }))
+      .sort((a, b) => a.distSq - b.distSq);
+    const pointLightLampSet = new Set<number>();
+    for (let k = 0; k < Math.min(2, rankedLampIndices.length); k++) {
+      pointLightLampSet.add(rankedLampIndices[k].idx);
+    }
 
     for (let i = 0; i < lampSegs.length; i++) {
       const lp = lampSegs[i];
@@ -425,11 +610,61 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       bulbMesh.setMatrixAt(i, dummy.matrix);
+      bulbMesh.setColorAt(i, tempColor.setHex(0xf6df9f));
+
+      dummy.position.set(lp.x, 0.032, lp.z);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      lampGlowMesh.setMatrixAt(i, dummy.matrix);
+
+      let ptLight: THREE.PointLight | null = null;
+      if (pointLightLampSet.has(i)) {
+        ptLight = new THREE.PointLight(0xffcf82, 1.35, 11.5, 2.0);
+        ptLight.castShadow = false;
+        ptLight.position.set(lp.x, lp.h + 0.05, lp.z);
+        group.add(ptLight);
+      }
+
+      lampStates.push({
+        x: lp.x,
+        z: lp.z,
+        h: lp.h,
+        hp: 24,
+        lit: true,
+        poleIdx: i,
+        bulbIdx: i,
+        pointLight: ptLight,
+        colliderIds: []
+      });
     }
     poleMesh.instanceMatrix.needsUpdate = true;
     bulbMesh.instanceMatrix.needsUpdate = true;
-    group.add(poleMesh, bulbMesh);
+    if (bulbMesh.instanceColor) bulbMesh.instanceColor.needsUpdate = true;
+    lampGlowMesh.instanceMatrix.needsUpdate = true;
+    group.add(poleMesh, bulbMesh, lampGlowMesh);
   }
+
+  const extinguishLamp = (lampIdx: number): boolean => {
+    const ls = lampStates[lampIdx];
+    if (!ls || !ls.lit) return false;
+    ls.lit = false;
+    ls.hp = 0;
+    if (lampBulbMeshRef) {
+      lampBulbMeshRef.setColorAt(ls.bulbIdx, tempColor.setHex(0x1b1f25));
+      if (lampBulbMeshRef.instanceColor) lampBulbMeshRef.instanceColor.needsUpdate = true;
+    }
+    if (lampGlowMeshRef) {
+      dummy.position.set(0, -100, 0);
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
+      lampGlowMeshRef.setMatrixAt(ls.bulbIdx, dummy.matrix);
+      lampGlowMeshRef.instanceMatrix.needsUpdate = true;
+    }
+    if (ls.pointLight) {
+      ls.pointLight.intensity = 0;
+    }
+    return true;
+  };
 
   // Occluder Fade Proxy Pool (reusable lightweight transparent proxies for blocking walls/columns)
   const occluderProxies: OccluderFadeProxy[] = [];
@@ -550,10 +785,10 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     group.add(mesh);
   };
 
-  buildBoxPropBatch(propsByArch.wood_crate, texSet.woodCrate, 'wood', 1550, true);
-  buildBoxPropBatch(propsByArch.pallet, texSet.woodCrate, 'wood', 1350, true);
+  buildBoxPropBatch(propsByArch.wood_crate, texSet.woodCrate, 'wood', 55, true);
+  buildBoxPropBatch(propsByArch.pallet, texSet.woodCrate, 'wood', 48, true);
   buildBoxPropBatch(propsByArch.mil_case, texSet.metalCase, 'metal', 9999, false);
-  buildBoxPropBatch(propsByArch.plastic_bin, texSet.plasticBin, 'plastic', 1480, true);
+  buildBoxPropBatch(propsByArch.plastic_bin, texSet.plasticBin, 'plastic', 95, true);
 
   // Drums & Clean Concrete Jersey Barriers
   const drums = propsByArch.drum_barrier.filter((p) => p.variantIndex < 18);
@@ -644,7 +879,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const chassisMat = trackMat(
     new THREE.MeshLambertMaterial({ map: texSet.carPaint, color: 0xffffff })
   );
-  const glassMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x222c34 }));
+  const glassMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
   const headlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0be }));
 
   const beamGeo = trackGeo(new THREE.BufferGeometry());
@@ -696,6 +931,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     carBeamMesh.setMatrixAt(1, hiddenMat);
     carChassisMesh.setColorAt(0, tempColor.setHex(0x555555));
     carChassisMesh.setColorAt(1, tempColor.setHex(0x555555));
+    carGlassMesh.setColorAt(0, tempColor.setHex(0x283540));
   } else {
     const carRoot = new THREE.Object3D();
     const partObj = new THREE.Object3D();
@@ -747,6 +983,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       carChassisMesh.setColorAt(cIdx0, tempColor.setHex(car.colorHex));
       carChassisMesh.setColorAt(cIdx1, tempColor.setHex(car.colorHex).offsetHSL(0, 0, 0.02));
       carGlassMesh.setMatrixAt(i, mGlass);
+      carGlassMesh.setColorAt(i, tempColor.setHex(0x283540));
 
       const wheelOffsets = [
         [car.halfL * 0.62, 0.32, car.halfW - 0.05],
@@ -754,10 +991,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         [-car.halfL * 0.62, 0.32, car.halfW - 0.05],
         [-car.halfL * 0.62, 0.32, -car.halfW + 0.05]
       ];
+      const wheelIndices: number[] = [];
+      const baseWheelMatrices: THREE.Matrix4[] = [];
       for (let w = 0; w < 4; w++) {
         const [wx, wy, wz] = wheelOffsets[w];
         const mW = makeWorldMat(wx, wy, wz, 1, 1, 1);
-        carWheelMesh.setMatrixAt(i * 4 + w, mW);
+        const wIdx = i * 4 + w;
+        carWheelMesh.setMatrixAt(wIdx, mW);
+        wheelIndices.push(wIdx);
+        baseWheelMatrices.push(mW);
       }
 
       const hl0 = makeWorldMat(car.halfL + 0.02, 0.56, car.halfW * 0.62, 0.08, 0.16, 0.24);
@@ -777,12 +1019,34 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         carBeamMesh.setMatrixAt(cIdx1, hiddenMat);
       }
 
+      const carMaxHp =
+        car.archetype === 'hatchback'
+          ? 340
+          : car.archetype === 'sedan'
+            ? 360
+            : car.archetype === 'van'
+              ? 380
+              : 370;
+
       carStates.push({
         placement: car,
-        hp: 100,
+        hp: carMaxHp,
+        maxHp: carMaxHp,
+        state: 'intact',
         headlightsBroken: !car.headlightsOn,
+        glassBroken: false,
+        partStage75Done: false,
+        partStage45Done: false,
         smoking: false,
         smokeAccum: 0,
+        flameAccum: 0,
+        flareSparkAccum: 0,
+        fireTimer: 0,
+        fireDuration: 0,
+        residualSmokeTimer: 0,
+        willExplode: false,
+        explodeDelay: 1.8,
+        baseColorHex: car.colorHex,
         wobbleTimer: 0,
         wobbleDirX: 0,
         wobbleDirZ: 0,
@@ -790,16 +1054,24 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         glassIndices: [i],
         headlightIndices: [cIdx0, cIdx1],
         beamIndices: [cIdx0, cIdx1],
+        wheelIndices,
         baseChassisMatrices: [mHull0, mHull1],
         baseGlassMatrices: [mGlass],
         baseHeadlightMatrices: [hl0, hl1],
-        baseBeamMatrices: [bm0, bm1]
+        baseBeamMatrices: [bm0, bm1],
+        baseWheelMatrices,
+        stage85GlassDone: false,
+        stage70TrimDone: false,
+        stage55TireDone: false,
+        stage40PanelDone: false,
+        stage25SmokeDone: false
       });
     }
   }
   carChassisMesh.instanceMatrix.needsUpdate = true;
   if (carChassisMesh.instanceColor) carChassisMesh.instanceColor.needsUpdate = true;
   carGlassMesh.instanceMatrix.needsUpdate = true;
+  if (carGlassMesh.instanceColor) carGlassMesh.instanceColor.needsUpdate = true;
   carWheelMesh.instanceMatrix.needsUpdate = true;
   carHeadlightMesh.instanceMatrix.needsUpdate = true;
   carBeamMesh.instanceMatrix.needsUpdate = true;
@@ -1372,6 +1644,871 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     return count;
   };
 
+  const tempMat = new THREE.Matrix4();
+  const offsetMat = new THREE.Matrix4();
+  const buckleMat = new THREE.Matrix4();
+  const tiltMat = new THREE.Matrix4();
+  const tempEuler = new THREE.Euler();
+  const tempAxis = new THREE.Vector3();
+
+  // 6. Destructible Square Fixtures & Unified Structure Collider Registry
+  let rngState = 133791;
+  const nextRand = (): number => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  };
+
+  let nextColliderId = grid.colliders.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+  const baseColliderTemplate = grid.colliders[0];
+  const addFixtureCollider = (
+    x: number,
+    z: number,
+    halfW: number,
+    halfD: number,
+    yaw: number,
+    heightType: 'low' | 'high',
+    topY: number
+  ): ColliderBox | null => {
+    if (!baseColliderTemplate) return null;
+    const col: ColliderBox = {
+      ...baseColliderTemplate,
+      id: nextColliderId++,
+      kind: 'wall',
+      refIndex: -1,
+      x,
+      z,
+      halfW,
+      halfD,
+      cos: Math.cos(yaw),
+      sin: Math.sin(yaw),
+      heightType,
+      topY,
+      isCarCabin: false,
+      disabled: false
+    };
+    spatialHash.insertCollider(col);
+    return col;
+  };
+
+  const placedFixtureSpots: { x: number; z: number; r: number }[] = [];
+  for (const b of benchStates) placedFixtureSpots.push({ x: b.x, z: b.z, r: Math.max(b.w, b.d) * 0.55 });
+  for (const l of lampStates) placedFixtureSpots.push({ x: l.x, z: l.z, r: 0.45 });
+
+  const findOpenSpot = (
+    baseX: number,
+    baseZ: number,
+    minClearance: number,
+    selfRadius = 0.85
+  ): { x: number; z: number } | null => {
+    const radii = [0, 0.95, 1.85, 2.85, 3.85];
+    for (let ri = 0; ri < radii.length; ri++) {
+      const r = radii[ri];
+      const steps = r === 0 ? 1 : 8;
+      for (let si = 0; si < steps; si++) {
+        const ang = (si / steps) * Math.PI * 2 + ri * 0.4;
+        const cx = baseX + Math.cos(ang) * r;
+        const cz = baseZ + Math.sin(ang) * r;
+        if (Math.hypot(cx, cz) < 3.4) continue;
+        if (
+          !spatialHash.isWalkableCell(cx, cz) ||
+          !spatialHash.isWalkableCell(cx + 0.5, cz) ||
+          !spatialHash.isWalkableCell(cx - 0.5, cz) ||
+          !spatialHash.isWalkableCell(cx, cz + 0.5) ||
+          !spatialHash.isWalkableCell(cx, cz - 0.5)
+        ) {
+          continue;
+        }
+        if (spatialHash.isPointBlocked(cx, cz, minClearance)) continue;
+        let overlap = false;
+        for (let pi = 0; pi < placedFixtureSpots.length; pi++) {
+          const sp = placedFixtureSpots[pi];
+          if (Math.hypot(cx - sp.x, cz - sp.z) < sp.r + selfRadius) {
+            overlap = true;
+            break;
+          }
+        }
+        if (!overlap) {
+          return { x: cx, z: cz };
+        }
+      }
+    }
+    return null;
+  };
+
+  type FixtureKind =
+    | 'bench'
+    | 'lamp'
+    | 'sandbag'
+    | 'planter'
+    | 'trash_bin'
+    | 'sign'
+    | 'elec_box'
+    | 'window'
+    | 'plaster'
+    | 'concrete';
+
+  interface StructureBinding {
+    kind: FixtureKind;
+    index: number;
+    colorHex?: number;
+  }
+
+  const structureByColliderId = new Map<number, StructureBinding>();
+
+  // Bind existing grid wall colliders -> bench, lamp, plaster (columns/tall walls), concrete (curbs/fountain/low stone)
+  for (let i = 0; i < grid.colliders.length; i++) {
+    const c = grid.colliders[i];
+    if (c.kind !== 'wall') continue;
+
+    let bound = false;
+    for (let bi = 0; bi < benchStates.length; bi++) {
+      const b = benchStates[bi];
+      if (Math.hypot(c.x - b.x, c.z - b.z) < 0.45) {
+        b.colliderIds.push(c.id);
+        structureByColliderId.set(c.id, { kind: 'bench', index: bi, colorHex: b.colorHex });
+        bound = true;
+        break;
+      }
+    }
+    if (bound) continue;
+
+    for (let li = 0; li < lampStates.length; li++) {
+      const l = lampStates[li];
+      if (Math.hypot(c.x - l.x, c.z - l.z) < 0.45) {
+        l.colliderIds.push(c.id);
+        structureByColliderId.set(c.id, { kind: 'lamp', index: li });
+        bound = true;
+        break;
+      }
+    }
+    if (bound) continue;
+
+    for (let ci = 0; ci < colSegs.length; ci++) {
+      const colSeg = colSegs[ci];
+      if (Math.hypot(c.x - colSeg.x, c.z - colSeg.z) < 0.58) {
+        structureByColliderId.set(c.id, { kind: 'plaster', index: ci, colorHex: colSeg.colorHex });
+        bound = true;
+        break;
+      }
+    }
+    if (bound) continue;
+
+    let isFountain = false;
+    let fColor = 0x9aa0a6;
+    for (let fi = 0; fi < fountainSegs.length; fi++) {
+      const f = fountainSegs[fi];
+      if (Math.hypot(c.x - f.x, c.z - f.z) < f.w * 0.5 + 0.55) {
+        isFountain = true;
+        fColor = f.colorHex;
+        break;
+      }
+    }
+    if (isFountain) {
+      structureByColliderId.set(c.id, { kind: 'concrete', index: -1, colorHex: fColor });
+      continue;
+    }
+
+    let matchedWallColor = 0xe2ddd2;
+    let bestWallDist = 9999;
+    const directWall = c.refIndex >= 0 && c.refIndex < grid.walls.length ? grid.walls[c.refIndex] : null;
+    if (directWall && Math.hypot(c.x - directWall.x, c.z - directWall.z) < Math.max(directWall.w, directWall.d) + 1.0) {
+      matchedWallColor = directWall.colorHex;
+    } else {
+      for (let wi = 0; wi < boxWallSegs.length; wi++) {
+        const bw = boxWallSegs[wi];
+        const d = Math.hypot(c.x - bw.x, c.z - bw.z);
+        if (d < bestWallDist) {
+          bestWallDist = d;
+          matchedWallColor = bw.colorHex;
+        }
+      }
+    }
+
+    if (c.topY >= 2.2) {
+      structureByColliderId.set(c.id, { kind: 'plaster', index: -1, colorHex: matchedWallColor });
+    } else {
+      structureByColliderId.set(c.id, { kind: 'concrete', index: -1, colorHex: matchedWallColor });
+    }
+  }
+
+  for (let bi = 0; bi < benchStates.length; bi++) {
+    const b = benchStates[bi];
+    if (b.colliderIds.length === 0) {
+      const col = addFixtureCollider(b.x, b.z, b.w * 0.5, b.d * 0.5, b.yaw, 'low', 0.58);
+      if (col) {
+        b.colliderIds.push(col.id);
+        structureByColliderId.set(col.id, { kind: 'bench', index: bi, colorHex: b.colorHex });
+      }
+    }
+  }
+
+  for (let li = 0; li < lampStates.length; li++) {
+    const l = lampStates[li];
+    if (l.colliderIds.length === 0) {
+      const col = addFixtureCollider(l.x, l.z, 0.22, 0.22, 0, 'high', l.h);
+      if (col) {
+        l.colliderIds.push(col.id);
+        structureByColliderId.set(col.id, { kind: 'lamp', index: li });
+      }
+    }
+  }
+
+  // 6a. Sandbag Barricades (5 stacked barricades; degrade in height under sustained gunfire)
+  interface SandbagRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    maxHp: number;
+    stage: number;
+    destroyed: boolean;
+    indices: [number, number, number];
+    collider: ColliderBox | null;
+  }
+  const sandbagStates: SandbagRuntimeState[] = [];
+  let sandbagMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const sandbagAnchors: [number, number, number][] = [
+      [-8.6, -7.2, 0.28],
+      [8.6, -7.2, -0.28],
+      [-11.8, 6.2, 1.32],
+      [11.8, 6.2, -1.32],
+      [0.4, 10.2, 0.06]
+    ];
+    const validBags: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
+    for (let i = 0; i < sandbagAnchors.length; i++) {
+      const [ax, az, ayaw] = sandbagAnchors[i];
+      const spot = findOpenSpot(ax, az, 1.35, 1.15);
+      if (!spot) continue;
+      const col = addFixtureCollider(spot.x, spot.z, 1.05, 0.34, ayaw, 'low', 1.02);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 1.15 });
+      validBags.push({ x: spot.x, z: spot.z, yaw: ayaw, col });
+    }
+    if (validBags.length > 0) {
+      const sbMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff }));
+      const sbMesh = new THREE.InstancedMesh(wallGeo, sbMat, validBags.length * 3);
+      sbMesh.frustumCulled = false;
+      sandbagMeshRef = sbMesh;
+      for (let i = 0; i < validBags.length; i++) {
+        const sb = validBags[i];
+        const i0 = i * 3;
+        const i1 = i * 3 + 1;
+        const i2 = i * 3 + 2;
+
+        dummy.position.set(sb.x, 0.17, sb.z);
+        dummy.rotation.set(0, -sb.yaw, 0);
+        dummy.scale.set(2.1, 0.34, 0.68);
+        dummy.updateMatrix();
+        sbMesh.setMatrixAt(i0, dummy.matrix);
+        sbMesh.setColorAt(i0, tempColor.setHex(0xb39f79));
+
+        dummy.position.set(sb.x, 0.49, sb.z);
+        dummy.rotation.set(0, -sb.yaw + 0.04, 0);
+        dummy.scale.set(1.88, 0.32, 0.6);
+        dummy.updateMatrix();
+        sbMesh.setMatrixAt(i1, dummy.matrix);
+        sbMesh.setColorAt(i1, tempColor.setHex(0xa8946f));
+
+        dummy.position.set(sb.x, 0.78, sb.z);
+        dummy.rotation.set(0, -sb.yaw - 0.04, 0);
+        dummy.scale.set(1.56, 0.28, 0.52);
+        dummy.updateMatrix();
+        sbMesh.setMatrixAt(i2, dummy.matrix);
+        sbMesh.setColorAt(i2, tempColor.setHex(0xbca882));
+
+        const stateIdx = sandbagStates.length;
+        sandbagStates.push({
+          x: sb.x,
+          z: sb.z,
+          yaw: sb.yaw,
+          hp: 90,
+          maxHp: 90,
+          stage: 0,
+          destroyed: false,
+          indices: [i0, i1, i2],
+          collider: sb.col
+        });
+        if (sb.col) {
+          structureByColliderId.set(sb.col.id, { kind: 'sandbag', index: stateIdx });
+        }
+      }
+      sbMesh.instanceMatrix.needsUpdate = true;
+      if (sbMesh.instanceColor) sbMesh.instanceColor.needsUpdate = true;
+      group.add(sbMesh);
+    }
+  }
+
+  // 6b. Concrete Flower Planters (5 planters with soil slabs and lush foliage bushes)
+  interface PlanterRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    maxHp: number;
+    stage: number;
+    destroyed: boolean;
+    boxIdx: number;
+    soilIdx: number;
+    foliageIndices: [number, number, number];
+  }
+  const planterStates: PlanterRuntimeState[] = [];
+  let planterBoxMeshRef: THREE.InstancedMesh | null = null;
+  let planterSoilMeshRef: THREE.InstancedMesh | null = null;
+  let planterFoliageMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const planterAnchors: [number, number, number][] = [
+      [-5.6, 4.6, 0.0],
+      [5.6, 4.6, 0.0],
+      [-6.8, -11.4, 1.57],
+      [6.8, -11.4, 1.57],
+      [0.0, -6.2, 0.0]
+    ];
+    const validPlanters: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
+    for (let i = 0; i < planterAnchors.length; i++) {
+      const [ax, az, ayaw] = planterAnchors[i];
+      const spot = findOpenSpot(ax, az, 1.1, 0.9);
+      if (!spot) continue;
+      const col = addFixtureCollider(spot.x, spot.z, 0.74, 0.48, ayaw, 'low', 0.66);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.9 });
+      validPlanters.push({ x: spot.x, z: spot.z, yaw: ayaw, col });
+    }
+    if (validPlanters.length > 0) {
+      const boxMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff }));
+      const soilMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const folGeo = trackGeo(new THREE.DodecahedronGeometry(0.28, 0));
+      const folMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+
+      const pBoxMesh = new THREE.InstancedMesh(wallGeo, boxMat, validPlanters.length);
+      const pSoilMesh = new THREE.InstancedMesh(wallGeo, soilMat, validPlanters.length);
+      const pFolMesh = new THREE.InstancedMesh(folGeo, folMat, validPlanters.length * 3);
+      pBoxMesh.frustumCulled = false;
+      pSoilMesh.frustumCulled = false;
+      pFolMesh.frustumCulled = false;
+      planterBoxMeshRef = pBoxMesh;
+      planterSoilMeshRef = pSoilMesh;
+      planterFoliageMeshRef = pFolMesh;
+
+      for (let i = 0; i < validPlanters.length; i++) {
+        const pl = validPlanters[i];
+        dummy.position.set(pl.x, 0.26, pl.z);
+        dummy.rotation.set(0, -pl.yaw, 0);
+        dummy.scale.set(1.48, 0.52, 0.96);
+        dummy.updateMatrix();
+        pBoxMesh.setMatrixAt(i, dummy.matrix);
+        pBoxMesh.setColorAt(i, tempColor.setHex(0x9ea3a7));
+
+        dummy.position.set(pl.x, 0.52, pl.z);
+        dummy.rotation.set(0, -pl.yaw, 0);
+        dummy.scale.set(1.26, 0.14, 0.74);
+        dummy.updateMatrix();
+        pSoilMesh.setMatrixAt(i, dummy.matrix);
+        pSoilMesh.setColorAt(i, tempColor.setHex(0x3a2a1e));
+
+        const cosY = Math.cos(pl.yaw);
+        const sinY = Math.sin(pl.yaw);
+        const bushOffsets: [number, number, number, number, number][] = [
+          [-0.4, 0.72, 0.05, 1.0, 0x446338],
+          [0.02, 0.76, -0.06, 1.12, 0x547442],
+          [0.42, 0.71, 0.06, 0.95, 0x4b6c3c]
+        ];
+        const fIndices: [number, number, number] = [i * 3, i * 3 + 1, i * 3 + 2];
+        for (let k = 0; k < 3; k++) {
+          const [lx, ly, lz, sc, hex] = bushOffsets[k];
+          const wx = pl.x + lx * cosY - lz * sinY;
+          const wz = pl.z + lx * sinY + lz * cosY;
+          dummy.position.set(wx, ly, wz);
+          dummy.rotation.set(0.2 * k, k * 1.1, 0.12);
+          dummy.scale.set(sc * 1.12, sc * 0.88, sc * 1.05);
+          dummy.updateMatrix();
+          pFolMesh.setMatrixAt(fIndices[k], dummy.matrix);
+          pFolMesh.setColorAt(fIndices[k], tempColor.setHex(hex));
+        }
+
+        const pIdx = planterStates.length;
+        planterStates.push({
+          x: pl.x,
+          z: pl.z,
+          yaw: pl.yaw,
+          hp: 75,
+          maxHp: 75,
+          stage: 0,
+          destroyed: false,
+          boxIdx: i,
+          soilIdx: i,
+          foliageIndices: fIndices
+        });
+        if (pl.col) {
+          structureByColliderId.set(pl.col.id, { kind: 'planter', index: pIdx, colorHex: 0x9ea3a7 });
+        }
+      }
+      pBoxMesh.instanceMatrix.needsUpdate = true;
+      if (pBoxMesh.instanceColor) pBoxMesh.instanceColor.needsUpdate = true;
+      pSoilMesh.instanceMatrix.needsUpdate = true;
+      if (pSoilMesh.instanceColor) pSoilMesh.instanceColor.needsUpdate = true;
+      pFolMesh.instanceMatrix.needsUpdate = true;
+      if (pFolMesh.instanceColor) pFolMesh.instanceColor.needsUpdate = true;
+      group.add(pBoxMesh, pSoilMesh, pFolMesh);
+    }
+  }
+
+  // 6c. Metal Trash Bins / Dumpsters (6 bins that tilt, tip over, and spill pooled trash scraps)
+  interface TrashBinRuntimeState {
+    x: number;
+    z: number;
+    baseYaw: number;
+    hp: number;
+    destroyed: boolean;
+    bodyIdx: number;
+    lidIdx: number;
+    tiltAngle: number;
+    targetTilt: number;
+    tiltDirX: number;
+    tiltDirZ: number;
+    colliderId: number;
+  }
+  const trashBinStates: TrashBinRuntimeState[] = [];
+  let trashBinBodyMeshRef: THREE.InstancedMesh | null = null;
+  let trashBinLidMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const binAnchors: [number, number, number][] = [
+      [-13.5, -4.0, 0.2],
+      [13.5, -4.0, -0.2],
+      [-9.5, 11.5, 0.6],
+      [9.5, 11.5, -0.6],
+      [-4.8, -14.5, 0.1],
+      [4.8, -14.5, -0.1]
+    ];
+    for (let bi = 0; bi < Math.min(3, benchStates.length); bi++) {
+      const b = benchStates[bi * 2 % benchStates.length];
+      if (bi < binAnchors.length) {
+        binAnchors[bi] = [
+          b.x + Math.cos(b.yaw) * (b.w * 0.5 + 0.95),
+          b.z + Math.sin(b.yaw) * (b.w * 0.5 + 0.95),
+          b.yaw
+        ];
+      }
+    }
+    const validBins: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
+    for (let i = 0; i < binAnchors.length; i++) {
+      const [ax, az, ayaw] = binAnchors[i];
+      const spot = findOpenSpot(ax, az, 0.72, 0.55);
+      if (!spot) continue;
+      const col = addFixtureCollider(spot.x, spot.z, 0.36, 0.36, 0, 'low', 0.94);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.55 });
+      validBins.push({ x: spot.x, z: spot.z, yaw: ayaw, col });
+    }
+    if (validBins.length > 0) {
+      const binBodyGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.29, 0.86, 10));
+      binBodyGeo.translate(0, 0.43, 0);
+      const binLidGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.34, 0.1, 10));
+      binLidGeo.translate(0, 0.88, 0);
+      const binMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.metalCase, color: 0xffffff }));
+
+      const bodyMesh = new THREE.InstancedMesh(binBodyGeo, binMat, validBins.length);
+      const lidMesh = new THREE.InstancedMesh(binLidGeo, binMat, validBins.length);
+      bodyMesh.frustumCulled = false;
+      lidMesh.frustumCulled = false;
+      trashBinBodyMeshRef = bodyMesh;
+      trashBinLidMeshRef = lidMesh;
+
+      for (let i = 0; i < validBins.length; i++) {
+        const vb = validBins[i];
+        dummy.position.set(vb.x, 0, vb.z);
+        dummy.rotation.set(0, -vb.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bodyMesh.setMatrixAt(i, dummy.matrix);
+        bodyMesh.setColorAt(i, tempColor.setHex(i % 2 === 0 ? 0x344248 : 0x3d484d));
+        lidMesh.setMatrixAt(i, dummy.matrix);
+        lidMesh.setColorAt(i, tempColor.setHex(0x283035));
+
+        const tbIdx = trashBinStates.length;
+        trashBinStates.push({
+          x: vb.x,
+          z: vb.z,
+          baseYaw: vb.yaw,
+          hp: 55,
+          destroyed: false,
+          bodyIdx: i,
+          lidIdx: i,
+          tiltAngle: 0,
+          targetTilt: 0,
+          tiltDirX: 1,
+          tiltDirZ: 0,
+          colliderId: vb.col ? vb.col.id : -1
+        });
+        if (vb.col) {
+          structureByColliderId.set(vb.col.id, { kind: 'trash_bin', index: tbIdx });
+        }
+      }
+      bodyMesh.instanceMatrix.needsUpdate = true;
+      if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
+      lidMesh.instanceMatrix.needsUpdate = true;
+      if (lidMesh.instanceColor) lidMesh.instanceColor.needsUpdate = true;
+      group.add(bodyMesh, lidMesh);
+    }
+  }
+
+  // 6d. Road Signs & Street Bollards (7 metallic posts; bend/lean on hit; signs lose plate)
+  interface SignRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    height: number;
+    radiusScale: number;
+    hp: number;
+    hasPlate: boolean;
+    plateKnockedOff: boolean;
+    plateColor: number;
+    poleIdx: number;
+    plateIdx: number;
+    bendAngle: number;
+    bendDirX: number;
+    bendDirZ: number;
+    wobbleTimer: number;
+  }
+  const signStates: SignRuntimeState[] = [];
+  let signPoleMeshRef: THREE.InstancedMesh | null = null;
+  let signPlateMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const signAnchors: [number, number, number, boolean, number][] = [
+      [-14.2, -9.8, 0.15, true, 0x2d6496],
+      [14.2, -9.8, -0.15, true, 0xb54434],
+      [-14.5, 9.6, 0.35, true, 0xd8a832],
+      [14.5, 9.6, -0.35, true, 0x2d6496],
+      [-3.2, 8.8, 0.0, false, 0x4b535b],
+      [3.2, 8.8, 0.0, false, 0x4b535b],
+      [0.0, -14.8, 0.0, false, 0xd8a832]
+    ];
+    const validSigns: {
+      x: number;
+      z: number;
+      yaw: number;
+      hasPlate: boolean;
+      plateColor: number;
+      col: ColliderBox | null;
+    }[] = [];
+    for (let i = 0; i < signAnchors.length; i++) {
+      const [ax, az, ayaw, hasPlate, pColor] = signAnchors[i];
+      const spot = findOpenSpot(ax, az, 0.55, 0.45);
+      if (!spot) continue;
+      const col = addFixtureCollider(
+        spot.x,
+        spot.z,
+        0.22,
+        0.22,
+        0,
+        hasPlate ? 'high' : 'low',
+        hasPlate ? 2.35 : 0.88
+      );
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.45 });
+      validSigns.push({ x: spot.x, z: spot.z, yaw: ayaw, hasPlate, plateColor: pColor, col });
+    }
+    const signPlates = validSigns.filter((s) => s.hasPlate);
+    if (validSigns.length > 0) {
+      const signPoleGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.068, 1.0, 6));
+      signPoleGeo.translate(0, 0.5, 0);
+      const signPoleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const poleMesh = new THREE.InstancedMesh(signPoleGeo, signPoleMat, validSigns.length);
+      poleMesh.frustumCulled = false;
+      signPoleMeshRef = poleMesh;
+
+      let plateMesh: THREE.InstancedMesh | null = null;
+      if (signPlates.length > 0) {
+        const plateGeo = trackGeo(new THREE.BoxGeometry(0.56, 0.56, 0.05));
+        plateGeo.translate(0, 2.02, 0.03);
+        const plateMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+        plateMesh = new THREE.InstancedMesh(plateGeo, plateMat, signPlates.length);
+        plateMesh.frustumCulled = false;
+        signPlateMeshRef = plateMesh;
+      }
+
+      let pSlot = 0;
+      for (let i = 0; i < validSigns.length; i++) {
+        const vs = validSigns[i];
+        const h = vs.hasPlate ? 2.25 : 0.88;
+        const rScale = vs.hasPlate ? 1.0 : 1.38;
+        dummy.position.set(vs.x, 0, vs.z);
+        dummy.rotation.set(0, -vs.yaw, 0);
+        dummy.scale.set(rScale, h, rScale);
+        dummy.updateMatrix();
+        poleMesh.setMatrixAt(i, dummy.matrix);
+        poleMesh.setColorAt(i, tempColor.setHex(vs.hasPlate ? 0x5c646c : 0x3b4148));
+
+        let plateIdx = -1;
+        if (vs.hasPlate && plateMesh) {
+          plateIdx = pSlot++;
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          plateMesh.setMatrixAt(plateIdx, dummy.matrix);
+          plateMesh.setColorAt(plateIdx, tempColor.setHex(vs.plateColor));
+        }
+
+        const stIdx = signStates.length;
+        signStates.push({
+          x: vs.x,
+          z: vs.z,
+          yaw: vs.yaw,
+          height: h,
+          radiusScale: rScale,
+          hp: 45,
+          hasPlate: vs.hasPlate,
+          plateKnockedOff: !vs.hasPlate,
+          plateColor: vs.plateColor,
+          poleIdx: i,
+          plateIdx,
+          bendAngle: 0,
+          bendDirX: 0,
+          bendDirZ: 1,
+          wobbleTimer: 0
+        });
+        if (vs.col) {
+          structureByColliderId.set(vs.col.id, {
+            kind: 'sign',
+            index: stIdx,
+            colorHex: vs.plateColor
+          });
+        }
+      }
+      poleMesh.instanceMatrix.needsUpdate = true;
+      if (poleMesh.instanceColor) poleMesh.instanceColor.needsUpdate = true;
+      group.add(poleMesh);
+      if (plateMesh) {
+        plateMesh.instanceMatrix.needsUpdate = true;
+        if (plateMesh.instanceColor) plateMesh.instanceColor.needsUpdate = true;
+        group.add(plateMesh);
+      }
+    }
+  }
+
+  // 6e. Wall/Pole Electrical Boxes (6 boxes; short-circuit sparks and cut power to nearest street lamp)
+  interface ElecBoxRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    shorted: boolean;
+    shortCircuitTimer: number;
+    sparkAccum: number;
+    linkedLampIdx: number;
+    boxIdx: number;
+    ledIdx: number;
+  }
+  const elecBoxStates: ElecBoxRuntimeState[] = [];
+  let elecBoxMeshRef: THREE.InstancedMesh | null = null;
+  let elecLedMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const candidateBoxes: { x: number; z: number; yaw: number; lampIdx: number }[] = [];
+    for (let li = 0; li < lampStates.length && candidateBoxes.length < 6; li++) {
+      const lp = lampStates[li];
+      const ang = nextRand() * Math.PI * 2;
+      for (let a = 0; a < 4; a++) {
+        const theta = ang + a * (Math.PI * 0.5);
+        const bx = lp.x + Math.cos(theta) * 0.36;
+        const bz = lp.z + Math.sin(theta) * 0.36;
+        if (spatialHash.isWalkableCell(bx, bz) && !spatialHash.isPointBlocked(bx, bz, 0.28)) {
+          candidateBoxes.push({ x: bx, z: bz, yaw: theta, lampIdx: li });
+          break;
+        }
+      }
+    }
+    if (candidateBoxes.length < 6 && lampStates.length > 0) {
+      const fallbackPoints: [number, number][] = [
+        [-10.2, 2.0],
+        [10.2, 2.0],
+        [-7.5, -13.5],
+        [7.5, -13.5],
+        [-15.5, -1.5],
+        [15.5, -1.5]
+      ];
+      for (let i = 0; i < fallbackPoints.length && candidateBoxes.length < 6; i++) {
+        const spot = findOpenSpot(fallbackPoints[i][0], fallbackPoints[i][1], 0.45, 0.38);
+        if (!spot) continue;
+        let nearestLamp = 0;
+        let bestD = 99999;
+        for (let li = 0; li < lampStates.length; li++) {
+          const d = Math.hypot(spot.x - lampStates[li].x, spot.z - lampStates[li].z);
+          if (d < bestD) {
+            bestD = d;
+            nearestLamp = li;
+          }
+        }
+        candidateBoxes.push({ x: spot.x, z: spot.z, yaw: 0, lampIdx: nearestLamp });
+      }
+    }
+
+    if (candidateBoxes.length > 0) {
+      const boxMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.metalCase, color: 0xffffff }));
+      const ledMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      const eBoxMesh = new THREE.InstancedMesh(wallGeo, boxMat, candidateBoxes.length);
+      const eLedMesh = new THREE.InstancedMesh(wallGeo, ledMat, candidateBoxes.length);
+      eBoxMesh.frustumCulled = false;
+      eLedMesh.frustumCulled = false;
+      elecBoxMeshRef = eBoxMesh;
+      elecLedMeshRef = eLedMesh;
+
+      for (let i = 0; i < candidateBoxes.length; i++) {
+        const cb = candidateBoxes[i];
+        const col = addFixtureCollider(cb.x, cb.z, 0.24, 0.24, cb.yaw, 'high', 1.68);
+        placedFixtureSpots.push({ x: cb.x, z: cb.z, r: 0.36 });
+
+        dummy.position.set(cb.x, 1.24, cb.z);
+        dummy.rotation.set(0, -cb.yaw, 0);
+        dummy.scale.set(0.28, 0.58, 0.42);
+        dummy.updateMatrix();
+        eBoxMesh.setMatrixAt(i, dummy.matrix);
+        eBoxMesh.setColorAt(i, tempColor.setHex(0x5a636c));
+
+        const ledX = cb.x + Math.cos(cb.yaw) * 0.15;
+        const ledZ = cb.z + Math.sin(cb.yaw) * 0.15;
+        dummy.position.set(ledX, 1.38, ledZ);
+        dummy.rotation.set(0, -cb.yaw, 0);
+        dummy.scale.set(0.03, 0.08, 0.08);
+        dummy.updateMatrix();
+        eLedMesh.setMatrixAt(i, dummy.matrix);
+        eLedMesh.setColorAt(i, tempColor.setHex(0x58e27c));
+
+        const ebIdx = elecBoxStates.length;
+        elecBoxStates.push({
+          x: cb.x,
+          z: cb.z,
+          yaw: cb.yaw,
+          hp: 35,
+          shorted: false,
+          shortCircuitTimer: 0,
+          sparkAccum: 0,
+          linkedLampIdx: cb.lampIdx,
+          boxIdx: i,
+          ledIdx: i
+        });
+        if (col) {
+          structureByColliderId.set(col.id, { kind: 'elec_box', index: ebIdx });
+        }
+      }
+      eBoxMesh.instanceMatrix.needsUpdate = true;
+      if (eBoxMesh.instanceColor) eBoxMesh.instanceColor.needsUpdate = true;
+      eLedMesh.instanceMatrix.needsUpdate = true;
+      if (eLedMesh.instanceColor) eLedMesh.instanceColor.needsUpdate = true;
+      group.add(eBoxMesh, eLedMesh);
+    }
+  }
+
+  // 6f. Ground-Floor Storefront Windows (up to 14 windows on tall building facades)
+  interface WindowRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    shattered: boolean;
+    backIdx: number;
+    glassIdx: number;
+    colliderId: number;
+  }
+  const windowStates: WindowRuntimeState[] = [];
+  let windowBackMeshRef: THREE.InstancedMesh | null = null;
+  let windowGlassMeshRef: THREE.InstancedMesh | null = null;
+  {
+    const winPlacements: { x: number; z: number; yaw: number }[] = [];
+    for (let wi = 0; wi < boxWallSegs.length && winPlacements.length < 14; wi++) {
+      const w = boxWallSegs[wi];
+      if (w.h < 3.2 || Math.max(w.w, w.d) < 4.0) continue;
+      const ux = Math.cos(w.yaw);
+      const uz = Math.sin(w.yaw);
+      const nx = -uz;
+      const nz = ux;
+      const useWFace = w.w >= w.d;
+      const span = useWFace ? w.w : w.d;
+      const halfT = useWFace ? w.d * 0.5 : w.w * 0.5;
+      const tanX = useWFace ? ux : nx;
+      const tanZ = useWFace ? uz : nz;
+      const fNx = useWFace ? nx : ux;
+      const fNz = useWFace ? nz : uz;
+
+      let chosenOutX = 0;
+      let chosenOutZ = 0;
+      let bestScore = -1e9;
+      for (const sgn of [1, -1]) {
+        const ox = fNx * sgn;
+        const oz = fNz * sgn;
+        const fx = w.x + ox * (halfT + 0.14);
+        const fz = w.z + oz * (halfT + 0.14);
+        const tx = w.x + ox * (halfT + 1.05);
+        const tz = w.z + oz * (halfT + 1.05);
+        if (!spatialHash.isWalkableCell(tx, tz) || spatialHash.isPointBlocked(tx, tz, 0.35)) continue;
+        // Prefer face closer to square origin (0, 0)
+        const sc = -(fx * fx + fz * fz);
+        if (sc > bestScore) {
+          bestScore = sc;
+          chosenOutX = ox;
+          chosenOutZ = oz;
+        }
+      }
+      if (bestScore < -1e8) continue;
+
+      const winYaw = Math.atan2(tanZ, tanX);
+      const count = span >= 8.2 && winPlacements.length < 13 ? 2 : 1;
+      for (let k = 0; k < count && winPlacements.length < 14; k++) {
+        const along = count === 2 ? (k === 0 ? -2.2 : 2.2) : 0;
+        const wx = w.x + tanX * along + chosenOutX * (halfT + 0.08);
+        const wz = w.z + tanZ * along + chosenOutZ * (halfT + 0.08);
+        const outCheckX = wx + chosenOutX * 0.55;
+        const outCheckZ = wz + chosenOutZ * 0.55;
+        if (!spatialHash.isWalkableCell(outCheckX, outCheckZ)) continue;
+        winPlacements.push({ x: wx, z: wz, yaw: winYaw });
+      }
+    }
+
+    if (winPlacements.length > 0) {
+      const backMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const wGlassMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const backMesh = new THREE.InstancedMesh(wallGeo, backMat, winPlacements.length);
+      const wGlassMesh = new THREE.InstancedMesh(wallGeo, wGlassMat, winPlacements.length);
+      backMesh.frustumCulled = false;
+      wGlassMesh.frustumCulled = false;
+      windowBackMeshRef = backMesh;
+      windowGlassMeshRef = wGlassMesh;
+
+      for (let i = 0; i < winPlacements.length; i++) {
+        const wp = winPlacements[i];
+        const col = addFixtureCollider(wp.x, wp.z, 0.72, 0.11, wp.yaw, 'high', 2.45);
+
+        dummy.position.set(wp.x, 1.48, wp.z);
+        dummy.rotation.set(0, -wp.yaw, 0);
+        dummy.scale.set(1.56, 1.72, 0.1);
+        dummy.updateMatrix();
+        backMesh.setMatrixAt(i, dummy.matrix);
+        backMesh.setColorAt(i, tempColor.setHex(0x18222a));
+
+        dummy.position.set(wp.x, 1.48, wp.z);
+        dummy.rotation.set(0, -wp.yaw, 0);
+        dummy.scale.set(1.38, 1.54, 0.07);
+        dummy.updateMatrix();
+        wGlassMesh.setMatrixAt(i, dummy.matrix);
+        wGlassMesh.setColorAt(i, tempColor.setHex(0x7ea2b6));
+
+        const wsIdx = windowStates.length;
+        windowStates.push({
+          x: wp.x,
+          z: wp.z,
+          yaw: wp.yaw,
+          hp: 18,
+          shattered: false,
+          backIdx: i,
+          glassIdx: i,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, { kind: 'window', index: wsIdx });
+        }
+      }
+      backMesh.instanceMatrix.needsUpdate = true;
+      if (backMesh.instanceColor) backMesh.instanceColor.needsUpdate = true;
+      wGlassMesh.instanceMatrix.needsUpdate = true;
+      if (wGlassMesh.instanceColor) wGlassMesh.instanceColor.needsUpdate = true;
+      group.add(backMesh, wGlassMesh);
+    }
+  }
+
   const hitTree = (treeIdx: number, dirX: number, dirZ: number) => {
     const ts = treeStates[treeIdx];
     if (!ts) return;
@@ -1394,21 +2531,344 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     if (ps.hp <= 0) {
       ps.destroyed = true;
       if (ps.mesh) {
-        for (const instIdx of ps.instanceIndices) {
-          ps.mesh.setMatrixAt(instIdx, hiddenMat);
+        if (ps.materialKind === 'wood' && ps.instanceIndices.length > 0) {
+          const p = ps.placement;
+          dummy.position.set(p.x, 0.04, p.z);
+          dummy.rotation.set(0, -(p.yaw + 0.32), 0);
+          dummy.scale.set(p.w * 1.08, 0.06, p.d * 0.88);
+          dummy.updateMatrix();
+          ps.mesh.setMatrixAt(ps.instanceIndices[0], dummy.matrix);
+          ps.mesh.setColorAt(ps.instanceIndices[0], tempColor.setHex(0x765a3c));
+
+          if (ps.instanceIndices.length > 1) {
+            dummy.position.set(p.x + 0.22, 0.035, p.z - 0.16);
+            dummy.rotation.set(0, -(p.yaw - 0.68), 0);
+            dummy.scale.set(p.w * 0.74, 0.05, p.d * 0.34);
+            dummy.updateMatrix();
+            ps.mesh.setMatrixAt(ps.instanceIndices[1], dummy.matrix);
+            ps.mesh.setColorAt(ps.instanceIndices[1], tempColor.setHex(0x694e33));
+          }
+          for (let ii = 2; ii < ps.instanceIndices.length; ii++) {
+            ps.mesh.setMatrixAt(ps.instanceIndices[ii], hiddenMat);
+          }
+          if (ps.mesh.instanceColor) ps.mesh.instanceColor.needsUpdate = true;
+        } else {
+          for (const instIdx of ps.instanceIndices) {
+            ps.mesh.setMatrixAt(instIdx, hiddenMat);
+          }
         }
         ps.mesh.instanceMatrix.needsUpdate = true;
       }
-      // Disable corresponding collider in grid.colliders
-      for (let i = 0; i < grid.colliders.length; i++) {
-        const c = grid.colliders[i];
-        if (c.kind === 'prop' && c.refIndex === propIdx) {
-          c.disabled = true;
-        }
-      }
+      spatialHash.disableCollidersByRef('prop', propIdx);
       return { kind: ps.materialKind, destroyed: true };
     }
     return { kind: ps.materialKind, destroyed: false };
+  };
+
+  const makeDefaultStructHit = (
+    kind: StructureMaterialKind,
+    colorHex = 0xdad4c8
+  ): StructureHitResult => ({
+    kind,
+    destroyed: false,
+    stageChanged: false,
+    plateKnockedOff: false,
+    lampCut: false,
+    spillCount: 0,
+    colorHex,
+    extraX: 0,
+    extraY: 0,
+    extraZ: 0
+  });
+
+  const hitStructure = (
+    collider: ColliderBox,
+    _hitX: number,
+    hitY: number,
+    _hitZ: number,
+    dirX: number,
+    dirZ: number,
+    damage: number
+  ): StructureHitResult => {
+    const binding = structureByColliderId.get(collider.id);
+    if (!binding) {
+      if (collider.kind === 'prop') {
+        const pr = hitProp(collider.refIndex, damage);
+        const mappedKind: StructureMaterialKind =
+          pr.kind === 'wood' ? 'wood_crate' : pr.kind;
+        const out = makeDefaultStructHit(mappedKind);
+        out.destroyed = pr.destroyed;
+        if (pr.kind === 'wood' && pr.destroyed) out.spillCount = 5;
+        return out;
+      }
+      return makeDefaultStructHit(collider.topY >= 2.2 ? 'plaster' : 'concrete');
+    }
+
+    if (binding.kind === 'lamp') {
+      const ls = lampStates[binding.index];
+      const out = makeDefaultStructHit('lamp', 0xf6df9f);
+      if (!ls) return out;
+      if (ls.lit) {
+        ls.hp -= damage;
+        if (ls.hp <= 0 || hitY >= 0.85 || damage >= 18) {
+          const turnedOff = extinguishLamp(binding.index);
+          if (turnedOff) {
+            out.destroyed = true;
+            out.lampCut = true;
+            out.extraX = ls.x;
+            out.extraY = ls.h + 0.18;
+            out.extraZ = ls.z;
+          }
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'bench') {
+      const bs = benchStates[binding.index];
+      const out = makeDefaultStructHit('bench', bs ? bs.colorHex : 0x8f6c47);
+      if (!bs || bs.destroyed) return out;
+      bs.hp -= damage;
+      if (bs.hp <= 0) {
+        bs.destroyed = true;
+        out.destroyed = true;
+        out.spillCount = 4;
+        if (benchMeshRef) {
+          dummy.position.set(bs.x + 0.08, 0.045, bs.z - 0.06);
+          dummy.rotation.set(0, -(bs.yaw + 0.34), 0.06);
+          dummy.scale.set(bs.w * 1.02, 0.07, bs.d * 0.62);
+          dummy.updateMatrix();
+          benchMeshRef.setMatrixAt(bs.seatIdx, dummy.matrix);
+          benchMeshRef.setColorAt(bs.seatIdx, tempColor.setHex(0x6f5338));
+
+          dummy.position.set(bs.x, 0.11, bs.z);
+          dummy.rotation.set(0, -bs.yaw, 0);
+          dummy.scale.set(bs.w * 0.82, 0.2, bs.d * 0.5);
+          dummy.updateMatrix();
+          benchMeshRef.setMatrixAt(bs.baseIdx, dummy.matrix);
+          benchMeshRef.instanceMatrix.needsUpdate = true;
+          if (benchMeshRef.instanceColor) benchMeshRef.instanceColor.needsUpdate = true;
+        }
+        for (let ci = 0; ci < bs.colliderIds.length; ci++) {
+          spatialHash.disableCollider(bs.colliderIds[ci]);
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'sandbag') {
+      const sb = sandbagStates[binding.index];
+      const out = makeDefaultStructHit('sandbag', 0xbca882);
+      if (!sb || sb.destroyed) return out;
+      sb.hp = Math.max(0, sb.hp - damage);
+      if (sb.stage < 1 && sb.hp <= 60) {
+        sb.stage = 1;
+        out.stageChanged = true;
+        if (sandbagMeshRef) {
+          sandbagMeshRef.setMatrixAt(sb.indices[2], hiddenMat);
+          sandbagMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (sb.collider) sb.collider.topY = 0.68;
+      }
+      if (sb.stage < 2 && sb.hp <= 25) {
+        sb.stage = 2;
+        out.stageChanged = true;
+        if (sandbagMeshRef) {
+          sandbagMeshRef.setMatrixAt(sb.indices[1], hiddenMat);
+          dummy.position.set(sb.x, 0.14, sb.z);
+          dummy.rotation.set(0, -sb.yaw, 0);
+          dummy.scale.set(2.14, 0.28, 0.72);
+          dummy.updateMatrix();
+          sandbagMeshRef.setMatrixAt(sb.indices[0], dummy.matrix);
+          sandbagMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (sb.collider) sb.collider.topY = 0.36;
+      }
+      if (sb.hp <= 0) {
+        sb.stage = 3;
+        sb.destroyed = true;
+        out.destroyed = true;
+        out.stageChanged = true;
+        if (sandbagMeshRef) {
+          dummy.position.set(sb.x, 0.1, sb.z);
+          dummy.rotation.set(0, -sb.yaw + 0.06, 0);
+          dummy.scale.set(2.2, 0.2, 0.76);
+          dummy.updateMatrix();
+          sandbagMeshRef.setMatrixAt(sb.indices[0], dummy.matrix);
+          sandbagMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (sb.collider) sb.collider.topY = 0.26;
+      }
+      return out;
+    }
+
+    if (binding.kind === 'planter') {
+      const pl = planterStates[binding.index];
+      const out = makeDefaultStructHit('planter', binding.colorHex ?? 0x9ea3a7);
+      if (!pl || pl.destroyed) return out;
+      pl.hp = Math.max(0, pl.hp - damage);
+      if (pl.stage < 1 && pl.hp <= 50 && planterFoliageMeshRef) {
+        pl.stage = 1;
+        out.stageChanged = true;
+        planterFoliageMeshRef.setMatrixAt(pl.foliageIndices[0], hiddenMat);
+        planterFoliageMeshRef.instanceMatrix.needsUpdate = true;
+      }
+      if (pl.stage < 2 && pl.hp <= 22) {
+        pl.stage = 2;
+        out.stageChanged = true;
+        if (planterFoliageMeshRef) {
+          planterFoliageMeshRef.setMatrixAt(pl.foliageIndices[1], hiddenMat);
+          planterFoliageMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (planterBoxMeshRef) {
+          planterBoxMeshRef.setColorAt(pl.boxIdx, tempColor.setHex(0x888d91));
+          if (planterBoxMeshRef.instanceColor) planterBoxMeshRef.instanceColor.needsUpdate = true;
+        }
+      }
+      if (pl.hp <= 0) {
+        pl.stage = 3;
+        pl.destroyed = true;
+        out.destroyed = true;
+        out.stageChanged = true;
+        if (planterFoliageMeshRef) {
+          planterFoliageMeshRef.setMatrixAt(pl.foliageIndices[2], hiddenMat);
+          planterFoliageMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (planterSoilMeshRef) {
+          dummy.position.set(pl.x, 0.44, pl.z);
+          dummy.rotation.set(0, -pl.yaw, 0);
+          dummy.scale.set(1.2, 0.08, 0.68);
+          dummy.updateMatrix();
+          planterSoilMeshRef.setMatrixAt(pl.soilIdx, dummy.matrix);
+          planterSoilMeshRef.instanceMatrix.needsUpdate = true;
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'trash_bin') {
+      const tb = trashBinStates[binding.index];
+      const out = makeDefaultStructHit('trash_bin', 0x344248);
+      if (!tb) return out;
+      if (!tb.destroyed) {
+        tb.hp = Math.max(0, tb.hp - damage);
+        tb.tiltDirX = dirX;
+        tb.tiltDirZ = dirZ;
+        out.spillCount = 2;
+        out.extraX = tb.x;
+        out.extraZ = tb.z;
+        if (tb.hp <= 30 && tb.targetTilt < 0.42) {
+          tb.targetTilt = 0.42;
+          out.stageChanged = true;
+        }
+        if (tb.hp <= 0) {
+          tb.destroyed = true;
+          tb.targetTilt = 1.48;
+          out.destroyed = true;
+          out.stageChanged = true;
+          out.spillCount = 8;
+          out.extraX = tb.x + dirX * 0.55;
+          out.extraZ = tb.z + dirZ * 0.55;
+          if (trashBinLidMeshRef) {
+            trashBinLidMeshRef.setMatrixAt(tb.lidIdx, hiddenMat);
+            trashBinLidMeshRef.instanceMatrix.needsUpdate = true;
+          }
+          if (tb.colliderId >= 0) {
+            spatialHash.disableCollider(tb.colliderId);
+          }
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'sign') {
+      const ss = signStates[binding.index];
+      const out = makeDefaultStructHit('sign', ss ? ss.plateColor : 0x3e6f9e);
+      if (!ss) return out;
+      ss.hp = Math.max(0, ss.hp - damage);
+      ss.bendDirX = dirX;
+      ss.bendDirZ = dirZ;
+      ss.bendAngle = Math.min(0.46, ss.bendAngle + 0.13);
+      ss.wobbleTimer = 0.48;
+      if (ss.hasPlate && !ss.plateKnockedOff && ss.hp <= 22) {
+        ss.plateKnockedOff = true;
+        out.plateKnockedOff = true;
+        out.extraX = ss.x;
+        out.extraY = 2.02;
+        out.extraZ = ss.z;
+        out.colorHex = ss.plateColor;
+        if (signPlateMeshRef && ss.plateIdx >= 0) {
+          signPlateMeshRef.setMatrixAt(ss.plateIdx, hiddenMat);
+          signPlateMeshRef.instanceMatrix.needsUpdate = true;
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'elec_box') {
+      const eb = elecBoxStates[binding.index];
+      const out = makeDefaultStructHit('elec_box', 0x58d4ff);
+      if (!eb) return out;
+      eb.shortCircuitTimer = Math.max(eb.shortCircuitTimer, eb.shorted ? 0.55 : 1.45);
+      if (!eb.shorted) {
+        eb.hp = Math.max(0, eb.hp - damage);
+        if (eb.hp <= 0) {
+          eb.shorted = true;
+          eb.shortCircuitTimer = 2.6;
+          out.destroyed = true;
+          if (elecBoxMeshRef) {
+            elecBoxMeshRef.setColorAt(eb.boxIdx, tempColor.setHex(0x22262b));
+            if (elecBoxMeshRef.instanceColor) elecBoxMeshRef.instanceColor.needsUpdate = true;
+          }
+          if (elecLedMeshRef) {
+            elecLedMeshRef.setColorAt(eb.ledIdx, tempColor.setHex(0x16191d));
+            if (elecLedMeshRef.instanceColor) elecLedMeshRef.instanceColor.needsUpdate = true;
+          }
+          const lp = lampStates[eb.linkedLampIdx];
+          if (lp && extinguishLamp(eb.linkedLampIdx)) {
+            out.lampCut = true;
+            out.extraX = lp.x;
+            out.extraY = lp.h + 0.18;
+            out.extraZ = lp.z;
+          }
+        }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'window') {
+      const ws = windowStates[binding.index];
+      const out = makeDefaultStructHit('window', 0x7ea2b6);
+      if (!ws || ws.shattered) return out;
+      ws.hp = Math.max(0, ws.hp - damage);
+      if (ws.hp <= 0) {
+        ws.shattered = true;
+        out.destroyed = true;
+        if (windowGlassMeshRef) {
+          windowGlassMeshRef.setMatrixAt(ws.glassIdx, hiddenMat);
+          windowGlassMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (windowBackMeshRef) {
+          windowBackMeshRef.setColorAt(ws.backIdx, tempColor.setHex(0x0a0d11));
+          if (windowBackMeshRef.instanceColor) windowBackMeshRef.instanceColor.needsUpdate = true;
+        }
+        if (ws.colliderId >= 0) {
+          spatialHash.disableCollider(ws.colliderId);
+        }
+      }
+      return out;
+    }
+
+    return makeDefaultStructHit(binding.kind, binding.colorHex ?? 0xe2ddd2);
+  };
+
+  const charredColor = new THREE.Color(0x1a1c1e);
+  const setChassisScuff = (cs: CarRuntimeState, t: number) => {
+    tempColor.setHex(cs.baseColorHex).lerp(charredColor, t);
+    carChassisMesh.setColorAt(cs.chassisIndices[0], tempColor);
+    tempColor.setHex(cs.baseColorHex).offsetHSL(0, 0, 0.02).lerp(charredColor, t);
+    carChassisMesh.setColorAt(cs.chassisIndices[1], tempColor);
+    if (carChassisMesh.instanceColor) carChassisMesh.instanceColor.needsUpdate = true;
   };
 
   const hitCar = (
@@ -1416,24 +2876,53 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     hitX: number,
     hitZ: number,
     dirX: number,
-    dirZ: number
-  ): { brokeHeadlights: boolean } => {
+    dirZ: number,
+    damage = 20
+  ): CarHitResult => {
     const cs = carStates[carIdx];
-    if (!cs) return { brokeHeadlights: false };
-    cs.hp = Math.max(0, cs.hp - 25);
-    cs.wobbleTimer = 0.28;
+    if (!cs) {
+      return {
+        brokeHeadlights: false,
+        brokeGlass: false,
+        detachedParts: 0,
+        ignited: false,
+        willExplode: false,
+        carX: hitX,
+        carZ: hitZ,
+        colorHex: 0x555555,
+        detachStage: 'none',
+        tireBurst: false
+      };
+    }
+
+    cs.wobbleTimer = cs.state === 'intact' || cs.state === 'burning' ? 0.26 : 0.12;
     cs.wobbleDirX = dirX;
     cs.wobbleDirZ = dirZ;
-    if (cs.hp <= 55) {
-      cs.smoking = true;
+
+    if (cs.state === 'burned_out' || cs.state === 'exploded') {
+      return {
+        brokeHeadlights: false,
+        brokeGlass: false,
+        detachedParts: 0,
+        ignited: false,
+        willExplode: cs.willExplode,
+        carX: cs.placement.x,
+        carZ: cs.placement.z,
+        colorHex: 0x1a1c1e,
+        detachStage: 'none',
+        tireBurst: false
+      };
     }
+
+    cs.hp = Math.max(0, cs.hp - damage);
+    const hpFrac = cs.hp / cs.maxHp;
 
     let brokeHeadlights = false;
     if (!cs.headlightsBroken) {
       const fwdX = Math.cos(cs.placement.yaw);
       const fwdZ = Math.sin(cs.placement.yaw);
       const relFwd = (hitX - cs.placement.x) * fwdX + (hitZ - cs.placement.z) * fwdZ;
-      if (relFwd > 0.15 || cs.hp <= 50) {
+      if (relFwd > 0.05 || hpFrac <= 0.85) {
         cs.headlightsBroken = true;
         brokeHeadlights = true;
         for (const hi of cs.headlightIndices) carHeadlightMesh.setMatrixAt(hi, hiddenMat);
@@ -1442,25 +2931,161 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         carBeamMesh.instanceMatrix.needsUpdate = true;
       }
     }
-    return { brokeHeadlights };
+
+    let brokeGlass = false;
+    let scuffLerp = -1;
+    if (!cs.stage85GlassDone && hpFrac <= 0.85) {
+      cs.stage85GlassDone = true;
+      if (!cs.glassBroken) {
+        cs.glassBroken = true;
+        brokeGlass = true;
+        carGlassMesh.setColorAt(cs.glassIndices[0], tempColor.setHex(0x0a0d10));
+        if (carGlassMesh.instanceColor) carGlassMesh.instanceColor.needsUpdate = true;
+      }
+      scuffLerp = 0.06;
+    }
+
+    let detachedParts = 0;
+    let detachStage: 'none' | 'trim' | 'panel' = 'none';
+    if (!cs.stage70TrimDone && hpFrac <= 0.70) {
+      cs.stage70TrimDone = true;
+      cs.partStage75Done = true;
+      detachedParts += Math.random() < 0.55 ? 2 : 1;
+      detachStage = 'trim';
+      scuffLerp = 0.14;
+    }
+
+    let tireBurst = false;
+    let tireX = cs.placement.x;
+    let tireZ = cs.placement.z;
+    if (!cs.stage55TireDone && hpFrac <= 0.55 && cs.baseWheelMatrices.length > 0) {
+      cs.stage55TireDone = true;
+      tireBurst = true;
+      let bestW = 0;
+      let bestDistSq = 1e9;
+      for (let w = 0; w < cs.baseWheelMatrices.length; w++) {
+        const wm = cs.baseWheelMatrices[w];
+        const wx = wm.elements[12];
+        const wz = wm.elements[14];
+        const dSq = (wx - hitX) * (wx - hitX) + (wz - hitZ) * (wz - hitZ);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestW = w;
+        }
+      }
+      const flatMat = cs.baseWheelMatrices[bestW];
+      tireX = flatMat.elements[12];
+      tireZ = flatMat.elements[14];
+      offsetMat.makeScale(1, 0.55, 1);
+      flatMat.premultiply(offsetMat);
+      carWheelMesh.setMatrixAt(cs.wheelIndices[bestW], flatMat);
+      carWheelMesh.instanceMatrix.needsUpdate = true;
+
+      const cx = tireX - cs.placement.x;
+      const cz = tireZ - cs.placement.z;
+      const clen = Math.hypot(cx, cz) || 1;
+      tempAxis.set(cz / clen, 0, -(cx / clen)).normalize();
+      tiltMat.makeRotationAxis(tempAxis, 0.055);
+      for (let k = 0; k < cs.baseChassisMatrices.length; k++) {
+        const bm = cs.baseChassisMatrices[k];
+        bm.elements[12] -= cs.placement.x;
+        bm.elements[13] -= 0.35;
+        bm.elements[14] -= cs.placement.z;
+        bm.premultiply(tiltMat);
+        bm.elements[12] += cs.placement.x;
+        bm.elements[13] += 0.35 - 0.045;
+        bm.elements[14] += cs.placement.z;
+        carChassisMesh.setMatrixAt(cs.chassisIndices[k], bm);
+      }
+      const gm = cs.baseGlassMatrices[0];
+      gm.elements[12] -= cs.placement.x;
+      gm.elements[13] -= 0.35;
+      gm.elements[14] -= cs.placement.z;
+      gm.premultiply(tiltMat);
+      gm.elements[12] += cs.placement.x;
+      gm.elements[13] += 0.35 - 0.045;
+      gm.elements[14] += cs.placement.z;
+      carGlassMesh.setMatrixAt(cs.glassIndices[0], gm);
+      carChassisMesh.instanceMatrix.needsUpdate = true;
+      carGlassMesh.instanceMatrix.needsUpdate = true;
+      scuffLerp = 0.22;
+    }
+
+    if (!cs.stage40PanelDone && hpFrac <= 0.40) {
+      cs.stage40PanelDone = true;
+      cs.partStage45Done = true;
+      detachedParts += Math.random() < 0.65 ? 2 : 1;
+      detachStage = 'panel';
+      scuffLerp = 0.30;
+    }
+
+    if (!cs.stage25SmokeDone && hpFrac <= 0.25) {
+      cs.stage25SmokeDone = true;
+      cs.smoking = true;
+      scuffLerp = 0.38;
+    }
+
+    let ignited = false;
+    if (cs.state === 'intact' && hpFrac <= 0.10) {
+      cs.state = 'burning';
+      cs.smoking = true;
+      cs.fireTimer = 0;
+      cs.fireDuration = 5.0 + Math.random() * 1.1;
+      cs.willExplode = Math.random() < 0.25;
+      cs.explodeDelay = 1.8;
+
+      if (!cs.headlightsBroken) {
+        cs.headlightsBroken = true;
+        brokeHeadlights = true;
+        for (const hi of cs.headlightIndices) carHeadlightMesh.setMatrixAt(hi, hiddenMat);
+        for (const bi of cs.beamIndices) carBeamMesh.setMatrixAt(bi, hiddenMat);
+        carHeadlightMesh.instanceMatrix.needsUpdate = true;
+        carBeamMesh.instanceMatrix.needsUpdate = true;
+      }
+      if (!cs.glassBroken) {
+        cs.glassBroken = true;
+        brokeGlass = true;
+        carGlassMesh.setColorAt(cs.glassIndices[0], tempColor.setHex(0x0a0d10));
+        if (carGlassMesh.instanceColor) carGlassMesh.instanceColor.needsUpdate = true;
+      }
+
+      scuffLerp = 0.48;
+      ignited = true;
+    }
+
+    if (scuffLerp > 0) {
+      setChassisScuff(cs, scuffLerp);
+    }
+
+    return {
+      brokeHeadlights,
+      brokeGlass,
+      detachedParts,
+      ignited,
+      willExplode: cs.willExplode,
+      carX: cs.placement.x,
+      carZ: cs.placement.z,
+      colorHex: cs.baseColorHex,
+      detachStage,
+      tireBurst,
+      tireX,
+      tireZ
+    };
   };
 
-  const tempMat = new THREE.Matrix4();
-  const offsetMat = new THREE.Matrix4();
-
-  const updateCars = (
-    dt: number,
-    emitSmoke: (x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, color: number) => void
-  ) => {
+  const updateCars = (dt: number, callbacks: CarUpdateCallbacks) => {
     let chassisDirty = false;
+    let glassDirty = false;
+    let chassisColorDirty = false;
+    let glassColorDirty = false;
+
     for (let i = 0; i < carStates.length; i++) {
       const cs = carStates[i];
       if (cs.wobbleTimer > 0) {
         cs.wobbleTimer = Math.max(0, cs.wobbleTimer - dt);
         const w = Math.sin(cs.wobbleTimer * 36) * cs.wobbleTimer * 0.14;
-        offsetMat.makeRotationFromEuler(
-          new THREE.Euler(cs.wobbleDirZ * w, 0, -cs.wobbleDirX * w)
-        );
+        tempEuler.set(cs.wobbleDirZ * w, 0, -cs.wobbleDirX * w);
+        offsetMat.makeRotationFromEuler(tempEuler);
         for (let k = 0; k < cs.chassisIndices.length; k++) {
           tempMat.multiplyMatrices(cs.baseChassisMatrices[k], offsetMat);
           carChassisMesh.setMatrixAt(cs.chassisIndices[k], tempMat);
@@ -1470,36 +3095,321 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           tempMat.multiplyMatrices(cs.baseGlassMatrices[0], offsetMat)
         );
         chassisDirty = true;
+        glassDirty = true;
       }
-      if (cs.smoking) {
+
+      if (cs.state === 'intact') {
+        if (cs.smoking) {
+          cs.smokeAccum += dt;
+          const smokeInterval = cs.stage25SmokeDone ? 0.105 : 0.15;
+          if (cs.smokeAccum >= smokeInterval) {
+            cs.smokeAccum = 0;
+            const fwdX = Math.cos(cs.placement.yaw);
+            const fwdZ = Math.sin(cs.placement.yaw);
+            const hoodX = cs.placement.x + fwdX * (cs.placement.halfL * 0.65);
+            const hoodZ = cs.placement.z + fwdZ * (cs.placement.halfL * 0.65);
+            const smokeSize = cs.stage25SmokeDone
+              ? 0.50 + Math.random() * 0.24
+              : 0.40 + Math.random() * 0.22;
+            callbacks.emitSmoke(
+              hoodX + (Math.random() - 0.5) * 0.35,
+              0.96,
+              hoodZ + (Math.random() - 0.5) * 0.35,
+              (Math.random() - 0.5) * 0.42,
+              (cs.stage25SmokeDone ? 1.32 : 1.12) + Math.random() * 0.52,
+              (Math.random() - 0.5) * 0.42,
+              smokeSize,
+              cs.stage25SmokeDone ? 0x24282d : 0x3a3f44,
+              cs.stage25SmokeDone ? 1.45 : 1.35,
+              cs.stage25SmokeDone ? 1.25 : 1.1
+            );
+          }
+        }
+      } else if (cs.state === 'burning') {
+        cs.fireTimer += dt;
+        const fwdX = Math.cos(cs.placement.yaw);
+        const fwdZ = Math.sin(cs.placement.yaw);
+        const hoodX = cs.placement.x + fwdX * (cs.placement.halfL * 0.55);
+        const hoodZ = cs.placement.z + fwdZ * (cs.placement.halfL * 0.55);
+        const flick = 0.8 + Math.sin(cs.fireTimer * 24 + i * 2.1) * 0.2;
+
+        if (cs.willExplode) {
+          const flareFrac = Math.min(1, cs.fireTimer / cs.explodeDelay);
+          cs.flameAccum += dt;
+          const flameInterval = 0.055 - flareFrac * 0.025;
+          if (cs.flameAccum >= flameInterval) {
+            cs.flameAccum = 0;
+            const fx = cs.placement.x + (Math.random() - 0.5) * cs.placement.halfL * 1.15;
+            const fz = cs.placement.z + (Math.random() - 0.5) * cs.placement.halfW * 1.15;
+            const fColor = flareFrac > 0.65 ? 0xfff099 : flareFrac > 0.3 ? 0xffc244 : 0xff8a22;
+            callbacks.emitFlame(
+              fx,
+              0.92 + Math.random() * 0.38,
+              fz,
+              (Math.random() - 0.5) * 1.1,
+              1.6 + Math.random() * 1.4,
+              (Math.random() - 0.5) * 1.1,
+              (0.45 + Math.random() * 0.35) * (1 + flareFrac * 0.55),
+              fColor,
+              0.28 + Math.random() * 0.14
+            );
+          }
+
+          cs.flareSparkAccum += dt;
+          const sparkInterval = 0.14 - flareFrac * 0.075;
+          if (cs.flareSparkAccum >= sparkInterval) {
+            cs.flareSparkAccum = 0;
+            const sx = hoodX + (Math.random() - 0.5) * 0.55;
+            const sz = hoodZ + (Math.random() - 0.5) * 0.55;
+            callbacks.emitSparkBurst(
+              sx,
+              1.05,
+              sz,
+              (Math.random() - 0.5) * 1.2,
+              (Math.random() - 0.5) * 1.2,
+              3 + Math.round(flareFrac * 4),
+              flareFrac > 0.5 ? 0xffe48a : 0xffb347,
+              1.1 + flareFrac * 0.65
+            );
+          }
+
+          cs.smokeAccum += dt;
+          if (cs.smokeAccum >= 0.095) {
+            cs.smokeAccum = 0;
+            callbacks.emitSmoke(
+              hoodX + (Math.random() - 0.5) * 0.55,
+              1.1,
+              hoodZ + (Math.random() - 0.5) * 0.55,
+              (Math.random() - 0.5) * 0.55,
+              1.45 + Math.random() * 0.65,
+              (Math.random() - 0.5) * 0.55,
+              0.52 + Math.random() * 0.28,
+              0x23262a,
+              1.45,
+              1.25
+            );
+          }
+
+          callbacks.requestFireLight(
+            hoodX,
+            1.55,
+            hoodZ,
+            flareFrac > 0.65 ? 0xffb84a : 0xff7c24,
+            (4.8 + flareFrac * 5.2) * flick,
+            13.5
+          );
+
+          if (cs.fireTimer >= cs.explodeDelay) {
+            cs.state = 'exploded';
+            cs.smoking = false;
+            cs.residualSmokeTimer = 3.2;
+            cs.smokeAccum = 0;
+
+            carChassisMesh.setColorAt(cs.chassisIndices[0], tempColor.setHex(0x17191b));
+            carChassisMesh.setColorAt(cs.chassisIndices[1], tempColor.setHex(0x111315));
+            chassisColorDirty = true;
+
+            tempEuler.set(0.04, 0, -0.05);
+            buckleMat.makeRotationFromEuler(tempEuler);
+            const bx = cs.baseChassisMatrices[1].elements[12];
+            const by = cs.baseChassisMatrices[1].elements[13];
+            const bz = cs.baseChassisMatrices[1].elements[14];
+            cs.baseChassisMatrices[1].elements[12] = 0;
+            cs.baseChassisMatrices[1].elements[13] = 0;
+            cs.baseChassisMatrices[1].elements[14] = 0;
+            cs.baseChassisMatrices[1].premultiply(buckleMat);
+            cs.baseChassisMatrices[1].elements[12] = bx;
+            cs.baseChassisMatrices[1].elements[13] = by - 0.07;
+            cs.baseChassisMatrices[1].elements[14] = bz;
+            carChassisMesh.setMatrixAt(cs.chassisIndices[1], cs.baseChassisMatrices[1]);
+            chassisDirty = true;
+
+            cs.baseGlassMatrices[0].copy(hiddenMat);
+            carGlassMesh.setMatrixAt(cs.glassIndices[0], hiddenMat);
+            glassDirty = true;
+
+            callbacks.onCarExplode(cs.placement.x, cs.placement.z, 5.5, i);
+          }
+        } else {
+          const burnFrac = Math.min(1, cs.fireTimer / Math.max(0.1, cs.fireDuration));
+          const dieDown = burnFrac > 0.8 ? (1 - burnFrac) / 0.2 : 1;
+
+          cs.smokeAccum += dt;
+          if (cs.smokeAccum >= 0.11) {
+            cs.smokeAccum = 0;
+            callbacks.emitSmoke(
+              hoodX + (Math.random() - 0.5) * 0.55,
+              1.05,
+              hoodZ + (Math.random() - 0.5) * 0.55,
+              (Math.random() - 0.5) * 0.45,
+              1.3 + Math.random() * 0.65,
+              (Math.random() - 0.5) * 0.45,
+              (0.46 + Math.random() * 0.25) * (0.55 + 0.45 * dieDown),
+              i % 2 === 0 ? 0x25282c : 0x32363b,
+              1.45,
+              1.2
+            );
+          }
+
+          cs.flameAccum += dt;
+          if (cs.flameAccum >= 0.065) {
+            cs.flameAccum = 0;
+            const useHood = Math.random() < 0.6;
+            const fx = useHood
+              ? hoodX + (Math.random() - 0.5) * 0.6
+              : cs.placement.x + (Math.random() - 0.5) * cs.placement.halfL * 0.9;
+            const fz = useHood
+              ? hoodZ + (Math.random() - 0.5) * 0.6
+              : cs.placement.z + (Math.random() - 0.5) * cs.placement.halfW * 0.9;
+            const fHex = FLAME_COLORS_WB[Math.floor(Math.random() * 3)];
+            callbacks.emitFlame(
+              fx,
+              0.88 + Math.random() * 0.35,
+              fz,
+              (Math.random() - 0.5) * 0.75,
+              1.25 + Math.random() * 1.15,
+              (Math.random() - 0.5) * 0.75,
+              (0.36 + Math.random() * 0.28) * (0.4 + 0.6 * dieDown),
+              fHex,
+              0.32 + Math.random() * 0.18
+            );
+          }
+
+          callbacks.requestFireLight(hoodX, 1.45, hoodZ, 0xff7a22, 4.6 * flick * dieDown, 11.5);
+
+          if (cs.fireTimer >= cs.fireDuration) {
+            cs.state = 'burned_out';
+            cs.smoking = false;
+            cs.residualSmokeTimer = 2.6;
+            cs.smokeAccum = 0;
+
+            carChassisMesh.setColorAt(cs.chassisIndices[0], tempColor.setHex(0x1b1d20));
+            carChassisMesh.setColorAt(cs.chassisIndices[1], tempColor.setHex(0x151719));
+            chassisColorDirty = true;
+
+            carGlassMesh.setColorAt(cs.glassIndices[0], tempColor.setHex(0x08090b));
+            glassColorDirty = true;
+
+            callbacks.onCarBurnout(
+              cs.placement.x,
+              cs.placement.z,
+              cs.placement.halfL,
+              cs.placement.halfW
+            );
+          }
+        }
+      } else if (cs.residualSmokeTimer > 0) {
+        cs.residualSmokeTimer = Math.max(0, cs.residualSmokeTimer - dt);
         cs.smokeAccum += dt;
-        if (cs.smokeAccum >= 0.14) {
+        if (cs.smokeAccum >= 0.32) {
           cs.smokeAccum = 0;
           const fwdX = Math.cos(cs.placement.yaw);
           const fwdZ = Math.sin(cs.placement.yaw);
-          const hoodX = cs.placement.x + fwdX * (cs.placement.halfL * 0.68);
-          const hoodZ = cs.placement.z + fwdZ * (cs.placement.halfL * 0.68);
-          emitSmoke(
-            hoodX + (Math.random() - 0.5) * 0.35,
-            0.96,
-            hoodZ + (Math.random() - 0.5) * 0.35,
-            (Math.random() - 0.5) * 0.45,
-            1.15 + Math.random() * 0.55,
-            (Math.random() - 0.5) * 0.45,
-            0.42 + Math.random() * 0.25,
-            0x363b40
+          const hoodX = cs.placement.x + fwdX * (cs.placement.halfL * 0.45);
+          const hoodZ = cs.placement.z + fwdZ * (cs.placement.halfL * 0.45);
+          callbacks.emitSmoke(
+            hoodX + (Math.random() - 0.5) * 0.5,
+            0.88,
+            hoodZ + (Math.random() - 0.5) * 0.5,
+            (Math.random() - 0.5) * 0.3,
+            0.72 + Math.random() * 0.35,
+            (Math.random() - 0.5) * 0.3,
+            0.34 + Math.random() * 0.16,
+            0x2b2e33,
+            1.1,
+            0.95
           );
         }
       }
     }
-    if (chassisDirty) {
-      carChassisMesh.instanceMatrix.needsUpdate = true;
-      carGlassMesh.instanceMatrix.needsUpdate = true;
+
+    if (chassisDirty) carChassisMesh.instanceMatrix.needsUpdate = true;
+    if (glassDirty) carGlassMesh.instanceMatrix.needsUpdate = true;
+    if (chassisColorDirty && carChassisMesh.instanceColor) carChassisMesh.instanceColor.needsUpdate = true;
+    if (glassColorDirty && carGlassMesh.instanceColor) carGlassMesh.instanceColor.needsUpdate = true;
+
+    let binDirty = false;
+    let binLidDirty = false;
+    for (let i = 0; i < trashBinStates.length; i++) {
+      const tb = trashBinStates[i];
+      if (Math.abs(tb.targetTilt - tb.tiltAngle) > 0.002) {
+        tb.tiltAngle += (tb.targetTilt - tb.tiltAngle) * Math.min(1, dt * 8.5);
+        const len = Math.hypot(tb.tiltDirX, tb.tiltDirZ) || 1;
+        tempAxis.set(tb.tiltDirZ / len, 0, -(tb.tiltDirX / len)).normalize();
+        tiltMat.makeRotationAxis(tempAxis, tb.tiltAngle);
+        offsetMat.makeRotationY(-tb.baseYaw);
+        tempMat.multiplyMatrices(tiltMat, offsetMat);
+        tempMat.setPosition(tb.x, Math.sin(tb.tiltAngle) * 0.3, tb.z);
+        if (trashBinBodyMeshRef) {
+          trashBinBodyMeshRef.setMatrixAt(tb.bodyIdx, tempMat);
+          binDirty = true;
+        }
+        if (!tb.destroyed && trashBinLidMeshRef) {
+          trashBinLidMeshRef.setMatrixAt(tb.lidIdx, tempMat);
+          binLidDirty = true;
+        }
+      }
+    }
+    if (binDirty && trashBinBodyMeshRef) trashBinBodyMeshRef.instanceMatrix.needsUpdate = true;
+    if (binLidDirty && trashBinLidMeshRef) trashBinLidMeshRef.instanceMatrix.needsUpdate = true;
+
+    let signPoleDirty = false;
+    let signPlateDirty = false;
+    for (let i = 0; i < signStates.length; i++) {
+      const ss = signStates[i];
+      if (ss.wobbleTimer > 0) {
+        ss.wobbleTimer = Math.max(0, ss.wobbleTimer - dt);
+        const totalAng = ss.bendAngle + Math.sin(ss.wobbleTimer * 28) * ss.wobbleTimer * 0.22;
+        const len = Math.hypot(ss.bendDirX, ss.bendDirZ) || 1;
+        tempAxis.set(ss.bendDirZ / len, 0, -(ss.bendDirX / len)).normalize();
+        tiltMat.makeRotationAxis(tempAxis, totalAng);
+        offsetMat.makeRotationY(-ss.yaw);
+        buckleMat.makeScale(ss.radiusScale, ss.height, ss.radiusScale);
+        tempMat.multiplyMatrices(offsetMat, buckleMat);
+        tempMat.premultiply(tiltMat);
+        tempMat.setPosition(ss.x, 0, ss.z);
+        if (signPoleMeshRef) {
+          signPoleMeshRef.setMatrixAt(ss.poleIdx, tempMat);
+          signPoleDirty = true;
+        }
+        if (ss.hasPlate && !ss.plateKnockedOff && ss.plateIdx >= 0 && signPlateMeshRef) {
+          tempMat.multiplyMatrices(tiltMat, offsetMat);
+          tempMat.setPosition(ss.x, 0, ss.z);
+          signPlateMeshRef.setMatrixAt(ss.plateIdx, tempMat);
+          signPlateDirty = true;
+        }
+      }
+    }
+    if (signPoleDirty && signPoleMeshRef) signPoleMeshRef.instanceMatrix.needsUpdate = true;
+    if (signPlateDirty && signPlateMeshRef) signPlateMeshRef.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < elecBoxStates.length; i++) {
+      const eb = elecBoxStates[i];
+      if (eb.shortCircuitTimer > 0) {
+        eb.shortCircuitTimer = Math.max(0, eb.shortCircuitTimer - dt);
+        eb.sparkAccum += dt;
+        const flick = 0.45 + 0.55 * Math.abs(Math.sin(eb.shortCircuitTimer * 38 + i * 1.7));
+        callbacks.requestFireLight(eb.x, 1.38, eb.z, 0x58d4ff, 3.8 * flick, 6.5);
+        if (eb.sparkAccum >= 0.16) {
+          eb.sparkAccum = 0;
+          callbacks.emitSparkBurst(
+            eb.x,
+            1.24,
+            eb.z,
+            (Math.random() - 0.5) * 1.2,
+            (Math.random() - 0.5) * 1.2,
+            4,
+            0x76e2ff,
+            1.0
+          );
+        }
+      }
     }
   };
 
   const dispose = () => {
     groundTex.dispose();
+    if (lampGlowTex) lampGlowTex.dispose();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };
@@ -1528,6 +3438,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     getFadedOccluderCount,
     hitCar,
     hitProp,
+    hitStructure,
     hitTree,
     updateCars,
     dispose

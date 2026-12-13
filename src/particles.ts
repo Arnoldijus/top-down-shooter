@@ -45,6 +45,7 @@ interface TracerItem {
   x: number;
   y: number;
   z: number;
+  pitch: number;
   yaw: number;
   len: number;
   life: number;
@@ -73,12 +74,78 @@ interface FrostRingItem {
   maxRadius: number;
 }
 
+interface GroundDecalItem {
+  active: boolean;
+  settled: boolean;
+  delay: number;
+  x: number;
+  y: number;
+  z: number;
+  ry: number;
+  sx: number;
+  sz: number;
+}
+
+interface FlameItem {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  size: number;
+  life: number;
+  maxLife: number;
+}
+
+export type StructureMaterialKind =
+  | 'lamp'
+  | 'bench'
+  | 'sandbag'
+  | 'plaster'
+  | 'concrete'
+  | 'planter'
+  | 'trash_bin'
+  | 'sign'
+  | 'wood_crate'
+  | 'elec_box'
+  | 'window'
+  | 'metal'
+  | 'plastic';
+
+export interface StructureHitFxPayload {
+  kind: StructureMaterialKind;
+  destroyed: boolean;
+  stageChanged: boolean;
+  plateKnockedOff: boolean;
+  lampCut: boolean;
+  spillCount: number;
+  colorHex: number;
+  extraX: number;
+  extraY: number;
+  extraZ: number;
+}
+
+const IMPACT_COLORS = [0x1b1e21, 0x24282c, 0x2b2f33, 0x16181a] as const;
+const SCORCH_COLORS = [0x141618, 0x1b1d20, 0x222528, 0x101214] as const;
+const BLOOD_COLORS = [0x6b1216, 0x82181c, 0x540d11, 0x911e22] as const;
+const FLAME_COLORS = [0xff6a18, 0xff9a2a, 0xffdd68] as const;
+const SMOKE_EXPLOSION_COLORS = [0x1e2124, 0x2e3136, 0x463a30] as const;
+const CHARRED_DEBRIS_COLORS = [0x1b1e21, 0x25282c, 0x131517] as const;
+const GROUND_CHIP_COLORS = [0x6a6d70, 0x87847d, 0x4f5256] as const;
+const TRASH_SCRAP_COLORS = [0xdcd8cc, 0xb8aa8e, 0x8b98a0, 0xa87e64, 0xc9c2b2] as const;
+const LEAF_SCRAP_COLORS = [0x456338, 0x567844, 0x3a522e] as const;
+
 export class FxPoolManager {
   readonly group = new THREE.Group();
   readonly muzzleLight: THREE.PointLight;
   private muzzleLightTimer = 0;
   private muzzleLightMax = 0.08;
   private muzzleLightBaseIntensity = 4.5;
+
+  private readonly fireLights: THREE.PointLight[] = [];
+  private fireLightUsedThisFrame = 0;
 
   private readonly dummy = new THREE.Object3D();
   private readonly color = new THREE.Color();
@@ -94,7 +161,7 @@ export class FxPoolManager {
   private magCursor = 0;
   private readonly magMesh: THREE.InstancedMesh;
 
-  // Ephemeral Shards (brittle armor plates & cryo ice shards)
+  // Ephemeral Shards (brittle armor plates, glass & cryo ice shards)
   private readonly shardCap = 320;
   private readonly shards: PhysItem[] = [];
   private shardCursor = 0;
@@ -106,11 +173,41 @@ export class FxPoolManager {
   private chipCursor = 0;
   private readonly chipMesh: THREE.InstancedMesh;
 
-  // Smoke, Cold Breath & Frost Mist
-  private readonly smokeCap = 260;
+  // Persistent Tumbling Car Debris & Planks (bumpers, mirrors, panels, planks, charred chunks)
+  private readonly carDebrisCap = 120;
+  private readonly carDebris: PhysItem[] = [];
+  private carDebrisCursor = 0;
+  private readonly carDebrisMesh: THREE.InstancedMesh;
+
+  // Persistent Trash/Paper/Leaf Scraps
+  private readonly scrapCap = 80;
+  private readonly scraps: PhysItem[] = [];
+  private scrapCursor = 0;
+  private readonly scrapMesh: THREE.InstancedMesh;
+
+  // Smoke, Concrete Dust, Cold Breath & Frost Mist
+  private readonly smokeCap = 300;
   private readonly smokes: SmokeItem[] = [];
   private smokeCursor = 0;
   private readonly smokeMesh: THREE.InstancedMesh;
+
+  // Flickering Fire Flames
+  private readonly flameCap = 96;
+  private readonly flames: FlameItem[] = [];
+  private flameCursor = 0;
+  private readonly flameMesh: THREE.InstancedMesh;
+
+  // Pooled Ground Decals: Bullet Impact / Scorch Marks & Blood Pixels
+  private readonly impactDecalCap = 160;
+  private readonly impactDecals: GroundDecalItem[] = [];
+  private impactDecalCursor = 0;
+  private readonly impactDecalMesh: THREE.InstancedMesh;
+
+  private readonly bloodDecalCap = 160;
+  private readonly bloodDecals: GroundDecalItem[] = [];
+  private bloodDecalCursor = 0;
+  private pendingBloodCount = 0;
+  private readonly bloodDecalMesh: THREE.InstancedMesh;
 
   // Bullet Tracers
   private readonly tracerCap = 32;
@@ -118,7 +215,7 @@ export class FxPoolManager {
   private tracerCursor = 0;
   private readonly tracerMesh: THREE.InstancedMesh;
 
-  // Cryo Grenades & Frost Blast Rings
+  // Cryo Grenades & Blast Rings
   private readonly grenadeCap = 8;
   private readonly grenades: CryoGrenadeItem[] = [];
   private readonly grenadeMesh: THREE.InstancedMesh;
@@ -134,6 +231,13 @@ export class FxPoolManager {
     this.muzzleLight = new THREE.PointLight(0xffcb82, 0, 12, 1.8);
     this.muzzleLight.position.set(0, -30, 0);
     this.group.add(this.muzzleLight);
+
+    for (let i = 0; i < 2; i++) {
+      const fl = new THREE.PointLight(0xff7a22, 0, 12, 1.8);
+      fl.position.set(0, -30, 0);
+      this.group.add(fl);
+      this.fireLights.push(fl);
+    }
 
     const makeHiddenMesh = (
       geo: THREE.BufferGeometry,
@@ -248,9 +352,119 @@ export class FxPoolManager {
       0x9aa4ab
     );
 
+    // Persistent Car Debris & Planks (bumpers, mirrors, metal panels, planks, charred chunks)
+    for (let i = 0; i < this.carDebrisCap; i++) this.carDebris.push(makeEmptyPhys(0.05, 0.34, false));
+    this.carDebrisMesh = makeHiddenMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshLambertMaterial({ color: 0xffffff }),
+      this.carDebrisCap,
+      0x2a2e33
+    );
+
+    // Persistent Trash/Paper/Leaf Scraps
+    for (let i = 0; i < this.scrapCap; i++) this.scraps.push(makeEmptyPhys(0.014, 0.18, false));
+    this.scrapMesh = makeHiddenMesh(
+      new THREE.BoxGeometry(0.18, 0.018, 0.14),
+      new THREE.MeshLambertMaterial({ color: 0xffffff }),
+      this.scrapCap,
+      0xdcd8cc
+    );
+
+    // Flickering Fire Flames
+    for (let i = 0; i < this.flameCap; i++) {
+      this.flames.push({
+        active: false,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        size: 0.35,
+        life: 0,
+        maxLife: 0.4
+      });
+    }
+    this.flameMesh = makeHiddenMesh(
+      new THREE.OctahedronGeometry(0.24, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false
+      }),
+      this.flameCap,
+      0xff8a24
+    );
+    this.flameMesh.renderOrder = 2;
+
+    // Pooled Bullet Impact / Scorch Decals (y = 0.015-0.019)
+    for (let i = 0; i < this.impactDecalCap; i++) {
+      this.impactDecals.push({
+        active: false,
+        settled: true,
+        delay: 0,
+        x: 0,
+        y: 0.015,
+        z: 0,
+        ry: 0,
+        sx: 0.2,
+        sz: 0.2
+      });
+    }
+    const impactDecalGeo = new THREE.PlaneGeometry(1, 1);
+    impactDecalGeo.rotateX(-Math.PI * 0.5);
+    this.impactDecalMesh = makeHiddenMesh(
+      impactDecalGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.80,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      }),
+      this.impactDecalCap,
+      0x1e2124
+    );
+    this.impactDecalMesh.renderOrder = 1;
+
+    // Pooled Pixel Blood Decals (y = 0.020-0.0244)
+    for (let i = 0; i < this.bloodDecalCap; i++) {
+      this.bloodDecals.push({
+        active: false,
+        settled: true,
+        delay: 0,
+        x: 0,
+        y: 0.02,
+        z: 0,
+        ry: 0,
+        sx: 0.14,
+        sz: 0.14
+      });
+    }
+    const bloodDecalGeo = new THREE.PlaneGeometry(1, 1);
+    bloodDecalGeo.rotateX(-Math.PI * 0.5);
+    this.bloodDecalMesh = makeHiddenMesh(
+      bloodDecalGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2
+      }),
+      this.bloodDecalCap,
+      0x741418
+    );
+    this.bloodDecalMesh.renderOrder = 1;
+
     // Tracers
     for (let i = 0; i < this.tracerCap; i++) {
-      this.tracers.push({ active: false, x: 0, y: -50, z: 0, yaw: 0, len: 1, life: 0, maxLife: 0.08 });
+      this.tracers.push({ active: false, x: 0, y: -50, z: 0, pitch: 0, yaw: 0, len: 1, life: 0, maxLife: 0.08 });
     }
     this.tracerMesh = makeHiddenMesh(
       new THREE.BoxGeometry(0.045, 0.045, 1.0),
@@ -334,20 +548,71 @@ export class FxPoolManager {
       this.chips[i].active = false;
       this.chipMesh.setMatrixAt(i, this.dummy.matrix);
     }
+    for (let i = 0; i < this.carDebrisCap; i++) {
+      this.carDebris[i].active = false;
+      this.carDebris[i].settled = false;
+      this.carDebrisMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    for (let i = 0; i < this.scrapCap; i++) {
+      this.scraps[i].active = false;
+      this.scraps[i].settled = false;
+      this.scrapMesh.setMatrixAt(i, this.dummy.matrix);
+    }
     for (let i = 0; i < this.smokeCap; i++) {
       this.smokes[i].active = false;
       this.smokeMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    for (let i = 0; i < this.flameCap; i++) {
+      this.flames[i].active = false;
+      this.flameMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    for (let i = 0; i < this.impactDecalCap; i++) {
+      this.impactDecals[i].active = false;
+      this.impactDecalMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    for (let i = 0; i < this.bloodDecalCap; i++) {
+      this.bloodDecals[i].active = false;
+      this.bloodDecals[i].settled = true;
+      this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
     }
     for (let i = 0; i < this.grenadeCap; i++) {
       this.grenades[i].active = false;
       this.grenadeMesh.setMatrixAt(i, this.dummy.matrix);
       this.targetRingMesh.setMatrixAt(i, this.dummy.matrix);
     }
+    for (let i = 0; i < this.frostRings.length; i++) {
+      this.frostRings[i].active = false;
+      this.frostRingMeshes[i].visible = false;
+    }
+    for (let i = 0; i < this.fireLights.length; i++) {
+      this.fireLights[i].intensity = 0;
+      this.fireLights[i].position.set(0, -30, 0);
+    }
+    this.casingCursor = 0;
+    this.magCursor = 0;
+    this.shardCursor = 0;
+    this.chipCursor = 0;
+    this.carDebrisCursor = 0;
+    this.scrapCursor = 0;
+    this.smokeCursor = 0;
+    this.flameCursor = 0;
+    this.impactDecalCursor = 0;
+    this.bloodDecalCursor = 0;
+    this.pendingBloodCount = 0;
+    this.fireLightUsedThisFrame = 0;
+    this.muzzleLightTimer = 0;
+    this.muzzleLight.intensity = 0;
+
     this.casingMesh.instanceMatrix.needsUpdate = true;
     this.magMesh.instanceMatrix.needsUpdate = true;
     this.shardMesh.instanceMatrix.needsUpdate = true;
     this.chipMesh.instanceMatrix.needsUpdate = true;
+    this.carDebrisMesh.instanceMatrix.needsUpdate = true;
+    this.scrapMesh.instanceMatrix.needsUpdate = true;
     this.smokeMesh.instanceMatrix.needsUpdate = true;
+    this.flameMesh.instanceMatrix.needsUpdate = true;
+    this.impactDecalMesh.instanceMatrix.needsUpdate = true;
+    this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
     this.grenadeMesh.instanceMatrix.needsUpdate = true;
     this.targetRingMesh.instanceMatrix.needsUpdate = true;
   }
@@ -359,6 +624,803 @@ export class FxPoolManager {
     this.muzzleLight.intensity = intensity;
     this.muzzleLightMax = duration;
     this.muzzleLightTimer = duration;
+  }
+
+  requestFireLight(x: number, y: number, z: number, colorHex: number, intensity: number, distance = 12): void {
+    if (this.fireLightUsedThisFrame >= this.fireLights.length) return;
+    const fl = this.fireLights[this.fireLightUsedThisFrame++];
+    fl.position.set(x, y, z);
+    fl.color.setHex(colorHex);
+    fl.intensity = intensity;
+    fl.distance = distance;
+  }
+
+  spawnImpactMark(x: number, z: number, size = 0.22, colorHex?: number): void {
+    const idx = this.impactDecalCursor;
+    this.impactDecalCursor = (this.impactDecalCursor + 1) % this.impactDecalCap;
+    const d = this.impactDecals[idx];
+    d.active = true;
+    d.settled = true;
+    d.delay = 0;
+    d.x = x;
+    d.y = 0.015 + (idx % 5) * 0.001;
+    d.z = z;
+    d.ry = Math.random() * Math.PI * 2;
+    d.sx = size * (0.85 + Math.random() * 0.35);
+    d.sz = size * (0.85 + Math.random() * 0.35);
+
+    this.dummy.position.set(d.x, d.y, d.z);
+    this.dummy.rotation.set(0, d.ry, 0);
+    this.dummy.scale.set(d.sx, 1, d.sz);
+    this.dummy.updateMatrix();
+    this.impactDecalMesh.setMatrixAt(idx, this.dummy.matrix);
+    this.impactDecalMesh.setColorAt(
+      idx,
+      this.color.setHex(colorHex !== undefined ? colorHex : IMPACT_COLORS[idx % IMPACT_COLORS.length])
+    );
+    this.impactDecalMesh.instanceMatrix.needsUpdate = true;
+    if (this.impactDecalMesh.instanceColor) this.impactDecalMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnScorchPatch(x: number, z: number, halfL: number, halfW: number, count = 8): void {
+    const spread = Math.max(halfL, halfW) * 0.72;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = Math.random() * spread;
+      const sx = x + Math.cos(ang) * dist;
+      const sz = z + Math.sin(ang) * dist;
+      const size = 0.65 + Math.random() * 0.6;
+      this.spawnImpactMark(sx, sz, size, SCORCH_COLORS[i % SCORCH_COLORS.length]);
+    }
+  }
+
+  spawnExplosionScorchRing(x: number, z: number, radius: number): void {
+    for (let i = 0; i < 6; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = Math.random() * radius * 0.35;
+      this.spawnImpactMark(
+        x + Math.cos(ang) * dist,
+        z + Math.sin(ang) * dist,
+        0.9 + Math.random() * 0.6,
+        SCORCH_COLORS[i % SCORCH_COLORS.length]
+      );
+    }
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const dist = radius * (0.45 + Math.random() * 0.47);
+      this.spawnImpactMark(
+        x + Math.cos(ang) * dist,
+        z + Math.sin(ang) * dist,
+        0.38 + Math.random() * 0.47,
+        IMPACT_COLORS[i % IMPACT_COLORS.length]
+      );
+    }
+  }
+
+  spawnBloodSplatter(
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    dirX: number,
+    dirZ: number,
+    intensity = 1.0
+  ): void {
+    const dLen = Math.hypot(dirX, dirZ);
+    const nx = dLen > 0.001 ? dirX / dLen : 0;
+    const nz = dLen > 0.001 ? dirZ / dLen : 1;
+    const px = -nz;
+    const pz = nx;
+
+    // Brief airborne dark-crimson blood-pixel burst
+    const airCount = Math.round(5 + 3 * intensity);
+    for (let i = 0; i < airCount; i++) {
+      const idx = this.chipCursor;
+      this.chipCursor = (this.chipCursor + 1) % this.chipCap;
+      const item = this.chips[idx];
+      item.active = true;
+      item.settled = false;
+      item.x = hitX + (Math.random() - 0.5) * 0.16;
+      item.y = hitY + (Math.random() - 0.5) * 0.16;
+      item.z = hitZ + (Math.random() - 0.5) * 0.16;
+      const spd = 2.2 + Math.random() * 2.8;
+      const lat = (Math.random() - 0.5) * 1.8;
+      item.vx = nx * spd + px * lat;
+      item.vy = 0.6 + Math.random() * 1.4;
+      item.vz = nz * spd + pz * lat;
+      item.rx = Math.random() * 6;
+      item.ry = Math.random() * 6;
+      item.rz = Math.random() * 6;
+      item.vrx = (Math.random() - 0.5) * 18;
+      item.vry = (Math.random() - 0.5) * 18;
+      item.vrz = (Math.random() - 0.5) * 18;
+      const s = 0.45 + Math.random() * 0.3;
+      item.sx = s;
+      item.sy = s;
+      item.sz = s;
+      item.maxLife = 0.28 + Math.random() * 0.18;
+      item.life = item.maxLife;
+      this.chipMesh.setColorAt(idx, this.color.setHex(BLOOD_COLORS[i % BLOOD_COLORS.length]));
+    }
+    if (this.chipMesh.instanceColor) this.chipMesh.instanceColor.needsUpdate = true;
+
+    // Clustered ground blood pixels landing behind target along shot vector
+    const decalCount = Math.round(5 + 3 * intensity);
+    let hidOld = false;
+    for (let i = 0; i < decalCount; i++) {
+      const idx = this.bloodDecalCursor;
+      this.bloodDecalCursor = (this.bloodDecalCursor + 1) % this.bloodDecalCap;
+      const item = this.bloodDecals[idx];
+      const wasPending = item.active && !item.settled;
+      if (item.active && item.settled) {
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.bloodDecalMesh.setMatrixAt(idx, this.dummy.matrix);
+        hidOld = true;
+      }
+      if (!wasPending) this.pendingBloodCount++;
+      const distAlong = 0.28 + Math.random() * 1.47;
+      const lat = (Math.random() - 0.5) * 0.56;
+      const size = 0.08 + Math.random() * 0.13;
+      item.active = true;
+      item.settled = false;
+      item.delay = 0.025 + distAlong * 0.065;
+      item.x = hitX + nx * distAlong + px * lat;
+      item.y = 0.02 + (idx % 5) * 0.0011;
+      item.z = hitZ + nz * distAlong + pz * lat;
+      item.ry = Math.random() * Math.PI * 2;
+      item.sx = size * (0.85 + Math.random() * 0.35);
+      item.sz = size * (0.85 + Math.random() * 0.35);
+      this.bloodDecalMesh.setColorAt(idx, this.color.setHex(BLOOD_COLORS[(i + idx) % BLOOD_COLORS.length]));
+    }
+    if (hidOld) this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
+    if (this.bloodDecalMesh.instanceColor) this.bloodDecalMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnConcreteImpact(x: number, y: number, z: number, outDirX: number, outDirZ: number): void {
+    this.spawnSmoke(
+      x,
+      y,
+      z,
+      outDirX * 0.35 + (Math.random() - 0.5) * 0.22,
+      0.26 + Math.random() * 0.18,
+      outDirZ * 0.35 + (Math.random() - 0.5) * 0.22,
+      0.34 + Math.random() * 0.12,
+      0xb9b4aa,
+      0.9,
+      1.25
+    );
+    this.spawnSmoke(
+      x,
+      Math.max(0.25, y - 0.12),
+      z,
+      outDirX * 0.16 + (Math.random() - 0.5) * 0.18,
+      0.15 + Math.random() * 0.14,
+      outDirZ * 0.16 + (Math.random() - 0.5) * 0.18,
+      0.24 + Math.random() * 0.08,
+      0xa9a399,
+      0.85,
+      1.05
+    );
+    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 6, 0xd8d4cc, 0.78);
+    this.spawnImpactMark(
+      x + outDirX * (0.24 + Math.random() * 0.25) + (Math.random() - 0.5) * 0.22,
+      z + outDirZ * (0.24 + Math.random() * 0.25) + (Math.random() - 0.5) * 0.22,
+      0.18 + Math.random() * 0.1
+    );
+  }
+
+  spawnCarPart(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    colorHex: number
+  ): void {
+    const idx = this.carDebrisCursor;
+    this.carDebrisCursor = (this.carDebrisCursor + 1) % this.carDebrisCap;
+    const item = this.carDebris[idx];
+    item.active = true;
+    item.settled = false;
+    item.x = x;
+    item.y = y;
+    item.z = z;
+    item.vx = vx;
+    item.vy = vy;
+    item.vz = vz;
+    item.rx = Math.random() * 6;
+    item.ry = Math.random() * 6;
+    item.rz = Math.random() * 6;
+    item.vrx = (Math.random() - 0.5) * 14;
+    item.vry = (Math.random() - 0.5) * 14;
+    item.vrz = (Math.random() - 0.5) * 14;
+    item.sx = sx;
+    item.sy = sy;
+    item.sz = sz;
+    item.floorY = sy * 0.5 + 0.012;
+    item.bounce = 0.34;
+    item.fadeOut = false;
+    item.life = 9999;
+    item.maxLife = 9999;
+    this.carDebrisMesh.setColorAt(idx, this.color.setHex(colorHex));
+    if (this.carDebrisMesh.instanceColor) this.carDebrisMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnFlame(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    size: number,
+    colorHex: number,
+    maxLife = 0.38
+  ): void {
+    const idx = this.flameCursor;
+    this.flameCursor = (this.flameCursor + 1) % this.flameCap;
+    const item = this.flames[idx];
+    item.active = true;
+    item.x = x;
+    item.y = y;
+    item.z = z;
+    item.vx = vx;
+    item.vy = vy;
+    item.vz = vz;
+    item.size = size;
+    item.life = maxLife;
+    item.maxLife = maxLife;
+    this.flameMesh.setColorAt(idx, this.color.setHex(colorHex));
+    if (this.flameMesh.instanceColor) this.flameMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnTrashScrap(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    colorHex: number,
+    scaleMul = 1.0
+  ): void {
+    const idx = this.scrapCursor;
+    this.scrapCursor = (this.scrapCursor + 1) % this.scrapCap;
+    const item = this.scraps[idx];
+    item.active = true;
+    item.settled = false;
+    item.x = x;
+    item.y = y;
+    item.z = z;
+    item.vx = vx;
+    item.vy = vy;
+    item.vz = vz;
+    item.rx = Math.random() * 6;
+    item.ry = Math.random() * 6;
+    item.rz = Math.random() * 6;
+    item.vrx = (Math.random() - 0.5) * 18;
+    item.vry = (Math.random() - 0.5) * 16;
+    item.vrz = (Math.random() - 0.5) * 18;
+    const s = (0.8 + Math.random() * 0.55) * scaleMul;
+    item.sx = s;
+    item.sy = s;
+    item.sz = s * (0.8 + Math.random() * 0.45);
+    item.floorY = 0.014 + (idx % 4) * 0.002;
+    item.bounce = 0.18;
+    item.fadeOut = false;
+    item.life = 9999;
+    item.maxLife = 9999;
+    this.scrapMesh.setColorAt(idx, this.color.setHex(colorHex));
+    if (this.scrapMesh.instanceColor) this.scrapMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnGroundImpact(gx: number, gz: number, dirX: number, dirZ: number): void {
+    const dLen = Math.hypot(dirX, dirZ);
+    const nx = dLen > 0.001 ? dirX / dLen : 0;
+    const nz = dLen > 0.001 ? dirZ / dLen : 1;
+
+    this.spawnImpactMark(gx, gz, 0.16 + Math.random() * 0.11);
+
+    // Small cobblestone / asphalt chips kicking up
+    const chipCount = 4 + (Math.random() < 0.45 ? 1 : 0);
+    for (let i = 0; i < chipCount; i++) {
+      const idx = this.chipCursor;
+      this.chipCursor = (this.chipCursor + 1) % this.chipCap;
+      const item = this.chips[idx];
+      item.active = true;
+      item.settled = false;
+      item.x = gx + (Math.random() - 0.5) * 0.14;
+      item.y = 0.03;
+      item.z = gz + (Math.random() - 0.5) * 0.14;
+      const fwdSpd = 0.8 + Math.random() * 2.2;
+      item.vx = nx * fwdSpd + (Math.random() - 0.5) * 2.6;
+      item.vy = 1.2 + Math.random() * 1.5;
+      item.vz = nz * fwdSpd + (Math.random() - 0.5) * 2.6;
+      item.rx = Math.random() * 6;
+      item.ry = Math.random() * 6;
+      item.rz = Math.random() * 6;
+      item.vrx = (Math.random() - 0.5) * 18;
+      item.vry = (Math.random() - 0.5) * 18;
+      item.vrz = (Math.random() - 0.5) * 18;
+      const s = 0.45 + Math.random() * 0.3;
+      item.sx = s;
+      item.sy = s;
+      item.sz = s;
+      item.maxLife = 0.34 + Math.random() * 0.24;
+      item.life = item.maxLife;
+      this.chipMesh.setColorAt(idx, this.color.setHex(GROUND_CHIP_COLORS[i % GROUND_CHIP_COLORS.length]));
+    }
+
+    // Brief low dust puff
+    this.spawnSmoke(
+      gx,
+      0.08,
+      gz,
+      nx * 0.32 + (Math.random() - 0.5) * 0.24,
+      0.28 + Math.random() * 0.18,
+      nz * 0.32 + (Math.random() - 0.5) * 0.24,
+      0.24 + Math.random() * 0.1,
+      0xaba79f,
+      0.52,
+      1.05
+    );
+
+    // Occasional muted ricochet spark skipping forward
+    if (Math.random() < 0.32) {
+      const sparkCount = 2 + (Math.random() < 0.45 ? 1 : 0);
+      for (let i = 0; i < sparkCount; i++) {
+        const idx = this.chipCursor;
+        this.chipCursor = (this.chipCursor + 1) % this.chipCap;
+        const item = this.chips[idx];
+        item.active = true;
+        item.settled = false;
+        item.x = gx;
+        item.y = 0.04;
+        item.z = gz;
+        const spd = 3.8 + Math.random() * 2.4;
+        item.vx = nx * spd + (Math.random() - 0.5) * 1.6;
+        item.vy = 1.3 + Math.random() * 1.2;
+        item.vz = nz * spd + (Math.random() - 0.5) * 1.6;
+        item.rx = Math.random() * 6;
+        item.ry = Math.random() * 6;
+        item.rz = Math.random() * 6;
+        item.vrx = (Math.random() - 0.5) * 20;
+        item.vry = (Math.random() - 0.5) * 20;
+        item.vrz = (Math.random() - 0.5) * 20;
+        const s = 0.45 + Math.random() * 0.2;
+        item.sx = s;
+        item.sy = s;
+        item.sz = s;
+        item.maxLife = 0.22 + Math.random() * 0.12;
+        item.life = item.maxLife;
+        this.chipMesh.setColorAt(idx, this.color.setHex(0xdfb868));
+      }
+    }
+    if (this.chipMesh.instanceColor) this.chipMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnCarHitEffects(
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    dirX: number,
+    dirZ: number,
+    carX: number,
+    carZ: number,
+    colorHex: number,
+    brokeHeadlights: boolean,
+    brokeGlass: boolean,
+    detachedParts: number,
+    ignited: boolean,
+    isPlayerShot: boolean,
+    detachStage?: 'none' | 'trim' | 'panel',
+    tireBurst?: boolean,
+    tireX?: number,
+    tireZ?: number
+  ): void {
+    this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 7 : 5, 0xffd27a, 1.15);
+    this.spawnImpactMark(
+      hitX - dirX * 0.28 + (Math.random() - 0.5) * 0.24,
+      hitZ - dirZ * 0.28 + (Math.random() - 0.5) * 0.24,
+      0.18 + Math.random() * 0.1
+    );
+
+    if (brokeHeadlights) {
+      this.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, 9, 0xebf7fc, 0.78);
+    }
+    if (brokeGlass) {
+      this.spawnShardBurst(
+        carX + (hitX - carX) * 0.4,
+        1.16,
+        carZ + (hitZ - carZ) * 0.4,
+        -dirX * 0.55,
+        -dirZ * 0.55,
+        12,
+        0xcce8f5,
+        0.85
+      );
+    }
+
+    if (tireBurst) {
+      const tx = tireX ?? hitX;
+      const tz = tireZ ?? hitZ;
+      this.spawnSmoke(tx, 0.28, tz, -dirX * 0.7, 0.55, -dirZ * 0.7, 0.34, 0x1c1e20, 0.75, 1.2);
+      this.spawnSmoke(tx + (Math.random() - 0.5) * 0.25, 0.24, tz + (Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.6, 0.38, (Math.random() - 0.5) * 0.6, 0.26, 0x26292d, 0.65, 1.0);
+      this.spawnChipBurst(tx, 0.25, tz, -dirX, -dirZ, 8, 0x181a1c, 1.1);
+    }
+
+    if (detachedParts > 0) {
+      let outX = hitX - carX - dirX * 0.65;
+      let outZ = hitZ - carZ - dirZ * 0.65;
+      const outLen = Math.hypot(outX, outZ);
+      if (outLen > 0.01) {
+        outX /= outLen;
+        outZ /= outLen;
+      } else {
+        outX = -dirX;
+        outZ = -dirZ;
+      }
+      for (let p = 0; p < detachedParts; p++) {
+        let sx = 0.56;
+        let sy = 0.13;
+        let sz = 0.16;
+        let partColor = 0x272b2f;
+        if (detachStage === 'trim') {
+          if (p % 2 === 0) {
+            sx = 0.60;
+            sy = 0.14;
+            sz = 0.18;
+            partColor = 0x24282c;
+          } else {
+            sx = 0.17;
+            sy = 0.12;
+            sz = 0.22;
+            partColor = colorHex;
+          }
+        } else if (detachStage === 'panel') {
+          if (p % 2 === 0) {
+            sx = 0.58;
+            sy = 0.07;
+            sz = 0.38;
+            partColor = colorHex;
+          } else {
+            sx = 0.16;
+            sy = 0.10;
+            sz = 0.90;
+            partColor = Math.random() < 0.5 ? colorHex : 0x23272b;
+          }
+        } else {
+          const kind = Math.floor(Math.random() * 3);
+          if (kind === 1) {
+            sx = 0.16;
+            sy = 0.11;
+            sz = 0.20;
+            partColor = colorHex;
+          } else if (kind === 2) {
+            sx = 0.42;
+            sy = 0.07;
+            sz = 0.30;
+            partColor = colorHex;
+          }
+        }
+        const spd = 2.6 + Math.random() * 2.2;
+        this.spawnCarPart(
+          hitX + (Math.random() - 0.5) * 0.35,
+          Math.max(0.45, hitY + Math.random() * 0.25),
+          hitZ + (Math.random() - 0.5) * 0.35,
+          outX * spd + (Math.random() - 0.5) * 1.4,
+          2.5 + Math.random() * 1.7,
+          outZ * spd + (Math.random() - 0.5) * 1.4,
+          sx,
+          sy,
+          sz,
+          partColor
+        );
+      }
+    }
+
+    if (ignited) {
+      for (let k = 0; k < 5; k++) {
+        this.spawnFlame(
+          carX + (Math.random() - 0.5) * 0.85,
+          0.9 + Math.random() * 0.35,
+          carZ + (Math.random() - 0.5) * 0.85,
+          (Math.random() - 0.5) * 1.1,
+          1.5 + Math.random() * 1.2,
+          (Math.random() - 0.5) * 1.1,
+          0.45 + Math.random() * 0.28,
+          k % 2 === 0 ? 0xff8c24 : 0xffb840,
+          0.35 + Math.random() * 0.2
+        );
+      }
+      for (let k = 0; k < 3; k++) {
+        this.spawnSmoke(
+          carX + (Math.random() - 0.5) * 0.7,
+          1.05,
+          carZ + (Math.random() - 0.5) * 0.7,
+          (Math.random() - 0.5) * 0.7,
+          1.2 + Math.random() * 0.6,
+          (Math.random() - 0.5) * 0.7,
+          0.48 + Math.random() * 0.24,
+          0x272a2e,
+          1.3,
+          1.2
+        );
+      }
+      this.triggerPointLight(carX, 1.35, carZ, 0xff7b22, 6.2, 0.24);
+    }
+  }
+
+  spawnStructureHitEffects(
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    dirX: number,
+    dirZ: number,
+    info: StructureHitFxPayload,
+    isPlayerShot: boolean
+  ): void {
+    if (info.kind === 'lamp') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 6 : 4, 0xffd27a, 1.05);
+      this.spawnImpactMark(
+        hitX - dirX * 0.22 + (Math.random() - 0.5) * 0.18,
+        hitZ - dirZ * 0.22 + (Math.random() - 0.5) * 0.18,
+        0.16
+      );
+      if (info.destroyed) {
+        this.spawnShardBurst(info.extraX, info.extraY, info.extraZ, -dirX * 0.35, -dirZ * 0.35, 12, 0xf2eac4, 0.9);
+        this.spawnChipBurst(info.extraX, info.extraY, info.extraZ, 0, 0, 9, 0xffe494, 1.25);
+      }
+    } else if (info.kind === 'bench') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 7 : 5, 0x9a754c, 0.95);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.45, 0.32, -dirZ * 0.45, 0.24, 0xc4b399, 0.42, 0.95);
+      this.spawnImpactMark(
+        hitX - dirX * 0.22 + (Math.random() - 0.5) * 0.18,
+        hitZ - dirZ * 0.22 + (Math.random() - 0.5) * 0.18,
+        0.16
+      );
+      if (info.destroyed) {
+        const plankCount = info.spillCount > 0 ? info.spillCount : 4;
+        for (let p = 0; p < plankCount; p++) {
+          const ang = (p / plankCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+          const spd = 1.6 + Math.random() * 1.8;
+          this.spawnCarPart(
+            hitX + (Math.random() - 0.5) * 0.4,
+            0.35 + Math.random() * 0.2,
+            hitZ + (Math.random() - 0.5) * 0.4,
+            Math.cos(ang) * spd + dirX * 0.8,
+            1.8 + Math.random() * 1.4,
+            Math.sin(ang) * spd + dirZ * 0.8,
+            0.68,
+            0.06,
+            0.14,
+            p % 2 === 0 ? 0x8c6844 : 0x735334
+          );
+        }
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 14, 0x96724a, 1.1);
+        this.spawnSmoke(hitX, hitY + 0.15, hitZ, 0, 0.65, 0, 0.58, 0xc4b59d, 0.65, 1.1);
+      }
+    } else if (info.kind === 'sandbag') {
+      this.spawnSmoke(
+        hitX,
+        hitY,
+        hitZ,
+        -dirX * 0.36 + (Math.random() - 0.5) * 0.2,
+        0.28 + Math.random() * 0.18,
+        -dirZ * 0.36 + (Math.random() - 0.5) * 0.2,
+        0.36 + Math.random() * 0.1,
+        0xcab793,
+        0.85,
+        1.25
+      );
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 7 : 5, 0xd4c3a0, 0.85);
+      this.spawnImpactMark(
+        hitX - dirX * 0.24 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.2,
+        0.17
+      );
+      if (info.stageChanged || info.destroyed) {
+        for (let k = 0; k < 3; k++) {
+          this.spawnSmoke(
+            hitX + (Math.random() - 0.5) * 0.45,
+            hitY + 0.1,
+            hitZ + (Math.random() - 0.5) * 0.45,
+            (Math.random() - 0.5) * 0.65,
+            0.35 + Math.random() * 0.25,
+            (Math.random() - 0.5) * 0.65,
+            0.46 + Math.random() * 0.16,
+            k % 2 === 0 ? 0xcab793 : 0xbaa682,
+            0.95,
+            1.35
+          );
+        }
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 9, 0x9e8c6b, 1.0);
+      }
+    } else if (info.kind === 'plaster') {
+      this.spawnSmoke(
+        hitX,
+        hitY,
+        hitZ,
+        -dirX * 0.32 + (Math.random() - 0.5) * 0.22,
+        0.24 + Math.random() * 0.16,
+        -dirZ * 0.32 + (Math.random() - 0.5) * 0.22,
+        0.35 + Math.random() * 0.12,
+        0xcfc9be,
+        0.95,
+        1.25
+      );
+      this.spawnSmoke(
+        hitX,
+        Math.max(0.22, hitY - 0.12),
+        hitZ,
+        -dirX * 0.16 + (Math.random() - 0.5) * 0.18,
+        0.15 + Math.random() * 0.12,
+        -dirZ * 0.16 + (Math.random() - 0.5) * 0.18,
+        0.24,
+        0xb9b4aa,
+        0.85,
+        1.05
+      );
+      this.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, 4, info.colorHex || 0xe2ddd2, 0.72);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0xe2ddd2, 0.78);
+      this.spawnImpactMark(
+        hitX - dirX * 0.24 + (Math.random() - 0.5) * 0.22,
+        hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.22,
+        0.18 + Math.random() * 0.1
+      );
+    } else if (info.kind === 'concrete') {
+      this.spawnConcreteImpact(hitX, hitY, hitZ, -dirX, -dirZ);
+    } else if (info.kind === 'planter') {
+      this.spawnChipBurst(hitX, Math.min(hitY, 0.55), hitZ, -dirX, -dirZ, 4, 0xd0ccc2, 0.75);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.3, 0.28, -dirZ * 0.3, 0.3, 0xb8b3aa, 0.85, 1.15);
+      this.spawnImpactMark(
+        hitX - dirX * 0.22 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.22 + (Math.random() - 0.5) * 0.2,
+        0.17
+      );
+      this.spawnChipBurst(hitX, hitY + 0.12, hitZ, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, 6, 0x38281c, 0.75);
+      this.spawnChipBurst(hitX, hitY + 0.22, hitZ, dirX * 0.3, dirZ * 0.3, 7, 0x4b663c, 0.9);
+      for (let k = 0; k < 3; k++) {
+        this.spawnTrashScrap(
+          hitX + (Math.random() - 0.5) * 0.3,
+          hitY + 0.25,
+          hitZ + (Math.random() - 0.5) * 0.3,
+          (Math.random() - 0.5) * 2.2 - dirX * 0.9,
+          1.8 + Math.random() * 1.4,
+          (Math.random() - 0.5) * 2.2 - dirZ * 0.9,
+          LEAF_SCRAP_COLORS[k % LEAF_SCRAP_COLORS.length],
+          0.85
+        );
+      }
+      if (info.stageChanged || info.destroyed) {
+        this.spawnChipBurst(hitX, hitY + 0.18, hitZ, 0, 0, 8, 0x38281c, 0.95);
+        this.spawnChipBurst(hitX, hitY + 0.28, hitZ, 0, 0, 10, 0x4b663c, 1.05);
+      }
+    } else if (info.kind === 'trash_bin') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 7 : 5, 0xffd27a, 1.1);
+      this.spawnImpactMark(
+        hitX - dirX * 0.22 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.22 + (Math.random() - 0.5) * 0.2,
+        0.17
+      );
+      if (info.spillCount > 0) {
+        const sxBase = info.extraX || hitX;
+        const szBase = info.extraZ || hitZ;
+        for (let k = 0; k < info.spillCount; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 1.4 + Math.random() * 2.1;
+          this.spawnTrashScrap(
+            sxBase + (Math.random() - 0.5) * 0.3,
+            0.55 + Math.random() * 0.25,
+            szBase + (Math.random() - 0.5) * 0.3,
+            Math.cos(ang) * spd + dirX * 0.7,
+            1.4 + Math.random() * 1.5,
+            Math.sin(ang) * spd + dirZ * 0.7,
+            TRASH_SCRAP_COLORS[k % TRASH_SCRAP_COLORS.length],
+            1.0
+          );
+        }
+      }
+      if (info.destroyed) {
+        this.spawnCarPart(
+          hitX,
+          0.9,
+          hitZ,
+          dirX * 2.2 + (Math.random() - 0.5) * 2.0,
+          3.4,
+          dirZ * 2.2 + (Math.random() - 0.5) * 2.0,
+          0.52,
+          0.06,
+          0.42,
+          0x32393e
+        );
+      }
+    } else if (info.kind === 'sign') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0xffd27a, 1.05);
+      this.spawnImpactMark(
+        hitX - dirX * 0.22 + (Math.random() - 0.5) * 0.18,
+        hitZ - dirZ * 0.22 + (Math.random() - 0.5) * 0.18,
+        0.15
+      );
+      if (info.plateKnockedOff) {
+        this.spawnCarPart(
+          info.extraX,
+          info.extraY,
+          info.extraZ,
+          dirX * 2.4 + (Math.random() - 0.5) * 1.8,
+          2.8,
+          dirZ * 2.4 + (Math.random() - 0.5) * 1.8,
+          0.48,
+          0.04,
+          0.48,
+          info.colorHex || 0x3e6f9e
+        );
+      }
+    } else if (info.kind === 'wood_crate') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x9e7c54, 0.9);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.6, 0.4, -dirZ * 0.6, 0.22, 0xc9b89e, 0.36, 0.95);
+      this.spawnImpactMark(
+        hitX - dirX * 0.24 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.2,
+        0.16 + Math.random() * 0.08
+      );
+      if (info.destroyed) {
+        const boards = info.spillCount > 0 ? info.spillCount : 5;
+        for (let b = 0; b < boards; b++) {
+          const ang = (b / boards) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+          const spd = 1.8 + Math.random() * 2.0;
+          this.spawnCarPart(
+            hitX + (Math.random() - 0.5) * 0.35,
+            hitY * 0.65 + Math.random() * 0.25,
+            hitZ + (Math.random() - 0.5) * 0.35,
+            Math.cos(ang) * spd + dirX * 0.85,
+            2.0 + Math.random() * 1.5,
+            Math.sin(ang) * spd + dirZ * 0.85,
+            0.64,
+            0.06,
+            0.14,
+            b % 2 === 0 ? 0x8f6b45 : 0x775736
+          );
+        }
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 16, 0x9a7850, 1.2);
+        this.spawnSmoke(hitX, hitY, hitZ, 0, 0.7, 0, 0.65, 0xc4b59d, 0.65, 1.15);
+      }
+    } else if (info.kind === 'elec_box') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x66e0ff, 1.25);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX * 0.6, -dirZ * 0.6, 4, 0xd8f8ff, 1.1);
+      this.triggerPointLight(hitX, Math.max(1.1, hitY), hitZ, 0x58d4ff, 6.5, 0.16);
+      this.spawnImpactMark(hitX - dirX * 0.22, hitZ - dirZ * 0.22, 0.22, 0x16181c);
+      if (info.lampCut) {
+        this.spawnChipBurst(info.extraX, info.extraY, info.extraZ, 0, 0, 7, 0xffe596, 1.2);
+        this.spawnShardBurst(info.extraX, info.extraY, info.extraZ, 0, 0, 5, 0xf2eac4, 0.7);
+      }
+    } else if (info.kind === 'window') {
+      this.spawnShardBurst(hitX, hitY, hitZ, -dirX * 0.7, -dirZ * 0.7, 14, 0xdcf3fc, 0.92);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX * 0.55, -dirZ * 0.55, 8, 0xb8dff0, 0.88);
+      this.spawnImpactMark(
+        hitX - dirX * 0.24 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.2,
+        0.16
+      );
+    } else if (info.kind === 'plastic') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x7c97a8, 0.9);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 16, 0x6f8b9c, 1.15);
+        this.spawnSmoke(hitX, hitY, hitZ, 0, 0.6, 0, 0.55, 0xc2ccd2, 0.55, 1.05);
+      }
+    } else {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 7, 0xffd27a, 1.1);
+      this.spawnImpactMark(
+        hitX - dirX * 0.24 + (Math.random() - 0.5) * 0.2,
+        hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.2,
+        0.17 + Math.random() * 0.08
+      );
+    }
   }
 
   spawnShellCasing(x: number, y: number, z: number, rightX: number, rightZ: number, fwdX: number, fwdZ: number): void {
@@ -538,14 +1600,17 @@ export class FxPoolManager {
     const idx = this.tracerCursor;
     this.tracerCursor = (this.tracerCursor + 1) % this.tracerCap;
     const dx = ex - sx;
+    const dy = ey - sy;
     const dz = ez - sz;
-    const len = Math.max(0.5, Math.hypot(dx, dz));
+    const horiz = Math.hypot(dx, dz);
+    const len = Math.max(0.5, Math.hypot(horiz, dy));
     const item = this.tracers[idx];
     item.active = true;
     item.x = (sx + ex) * 0.5;
     item.y = (sy + ey) * 0.5;
     item.z = (sz + ez) * 0.5;
     item.yaw = Math.atan2(dx, dz);
+    item.pitch = -Math.atan2(dy, Math.max(0.01, horiz));
     item.len = len;
     item.maxLife = 0.055;
     item.life = item.maxLife;
@@ -573,23 +1638,88 @@ export class FxPoolManager {
     }
   }
 
-  private spawnFrostRing(x: number, z: number, radius: number): void {
+  spawnBlastRing(x: number, z: number, radius: number, colorHex = 0xa2e5f7, maxLife = 0.52): void {
     for (let i = 0; i < this.frostRings.length; i++) {
       const fr = this.frostRings[i];
       if (fr.active) continue;
       fr.active = true;
       fr.x = x;
       fr.z = z;
-      fr.life = 0.52;
-      fr.maxLife = 0.52;
+      fr.life = maxLife;
+      fr.maxLife = maxLife;
       fr.maxRadius = radius;
-      this.frostRingMeshes[i].visible = true;
-      this.frostRingMeshes[i].position.set(x, 0.05, z);
+      const mesh = this.frostRingMeshes[i];
+      (mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      mesh.visible = true;
+      mesh.position.set(x, 0.05, z);
       break;
     }
   }
 
-  private stepPhysPool(list: PhysItem[], mesh: THREE.InstancedMesh, dt: number): void {
+  spawnCarExplosion(x: number, z: number, radius: number): void {
+    this.triggerPointLight(x, 1.85, z, 0xff9a34, 13.0, 0.34);
+    this.spawnExplosionScorchRing(x, z, radius * 0.72);
+
+    for (let k = 0; k < 20; k++) {
+      const ang = (k / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.28;
+      const spd = 2.4 + Math.random() * 4.2;
+      this.spawnFlame(
+        x + Math.cos(ang) * 0.45,
+        0.75 + Math.random() * 0.5,
+        z + Math.sin(ang) * 0.45,
+        Math.cos(ang) * spd,
+        1.6 + Math.random() * 3.4,
+        Math.sin(ang) * spd,
+        0.45 + Math.random() * 0.43,
+        FLAME_COLORS[k % FLAME_COLORS.length],
+        0.32 + Math.random() * 0.26
+      );
+    }
+
+    for (let k = 0; k < 16; k++) {
+      const ang = (k / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const spd = 1.8 + Math.random() * 2.7;
+      this.spawnSmoke(
+        x + Math.cos(ang) * 0.55,
+        0.65 + Math.random() * 0.45,
+        z + Math.sin(ang) * 0.55,
+        Math.cos(ang) * spd,
+        1.1 + Math.random() * 1.6,
+        Math.sin(ang) * spd,
+        0.65 + Math.random() * 0.5,
+        SMOKE_EXPLOSION_COLORS[k % SMOKE_EXPLOSION_COLORS.length],
+        1.35 + Math.random() * 0.6,
+        1.45
+      );
+    }
+
+    for (let k = 0; k < 9; k++) {
+      const ang = (k / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 4.2 + Math.random() * 4.6;
+      this.spawnCarPart(
+        x + Math.cos(ang) * 0.5,
+        0.95 + Math.random() * 0.4,
+        z + Math.sin(ang) * 0.5,
+        Math.cos(ang) * spd,
+        3.4 + Math.random() * 3.4,
+        Math.sin(ang) * spd,
+        0.22 + Math.random() * 0.32,
+        0.07 + Math.random() * 0.06,
+        0.18 + Math.random() * 0.22,
+        CHARRED_DEBRIS_COLORS[k % CHARRED_DEBRIS_COLORS.length]
+      );
+    }
+
+    this.spawnChipBurst(x, 0.95, z, 0, 0, 16, 0xffc048, 1.85);
+    this.spawnShardBurst(x, 0.95, z, 0, 0, 12, 0x26292d, 1.15);
+  }
+
+  private stepPhysPool(
+    list: PhysItem[],
+    mesh: THREE.InstancedMesh,
+    dt: number,
+    settleRx = Math.PI * 0.5
+  ): void {
     let dirty = false;
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
@@ -627,7 +1757,7 @@ export class FxPoolManager {
             p.vx = 0;
             p.vy = 0;
             p.vz = 0;
-            p.rx = Math.PI * 0.5;
+            p.rx = settleRx;
             p.rz = 0;
           }
         }
@@ -666,8 +1796,61 @@ export class FxPoolManager {
     this.stepPhysPool(this.mags, this.magMesh, dt);
     this.stepPhysPool(this.shards, this.shardMesh, dt);
     this.stepPhysPool(this.chips, this.chipMesh, dt);
+    this.stepPhysPool(this.carDebris, this.carDebrisMesh, dt, 0);
+    this.stepPhysPool(this.scraps, this.scrapMesh, dt, 0);
 
-    // Smoke & Cold Breath
+    // Delayed ground blood pixel settling
+    if (this.pendingBloodCount > 0) {
+      let bloodDirty = false;
+      for (let i = 0; i < this.bloodDecalCap; i++) {
+        const bd = this.bloodDecals[i];
+        if (!bd.active || bd.settled) continue;
+        bd.delay -= dt;
+        if (bd.delay <= 0) {
+          bd.settled = true;
+          this.pendingBloodCount--;
+          this.dummy.position.set(bd.x, bd.y, bd.z);
+          this.dummy.rotation.set(0, bd.ry, 0);
+          this.dummy.scale.set(bd.sx, 1, bd.sz);
+          this.dummy.updateMatrix();
+          this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
+          bloodDirty = true;
+        }
+      }
+      if (bloodDirty) this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Flickering Fire Flames
+    let flameDirty = false;
+    for (let i = 0; i < this.flameCap; i++) {
+      const f = this.flames[i];
+      if (!f.active) continue;
+      f.life -= dt;
+      if (f.life <= 0) {
+        f.active = false;
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.flameMesh.setMatrixAt(i, this.dummy.matrix);
+        flameDirty = true;
+        continue;
+      }
+      f.vy += 1.6 * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.z += f.vz * dt;
+      const prog = 1 - f.life / f.maxLife;
+      const scale = f.size * (1 - prog * 0.75) * Math.min(1, (1 - prog) * 3.5);
+      this.dummy.position.set(f.x, f.y, f.z);
+      this.dummy.rotation.set(prog * 3.0, prog * 4.2, prog * 1.5);
+      this.dummy.scale.set(scale, scale * 1.35, scale);
+      this.dummy.updateMatrix();
+      this.flameMesh.setMatrixAt(i, this.dummy.matrix);
+      flameDirty = true;
+    }
+    if (flameDirty) this.flameMesh.instanceMatrix.needsUpdate = true;
+
+    // Smoke, Concrete Dust & Cold Breath
     let smokeDirty = false;
     for (let i = 0; i < this.smokeCap; i++) {
       const s = this.smokes[i];
@@ -698,8 +1881,9 @@ export class FxPoolManager {
     }
     if (smokeDirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
 
-    // Tracers
+    // Tracers (YXZ rotation supports downward pitch toward pavement)
     let tracerDirty = false;
+    this.dummy.rotation.order = 'YXZ';
     for (let i = 0; i < this.tracerCap; i++) {
       const tr = this.tracers[i];
       if (!tr.active) continue;
@@ -707,6 +1891,7 @@ export class FxPoolManager {
       if (tr.life <= 0) {
         tr.active = false;
         this.dummy.position.set(0, -50, 0);
+        this.dummy.rotation.set(0, 0, 0);
         this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
         this.tracerMesh.setMatrixAt(i, this.dummy.matrix);
@@ -715,12 +1900,13 @@ export class FxPoolManager {
       }
       const w = tr.life / tr.maxLife;
       this.dummy.position.set(tr.x, tr.y, tr.z);
-      this.dummy.rotation.set(0, tr.yaw, 0);
+      this.dummy.rotation.set(tr.pitch, tr.yaw, 0);
       this.dummy.scale.set(w, w, tr.len);
       this.dummy.updateMatrix();
       this.tracerMesh.setMatrixAt(i, this.dummy.matrix);
       tracerDirty = true;
     }
+    this.dummy.rotation.order = 'XYZ';
     if (tracerDirty) this.tracerMesh.instanceMatrix.needsUpdate = true;
 
     // Cryo Grenades
@@ -745,7 +1931,7 @@ export class FxPoolManager {
 
         // Detonate cryo cloud + frost ring
         const blastR = 5.5;
-        this.spawnFrostRing(g.targetX, g.targetZ, blastR);
+        this.spawnBlastRing(g.targetX, g.targetZ, blastR, 0xa2e5f7, 0.52);
         this.triggerPointLight(g.targetX, 1.3, g.targetZ, 0x8ae4ff, 7.0, 0.24);
         this.spawnShardBurst(g.targetX, 0.5, g.targetZ, 0, 0, 18, 0xa8ecff, 1.25);
         for (let k = 0; k < 14; k++) {
@@ -785,7 +1971,7 @@ export class FxPoolManager {
       this.targetRingMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Frost Rings
+    // Blast Rings (cryo + car explosions)
     for (let i = 0; i < this.frostRings.length; i++) {
       const fr = this.frostRings[i];
       if (!fr.active) continue;
@@ -802,6 +1988,13 @@ export class FxPoolManager {
       mesh.scale.set(sc, 1, sc);
       mat.opacity = (1 - prog) * 0.72;
     }
+
+    // Turn off unused pooled fire lights for this frame
+    for (let i = this.fireLightUsedThisFrame; i < this.fireLights.length; i++) {
+      this.fireLights[i].intensity = 0;
+      this.fireLights[i].position.set(0, -30, 0);
+    }
+    this.fireLightUsedThisFrame = 0;
   }
 
   getActiveCount(): number {
@@ -810,7 +2003,10 @@ export class FxPoolManager {
     for (let i = 0; i < this.mags.length; i++) if (this.mags[i].active) count++;
     for (let i = 0; i < this.shards.length; i++) if (this.shards[i].active) count++;
     for (let i = 0; i < this.chips.length; i++) if (this.chips[i].active) count++;
+    for (let i = 0; i < this.carDebris.length; i++) if (this.carDebris[i].active) count++;
+    for (let i = 0; i < this.scraps.length; i++) if (this.scraps[i].active) count++;
     for (let i = 0; i < this.smokes.length; i++) if (this.smokes[i].active) count++;
+    for (let i = 0; i < this.flames.length; i++) if (this.flames[i].active) count++;
     return count;
   }
 

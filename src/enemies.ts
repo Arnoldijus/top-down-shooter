@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FxPoolManager } from './particles';
 import { RaycastHit, SpatialHash } from './spatialHash';
+import type { BuiltWorld } from './worldBuilder';
 import {
   ColliderBox,
   EnemyAIState,
@@ -1112,7 +1113,7 @@ export class EnemyManager {
       fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 7, 0xffd17a, 1.1);
       fx.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 4, 0x6f787d, 0.8);
     } else {
-      fx.spawnChipBurst(hitX, hitY, hitZ, dirX, dirZ, 7, 0x7a2323, 0.9);
+      fx.spawnBloodSplatter(hitX, hitY, hitZ, dirX, dirZ, e.hp <= 0 ? 1.45 : 1.0);
     }
 
     if (e.hp <= 0) {
@@ -1204,6 +1205,160 @@ export class EnemyManager {
     }
   }
 
+  applyExplosionDamage(
+    cx: number,
+    cz: number,
+    radius: number,
+    ignoreColliderIds: ReadonlySet<number>,
+    spatialHash: SpatialHash,
+    settings: GameSettings,
+    fx: FxPoolManager
+  ): void {
+    const rSq = radius * radius;
+    const flinchScale = Math.min(1.5, settings.hitFlinchForce);
+    const effCourageScale = Math.max(0.25, settings.enemyCourage);
+    const slidePos = { x: 0, z: 0 };
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive) continue;
+      const dx = e.x - cx;
+      const dz = e.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const nx = dist > 0.001 ? dx / dist : 0;
+      const nz = dist > 0.001 ? dz / dist : 1;
+
+      const falloff = Math.max(
+        0.3,
+        1 - (Math.max(0, dist - 1.5) / Math.max(0.5, radius - 1.5)) * 0.7
+      );
+      const rayDist = Math.max(0.1, dist - 0.35);
+      const isCrouched = e.crouchAmount > 0.45;
+      const highBlock = spatialHash.raycast2D(cx, cz, nx, nz, rayDist, -1, true, ignoreColliderIds);
+      const anyBlock =
+        highBlock ?? spatialHash.raycast2D(cx, cz, nx, nz, rayDist, -1, false, ignoreColliderIds);
+      const coverMul = anyBlock && isCrouched ? 0.65 : highBlock ? 0.7 : 1.0;
+
+      let hasIntactArmor = false;
+      if (e.armor) {
+        const a = e.armor;
+        const plateDmg = 55 * falloff * coverMul;
+        if (a.chestHp > 0) {
+          hasIntactArmor = true;
+          a.chestHp -= plateDmg;
+          if (a.chestHp <= 0) {
+            a.chest.visible = false;
+            fx.spawnShardBurst(e.x, 1.05, e.z, nx, nz, 10, 0x758086, 1.15);
+          }
+        }
+        if (a.leftHp > 0) {
+          hasIntactArmor = true;
+          a.leftHp -= plateDmg;
+          if (a.leftHp <= 0) {
+            a.leftShoulder.visible = false;
+            fx.spawnShardBurst(e.x, 1.25, e.z, nx, nz, 7, 0x758086, 1.05);
+          }
+        }
+        if (a.rightHp > 0) {
+          hasIntactArmor = true;
+          a.rightHp -= plateDmg;
+          if (a.rightHp <= 0) {
+            a.rightShoulder.visible = false;
+            fx.spawnShardBurst(e.x, 1.25, e.z, nx, nz, 7, 0x758086, 1.05);
+          }
+        }
+        if (a.helmetHp > 0) {
+          hasIntactArmor = true;
+          a.helmetHp -= plateDmg;
+          if (a.helmetHp <= 0) {
+            a.helmet.visible = false;
+            fx.spawnShardBurst(e.x, 1.55, e.z, nx, nz, 7, 0x758086, 1.0);
+          }
+        }
+      }
+
+      const isFrozen = e.freezeTimer > 0;
+      const dmg = (hasIntactArmor ? 0.8 : 1.0) * 115 * falloff * coverMul * (isFrozen ? 1.8 : 1.0);
+      e.hp -= dmg;
+      this.alertEnemy(e, cx, cz);
+      e.hitFlashTimer = 0.14;
+
+      fx.spawnBloodSplatter(e.x, 1.05, e.z, nx, nz, e.hp <= 0 ? 1.6 : 1.1);
+
+      if (e.hp <= 0) {
+        e.alive = false;
+        e.collapsing = true;
+        e.collapseProgress = 0;
+        e.fallYaw = Math.atan2(nx, nz);
+        e.iceOverlay.visible = false;
+        e.muzzleFlashTimer = 0;
+        e.muzzleFlashMesh.visible = false;
+        e.aimGlintActive = false;
+        e.aimGlintMesh.visible = false;
+        e.reloading = false;
+        e.sprinting = false;
+        e.planted = false;
+        e.vx = 0;
+        e.vz = 0;
+        e.telegraphLean = 0;
+        e.headMesh.rotation.x = 0;
+
+        if (isFrozen) {
+          if (e.armor) {
+            e.armor.chest.visible = false;
+            e.armor.helmet.visible = false;
+            e.armor.leftShoulder.visible = false;
+            e.armor.rightShoulder.visible = false;
+          }
+          fx.spawnShardBurst(e.x, 1.05, e.z, nx, nz, 20, 0xb0f0ff, 1.3);
+          fx.spawnSmoke(e.x, 0.9, e.z, nx * 1.4, 0.8, nz * 1.4, 0.8, 0xbfefff, 0.9, 1.2);
+        }
+
+        const pushDist = 0.9 * falloff * coverMul;
+        spatialHash.resolveCircleMove(
+          e.x,
+          e.z,
+          e.x + nx * pushDist,
+          e.z + nz * pushDist,
+          0.42,
+          slidePos
+        );
+        e.x = slidePos.x;
+        e.z = slidePos.z;
+        this.onAllyCollapsed(e.x, e.z, settings);
+      } else {
+        const effCourage = e.baseCourage * effCourageScale;
+        const kbSpeed = 8.5 * falloff * coverMul * flinchScale;
+        e.stumbleVelX = nx * kbSpeed;
+        e.stumbleVelZ = nz * kbSpeed;
+        e.staggerTimer = Math.max(e.staggerTimer, 0.52);
+        e.flinchHunch = 1.25 * flinchScale;
+        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.75 * flinchScale;
+        e.shoulderKick = 0.8;
+        e.suppression = 1.6;
+        e.morale = Math.max(0.05, e.morale - 0.35 / effCourage);
+        e.hasAimLock = false;
+        e.aimGlintActive = false;
+        e.burstLeft = 0;
+        e.fireCooldown = Math.max(e.fireCooldown, 0.55);
+        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+        e.aimTelegraphTimer = e.aimTelegraphDuration;
+        e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
+        if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
+          e.aiState = 'cover_duck';
+          e.stateTimer = Math.max(e.stateTimer, e.suppression);
+        } else {
+          e.aiState = 'seek_cover';
+          e.hasOpenBoundPoint = false;
+          e.aiThinkTimer = 0;
+        }
+      }
+    }
+  }
+
   private chooseNextAmbientRoutine(
     e: EnemyUnit,
     index: number,
@@ -1223,6 +1378,7 @@ export class EnemyManager {
         for (let k = 0; k < nearby.length; k++) {
           const c = nearby[(start + k) % nearby.length];
           if (c.isCarCabin || (c.kind !== 'prop' && c.kind !== 'car')) continue;
+          if (c.halfW < 0.34 && c.halfD < 0.34) continue;
           const side = Math.floor(Math.random() * 4);
           let lx = 0;
           let lz = 0;
@@ -1332,6 +1488,7 @@ export class EnemyManager {
     for (let i = 0; i < nearby.length; i++) {
       const c = nearby[i];
       if (c.isCarCabin) continue;
+      if (c.halfW < 0.34 && c.halfD < 0.34) continue;
 
       if (mode === 'flank' && c.id === e.coverColliderId && nearby.length > 2) {
         continue;
@@ -1616,6 +1773,7 @@ export class EnemyManager {
     dirPX: number,
     dirPZ: number,
     moveSpeed: number,
+    world: BuiltWorld,
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings,
@@ -1673,25 +1831,46 @@ export class EnemyManager {
     spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
     const highHit = spatialHash.raycast2D(e.x, e.z, sx, sz, maxShootRange, -1, true);
     const maxHighDist = highHit ? highHit.dist : maxShootRange;
-    const lowHit = playerCrouching
-      ? spatialHash.raycast2D(e.x, e.z, sx, sz, maxHighDist, -1, false, this.enemyOwnLowIds)
-      : null;
-    const wallHit = lowHit ?? highHit;
-    const wallDist = wallHit ? wallHit.dist : maxHighDist;
+    const lowHit = spatialHash.raycast2D(
+      e.x,
+      e.z,
+      sx,
+      sz,
+      maxHighDist,
+      -1,
+      false,
+      this.enemyOwnLowIds
+    );
+    const blockDist = playerCrouching
+      ? (lowHit ? lowHit.dist : maxHighDist)
+      : maxHighDist;
 
     const pFx = playerX - e.x;
     const pFz = playerZ - e.z;
     const proj = pFx * sx + pFz * sz;
     const pRad = playerCrouching ? 0.3 : 0.46;
     let hitPlayer = false;
-    let endDist = wallDist;
 
-    if (proj > 0 && proj < wallDist) {
+    if (proj > 0 && proj < blockDist) {
       const perpSq = pFx * pFx + pFz * pFz - proj * proj;
       if (perpSq <= pRad * pRad) {
         hitPlayer = true;
-        endDist = proj;
       }
+    }
+
+    const worldHit = lowHit ?? highHit;
+    let endDist = hitPlayer ? proj : worldHit ? worldHit.dist : maxHighDist;
+    let endY = my;
+    let didGroundImpact = false;
+    if (!hitPlayer && !worldHit && maxHighDist >= 6.0 && Math.random() < 0.45) {
+      const pDist = Math.hypot(playerX - e.x, playerZ - e.z);
+      const groundDist = Math.max(
+        4.5,
+        Math.min(maxHighDist - 0.25, Math.min(26.0, pDist + (Math.random() - 0.35) * 7.5))
+      );
+      endDist = groundDist;
+      endY = 0.04;
+      didGroundImpact = true;
     }
 
     const endX = e.x + sx * endDist;
@@ -1700,7 +1879,7 @@ export class EnemyManager {
     const tx = dot > 0.15 ? mx : e.x + sx * 0.25;
     const tz = dot > 0.15 ? mz : e.z + sz * 0.25;
 
-    fx.spawnTracer(tx, my, tz, endX, my, endZ, 0xffaa66);
+    fx.spawnTracer(tx, my, tz, endX, endY, endZ, 0xffaa66);
     fx.spawnSmoke(
       mx,
       my,
@@ -1725,10 +1904,51 @@ export class EnemyManager {
 
     if (hitPlayer) {
       onPlayerHit(e.weapon === 'rifle' ? 11 : 13, sx, sz);
-      fx.spawnChipBurst(endX, my, endZ, sx, sz, 4, 0x8a2424, 0.8);
-    } else if (wallHit) {
-      const hy = wallHit.collider.heightType === 'low' ? Math.min(wallHit.collider.topY * 0.82, my) : my;
-      fx.spawnChipBurst(wallHit.x, hy, wallHit.z, -sx, -sz, 4, 0x999fa2, 0.7);
+    } else if (worldHit) {
+      const hy =
+        worldHit.collider.heightType === 'low'
+          ? Math.min(worldHit.collider.topY * 0.82, my)
+          : my;
+      const kind = worldHit.collider.kind;
+      if (kind === 'car') {
+        const carDmg = e.weapon === 'rifle' ? 9 : 11;
+        const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, sx, sz, carDmg);
+        fx.spawnCarHitEffects(
+          worldHit.x,
+          hy,
+          worldHit.z,
+          sx,
+          sz,
+          res.carX,
+          res.carZ,
+          res.colorHex,
+          res.brokeHeadlights,
+          res.brokeGlass,
+          res.detachedParts,
+          res.ignited,
+          false,
+          res.detachStage,
+          res.tireBurst,
+          res.tireX,
+          res.tireZ
+        );
+      } else if (kind === 'tree') {
+        world.hitTree(worldHit.collider.refIndex, sx, sz);
+        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -sx, -sz, 4, 0x8f7252, 0.8);
+      } else {
+        const hitInfo = world.hitStructure(
+          worldHit.collider,
+          worldHit.x,
+          hy,
+          worldHit.z,
+          sx,
+          sz,
+          e.weapon === 'rifle' ? 12 : 10
+        );
+        fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, sx, sz, hitInfo, false);
+      }
+    } else if (didGroundImpact && spatialHash.isWalkableCell(endX, endZ)) {
+      fx.spawnGroundImpact(endX, endZ, sx, sz);
     }
 
     e.isOpeningShot = false;
@@ -1789,6 +2009,7 @@ export class EnemyManager {
     playerX: number,
     playerZ: number,
     playerCrouching: boolean,
+    world: BuiltWorld,
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings,
@@ -2662,6 +2883,7 @@ export class EnemyManager {
             dirPX,
             dirPZ,
             moveSpeed,
+            world,
             spatialHash,
             fx,
             settings,

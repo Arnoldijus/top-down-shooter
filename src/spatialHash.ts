@@ -93,6 +93,25 @@ export class SpatialHash {
     }
   }
 
+  disableCollider(id: number): boolean {
+    for (let i = 0; i < this.colliders.length; i++) {
+      if (this.colliders[i].id === id) {
+        this.colliders[i].disabled = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  disableCollidersByRef(kind: ColliderBox['kind'], refIndex: number): void {
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i];
+      if (c.kind === kind && c.refIndex === refIndex) {
+        c.disabled = true;
+      }
+    }
+  }
+
   insertCanopy(id: number, x: number, z: number, radius: number): void {
     const entry: CanopyEntry = { id, x, z, radius };
     this.canopies.push(entry);

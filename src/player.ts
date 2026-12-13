@@ -87,6 +87,7 @@ export class PlayerController {
   private readonly tmpBarrelFwd = new THREE.Vector3();
   private readonly tmpEjectDir = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly knockbackOut = { x: 0, z: 0 };
 
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
@@ -248,6 +249,23 @@ export class PlayerController {
 
   isInvulnerable(): boolean {
     return this.dashIframeTimer > 0;
+  }
+
+  applyKnockback(dirX: number, dirZ: number, strength: number, spatialHash: SpatialHash): void {
+    this.vx += dirX * strength;
+    this.vz += dirZ * strength;
+    const pushDist = strength * 0.075;
+    spatialHash.resolveCircleMove(
+      this.x,
+      this.z,
+      this.x + dirX * pushDist,
+      this.z + dirZ * pushDist,
+      0.46,
+      this.knockbackOut
+    );
+    this.x = this.knockbackOut.x;
+    this.z = this.knockbackOut.z;
+    this.root.position.set(this.x, 0, this.z);
   }
 
   /**
@@ -523,7 +541,8 @@ export class PlayerController {
       if (this.ammo[this.weapon] <= 0) {
         this.startReload(settings, fx);
       } else {
-        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer);
+        const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist);
       }
     }
 
@@ -628,7 +647,8 @@ export class PlayerController {
     spatialHash: SpatialHash,
     enemies: EnemyManager,
     fx: FxPoolManager,
-    renderer: PixelRenderer
+    renderer: PixelRenderer,
+    aimDist: number
   ): void {
     this.ammo[this.weapon]--;
     this.fireCooldown = spec.fireInterval;
@@ -709,13 +729,18 @@ export class PlayerController {
       lowHit
     );
 
+    const worldHit = lowHit ?? highHit;
+    const maxGroundRange = Math.min(28.0, spec.range);
+    const clampedAim = Math.max(3.5, Math.min(maxGroundRange, aimDist));
+    const spreadJitter =
+      (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
+    const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
+
     const resolvedEndDist = enemyHit
       ? enemyHit.dist
-      : lowHit
-        ? lowHit.dist
-        : highHit
-          ? highHit.dist
-          : spec.range;
+      : worldHit
+        ? worldHit.dist
+        : groundDist;
     enemies.notifyShotNearMiss(
       this.x,
       this.z,
@@ -748,7 +773,6 @@ export class PlayerController {
       return;
     }
 
-    const worldHit = lowHit ?? highHit;
     if (worldHit) {
       const hy =
         worldHit.collider.heightType === 'low'
@@ -763,44 +787,50 @@ export class PlayerController {
 
       const kind = worldHit.collider.kind;
       if (kind === 'car') {
-        const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ);
-        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 7, 0xffd27a, 1.15);
-        if (res.brokeHeadlights) {
-          fx.spawnShardBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 8, 0xe8f3f7, 0.8);
-        }
+        const carDmg = Math.max(14, Math.min(22, spec.damage * 0.68));
+        const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, carDmg);
+        fx.spawnCarHitEffects(
+          worldHit.x,
+          hy,
+          worldHit.z,
+          dirX,
+          dirZ,
+          res.carX,
+          res.carZ,
+          res.colorHex,
+          res.brokeHeadlights,
+          res.brokeGlass,
+          res.detachedParts,
+          res.ignited,
+          true,
+          res.detachStage,
+          res.tireBurst,
+          res.tireX,
+          res.tireZ
+        );
       } else if (kind === 'tree') {
         world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
         fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
         fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
-      } else if (kind === 'prop') {
-        const propRes = world.hitProp(worldHit.collider.refIndex, spec.damage);
-        if (propRes.kind === 'wood') {
-          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0x9e7c54, 0.9);
-          fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.6, 0.4, -dirZ * 0.6, 0.22, 0xc9b89e, 0.36, 0.95);
-          if (propRes.destroyed) {
-            fx.spawnShardBurst(worldHit.x, hy, worldHit.z, dirX, dirZ, 18, 0x9a7850, 1.2);
-            fx.spawnSmoke(worldHit.x, hy, worldHit.z, 0, 0.7, 0, 0.65, 0xc4b59d, 0.65, 1.15);
-          }
-        } else if (propRes.kind === 'plastic') {
-          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0x7c97a8, 0.9);
-          if (propRes.destroyed) {
-            fx.spawnShardBurst(worldHit.x, hy, worldHit.z, dirX, dirZ, 16, 0x6f8b9c, 1.15);
-            fx.spawnSmoke(worldHit.x, hy, worldHit.z, 0, 0.6, 0, 0.55, 0xc2ccd2, 0.55, 1.05);
-          }
-        } else if (propRes.kind === 'metal') {
-          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 7, 0xffd27a, 1.1);
-        } else {
-          // Clean concrete Jersey barrier: light-grey concrete dust puff + tiny pale debris chips (NO darkening)
-          fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.85, 0.48, -dirZ * 0.85, 0.30, 0xcfd4d8, 0.48, 1.1);
-          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xd8dcdf, 0.78);
-        }
       } else {
-        // Concrete/stone walls & columns: light-grey concrete dust puff + tiny pale debris chips (NO darkening)
-        fx.spawnSmoke(worldHit.x, hy, worldHit.z, -dirX * 0.85, 0.48, -dirZ * 0.85, 0.30, 0xcfd4d8, 0.48, 1.1);
-        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 6, 0xd8dcdf, 0.78);
+        const hitInfo = world.hitStructure(
+          worldHit.collider,
+          worldHit.x,
+          hy,
+          worldHit.z,
+          dirX,
+          dirZ,
+          spec.damage
+        );
+        fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
       }
     } else {
-      fx.spawnTracer(mx, my, mz, mx + dirX * spec.range, my, mz + dirZ * spec.range);
+      const gx = this.x + dirX * groundDist;
+      const gz = this.z + dirZ * groundDist;
+      fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
+      if (spatialHash.isWalkableCell(gx, gz)) {
+        fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+      }
     }
   }
 
