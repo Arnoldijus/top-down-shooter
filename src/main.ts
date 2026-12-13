@@ -13,6 +13,8 @@ import {
 import { buildWorldScene, BuiltWorld } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
+type GameState = 'PLAYING' | 'PAUSED' | 'DEAD';
+
 const diagDot = document.getElementById('diag-webgl-dot')!;
 const diagWebglText = document.getElementById('diag-webgl-text')!;
 const diagFpsEl = document.getElementById('diag-fps')!;
@@ -28,6 +30,10 @@ const ammoMaxEl = document.getElementById('ammo-max')!;
 const reloadTrackEl = document.getElementById('reload-bar-track')!;
 const reloadFillEl = document.getElementById('reload-bar-fill')!;
 const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'));
+const hpValueEl = document.getElementById('hp-value')!;
+const hpBarFillEl = document.getElementById('hp-bar-fill')!;
+const damageVignetteEl = document.getElementById('damage-vignette')!;
+const deathOverlayEl = document.getElementById('death-overlay')!;
 
 const reticleSvg = document.getElementById('reticle-svg') as unknown as SVGSVGElement;
 const retTop = document.getElementById('ret-top')!;
@@ -76,6 +82,10 @@ let currentSeed = 20261211;
 let builtWorld!: BuiltWorld;
 let enemyMgr!: EnemyManager;
 let player!: PlayerController;
+let gameState: GameState = 'PLAYING';
+let playerMaxHp = 100;
+let damageVignetteOpacity = 0;
+let lastVignetteOpacity = -1;
 
 function buildOrRebuildWorld(seed: number): void {
   if (builtWorld) {
@@ -103,6 +113,7 @@ function buildOrRebuildWorld(seed: number): void {
       settings
     );
     pixelRenderer.scene.add(player.root);
+    playerMaxHp = Math.max(1, player.hp);
   } else {
     player.resetForNewMap(
       grid.playerSpawn.x,
@@ -110,9 +121,17 @@ function buildOrRebuildWorld(seed: number): void {
       grid.playerSpawn.yaw,
       settings
     );
+    player.hp = playerMaxHp;
   }
 
   pixelRenderer.snapFocus(player.x, player.z);
+  damageVignetteOpacity = 0;
+  lastVignetteOpacity = 0;
+  damageVignetteEl.style.opacity = '0';
+  deathOverlayEl.classList.add('hidden');
+  if (gameState === 'DEAD') {
+    gameState = 'PLAYING';
+  }
 }
 
 buildOrRebuildWorld(currentSeed);
@@ -149,20 +168,57 @@ let mouseScreenY = window.innerHeight * 0.44;
 let leftMouseDown = false;
 const aimWorld = { x: player.x + 4, z: player.z };
 
-function updateReticleScreenPos(): void {
-  reticleSvg.style.left = `${mouseScreenX}px`;
-  reticleSvg.style.top = `${mouseScreenY}px`;
+// FPS & HUD update helpers
+let lastTime = performance.now();
+let fpsAccum = 0;
+let fpsFrames = 0;
+let currentFps = 60;
+let debugStateAccum = 0.25;
+const barrelScreen = { x: 0, y: 0 };
+
+function syncGameState(): void {
+  if (gameState !== 'DEAD') {
+    gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
+  }
 }
-updateReticleScreenPos();
+
+function enterDeadState(): void {
+  if (gameState === 'DEAD') return;
+  gameState = 'DEAD';
+  leftMouseDown = false;
+  keys.clear();
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  deathOverlayEl.classList.remove('hidden');
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function restartSession(): void {
+  keys.clear();
+  leftMouseDown = false;
+  buildOrRebuildWorld(currentSeed);
+  gameState = 'PLAYING';
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function updateCursorDotPos(): void {
+  barrelMarkerEl.style.left = `${mouseScreenX}px`;
+  barrelMarkerEl.style.top = `${mouseScreenY}px`;
+}
+updateCursorDotPos();
 
 window.addEventListener('pointermove', (e) => {
   mouseScreenX = e.clientX;
   mouseScreenY = e.clientY;
-  updateReticleScreenPos();
+  updateCursorDotPos();
 });
 
 window.addEventListener('pointerdown', (e) => {
-  if (settingsUI.isOpen) return;
+  syncGameState();
+  if (gameState !== 'PLAYING') return;
   if (e.button === 0) {
     leftMouseDown = true;
   } else if (e.button === 2) {
@@ -180,7 +236,8 @@ window.addEventListener('contextmenu', (e) => {
 });
 
 window.addEventListener('wheel', (e) => {
-  if (settingsUI.isOpen) return;
+  syncGameState();
+  if (gameState !== 'PLAYING') return;
   if (Math.abs(e.deltaY) > 4) {
     player.switchWeapon(player.weapon === 'pistol' ? 'rifle' : 'pistol');
   }
@@ -188,20 +245,31 @@ window.addEventListener('wheel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   const code = e.code;
+  if (gameState === 'DEAD') {
+    if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
+      e.preventDefault();
+      restartSession();
+    }
+    return;
+  }
   if (code === 'KeyJ') {
     settingsUI.toggle();
+    syncGameState();
     leftMouseDown = false;
+    keys.clear();
     return;
   }
   if (code === 'Escape' && settingsUI.isOpen) {
     settingsUI.setOpen(false);
+    syncGameState();
     return;
   }
   if (code === 'KeyN') {
     regenerateMap();
     return;
   }
-  if (settingsUI.isOpen) return;
+  syncGameState();
+  if (gameState !== 'PLAYING') return;
 
   keys.add(code);
 
@@ -233,13 +301,6 @@ window.addEventListener('blur', () => {
   keys.clear();
   leftMouseDown = false;
 });
-
-// FPS & HUD update helpers
-let lastTime = performance.now();
-let fpsAccum = 0;
-let fpsFrames = 0;
-let currentFps = 60;
-const barrelScreen = { x: 0, y: 0 };
 
 function updateHudAndReticle(): void {
   const maxMag = player.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
@@ -287,6 +348,23 @@ function updateHudAndReticle(): void {
     coverBadgeEl.classList.add('hidden');
   }
 
+  // Health bar & damage vignette
+  const clampedHp = Math.max(0, Math.min(playerMaxHp, player.hp));
+  const hpFrac = playerMaxHp > 0 ? clampedHp / playerMaxHp : 0;
+  hpValueEl.textContent = String(Math.ceil(clampedHp));
+  hpBarFillEl.style.width = `${(hpFrac * 100).toFixed(1)}%`;
+  const hpMid = hpFrac > 0.3 && hpFrac <= 0.55;
+  const hpLow = hpFrac <= 0.3;
+  hpValueEl.classList.toggle('mid', hpMid);
+  hpValueEl.classList.toggle('low', hpLow);
+  hpBarFillEl.classList.toggle('mid', hpMid);
+  hpBarFillEl.classList.toggle('low', hpLow);
+
+  if (damageVignetteOpacity !== lastVignetteOpacity) {
+    lastVignetteOpacity = damageVignetteOpacity;
+    damageVignetteEl.style.opacity = damageVignetteOpacity.toFixed(3);
+  }
+
   // Dynamic reticle spread brackets
   const spreadPx = 6 + player.currentSpread * 185;
   const inner = spreadPx.toFixed(1);
@@ -300,15 +378,17 @@ function updateHudAndReticle(): void {
   retRight.setAttribute('x1', `${inner}`);
   retRight.setAttribute('x2', `${outer}`);
 
-  // Barrel turn-lag marker (shows where heavy rifle/pistol barrel is currently pointing)
-  if (settings.showBarrelLead && !settingsUI.isOpen) {
+  // Unified spread reticle at projected barrel aim point + subtle cursor dot
+  if (gameState === 'PLAYING') {
     const aimDist = Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z);
     const bp = player.getBarrelPointAtDistance(aimDist);
     pixelRenderer.worldToScreen(bp.x, bp.y, bp.z, barrelScreen);
+    reticleSvg.style.display = 'block';
+    reticleSvg.style.left = `${barrelScreen.x}px`;
+    reticleSvg.style.top = `${barrelScreen.y}px`;
     barrelMarkerEl.style.display = 'block';
-    barrelMarkerEl.style.left = `${barrelScreen.x}px`;
-    barrelMarkerEl.style.top = `${barrelScreen.y}px`;
   } else {
+    reticleSvg.style.display = 'none';
     barrelMarkerEl.style.display = 'none';
   }
 
@@ -432,6 +512,7 @@ function exposeDebugState(): void {
       canopyFadeOpacity: settings.canopyFadeOpacity
     },
     fxActive: fx.getActiveCount(),
+    gameState,
     settingsOpen: settingsUI.isOpen
   };
 }
@@ -455,72 +536,95 @@ function tick(now: number): void {
     diagCountsEl.textContent = `${activeBodies} bodies · ${fx.getActiveCount()} fx`;
   }
 
-  // Project cursor onto aim plane every frame
-  pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+  syncGameState();
 
-  // Movement vector
-  let moveX = 0;
-  let moveZ = 0;
-  if (!settingsUI.isOpen) {
+  // Smoothly decay radial damage vignette
+  if (damageVignetteOpacity > 0) {
+    damageVignetteOpacity *= Math.exp(-dt * 3.2);
+    if (damageVignetteOpacity < 0.005) damageVignetteOpacity = 0;
+  }
+
+  if (gameState === 'PLAYING') {
+    // Project cursor onto aim plane every frame
+    pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+
+    // Movement vector
+    let moveX = 0;
+    let moveZ = 0;
     if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ -= 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+
+    // Update player & heavy gunplay
+    player.update(
+      dt,
+      {
+        moveX,
+        moveZ,
+        firing: leftMouseDown,
+        aimWorldX: aimWorld.x,
+        aimWorldZ: aimWorld.z
+      },
+      settings,
+      builtWorld,
+      builtWorld.spatialHash,
+      enemyMgr,
+      fx,
+      pixelRenderer
+    );
+
+    // Update smooth follow camera BEFORE enemy viewport visibility checks
+    pixelRenderer.updateFollow(
+      dt,
+      player.x,
+      player.z,
+      aimWorld.x,
+      aimWorld.z,
+      settings.cameraLookAhead
+    );
+
+    // Update enemies & tactical AI
+    enemyMgr.update(
+      dt,
+      player.x,
+      player.z,
+      player.crouchAmount > 0.5 && player.peekAmount < 0.25,
+      builtWorld.spatialHash,
+      fx,
+      settings,
+      (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
+      (damage, dirX, dirZ) => {
+        if (gameState !== 'PLAYING') return;
+        player.hp = Math.max(0, player.hp - damage);
+        damageVignetteOpacity = Math.min(
+          0.95,
+          damageVignetteOpacity + Math.max(0.38, Math.min(0.65, damage * 0.025))
+        );
+        pixelRenderer.addDirectionalKick(dirX, dirZ, 0.28);
+        if (player.hp <= 0) {
+          enterDeadState();
+        }
+      }
+    );
+
+    // Update cars (wobble & damaged hood smoke)
+    builtWorld.updateCars(dt, (x, y, z, vx, vy, vz, size, color) => {
+      fx.spawnSmoke(x, y, z, vx, vy, vz, size, color, 1.4, 1.1);
+    });
+
+    // Update FX pools & handle cryo detonations
+    fx.update(dt, (cx, cz, radius) => {
+      enemyMgr.freezeInRadius(cx, cz, radius, fx);
+    });
+  } else if (gameState === 'DEAD') {
+    builtWorld.updateCars(dt, (x, y, z, vx, vy, vz, size, color) => {
+      fx.spawnSmoke(x, y, z, vx, vy, vz, size, color, 1.4, 1.1);
+    });
+    fx.update(dt, (cx, cz, radius) => {
+      enemyMgr.freezeInRadius(cx, cz, radius, fx);
+    });
   }
-
-  // Update player & heavy gunplay
-  player.update(
-    dt,
-    {
-      moveX,
-      moveZ,
-      firing: leftMouseDown && !settingsUI.isOpen,
-      aimWorldX: aimWorld.x,
-      aimWorldZ: aimWorld.z
-    },
-    settings,
-    builtWorld,
-    builtWorld.spatialHash,
-    enemyMgr,
-    fx,
-    pixelRenderer
-  );
-
-  // Update smooth follow camera BEFORE enemy viewport visibility checks
-  pixelRenderer.updateFollow(
-    dt,
-    player.x,
-    player.z,
-    aimWorld.x,
-    aimWorld.z,
-    settings.cameraLookAhead
-  );
-
-  // Update enemies & tactical AI
-  enemyMgr.update(
-    dt,
-    player.x,
-    player.z,
-    player.crouchAmount > 0.5 && player.peekAmount < 0.25,
-    builtWorld.spatialHash,
-    fx,
-    settings,
-    (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
-    (damage, dirX, dirZ) => {
-      player.hp = Math.max(15, player.hp - damage);
-      pixelRenderer.addDirectionalKick(dirX, dirZ, 0.28);
-    }
-  );
-
-  // Update cars (wobble & damaged hood smoke)
-  builtWorld.updateCars(dt, (x, y, z, vx, vy, vz, size, color) => {
-    fx.spawnSmoke(x, y, z, vx, vy, vz, size, color, 1.4, 1.1);
-  });
-
-  // Update FX pools & handle cryo detonations
-  fx.update(dt, (cx, cz, radius) => {
-    enemyMgr.freezeInRadius(cx, cz, radius, fx);
-  });
 
   // Update tree height scale, sway, and per-tree canopy occlusion fade (player + combat enemies)
   const camDir = pixelRenderer.getCamForwardXZ();
@@ -538,7 +642,13 @@ function tick(now: number): void {
   );
 
   updateHudAndReticle();
-  exposeDebugState();
+
+  debugStateAccum += Math.max(0, rawDt);
+  if (debugStateAccum >= 0.25) {
+    debugStateAccum = 0;
+    exposeDebugState();
+  }
+
   pixelRenderer.render();
 }
 

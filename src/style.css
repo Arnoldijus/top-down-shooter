@@ -57,6 +57,22 @@ body {
   image-rendering: crisp-edges;
 }
 
+/* Radial red edge vignette on damage */
+#damage-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(180, 28, 28, 0) 48%,
+    rgba(190, 26, 26, 0.42) 82%,
+    rgba(165, 14, 18, 0.88) 100%
+  );
+  will-change: opacity;
+}
+
 .hidden {
   display: none !important;
 }
@@ -293,6 +309,63 @@ body {
   border-color: #bfeaf7;
 }
 
+.hp-row {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(162, 178, 184, 0.14);
+}
+
+.hp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hp-label {
+  color: var(--text-muted);
+}
+
+#hp-value {
+  color: var(--text-main);
+  font-weight: 700;
+}
+
+#hp-value.mid {
+  color: var(--accent-amber);
+}
+
+#hp-value.low {
+  color: var(--accent-warn);
+}
+
+.hp-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.hp-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--accent-moss);
+  transition: width 80ms linear, background-color 120ms ease;
+}
+
+.hp-fill.mid {
+  background: var(--accent-amber);
+}
+
+.hp-fill.low {
+  background: var(--accent-warn);
+}
+
 /* Dynamic Reticle */
 #reticle-layer {
   position: absolute;
@@ -336,14 +409,38 @@ body {
   position: absolute;
   left: -999px;
   top: -999px;
-  width: 6px;
-  height: 6px;
-  margin-left: -3px;
-  margin-top: -3px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  margin-top: -2px;
   border-radius: 50%;
-  border: 1.4px solid var(--accent-amber);
-  background: rgba(199, 164, 91, 0.25);
-  opacity: 0.78;
+  background: rgba(232, 236, 239, 0.45);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.55);
+}
+
+/* Minimal death overlay */
+#death-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 8, 9, 0.56);
+  pointer-events: none;
+}
+
+.death-banner {
+  background: rgba(18, 13, 14, 0.9);
+  border: 1px solid rgba(212, 106, 92, 0.62);
+  border-radius: 4px;
+  padding: 14px 24px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f2d2cc;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
 /* Tabbed J-Key Settings Drawer */

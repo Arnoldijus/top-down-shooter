@@ -15,6 +15,9 @@
     <div id="game-root">
       <div id="canvas-mount"></div>
 
+      <!-- Radial red edge damage vignette -->
+      <div id="damage-vignette" aria-hidden="true"></div>
+
       <!-- Top-left WebGL diagnostic badge -->
       <div id="diag-badge" aria-live="polite">
         <div class="diag-row">
@@ -61,12 +64,21 @@
             <span class="cryo-pip ready"></span>
           </div>
         </div>
+        <div class="hp-row">
+          <div class="hp-header">
+            <span class="hp-label">HP</span>
+            <span id="hp-value">100</span>
+          </div>
+          <div class="hp-track">
+            <div id="hp-bar-fill" class="hp-fill"></div>
+          </div>
+        </div>
       </div>
 
       <!-- Dynamic low-latency aim reticle + barrel lag indicator -->
       <div id="reticle-layer">
         <svg id="reticle-svg" width="160" height="160" viewBox="-80 -80 160 160">
-          <!-- Instant mouse center dot -->
+          <!-- Unified barrel-aligned center dot -->
           <circle id="reticle-dot" cx="0" cy="0" r="2.2" />
           <!-- Expanding / settling spread brackets -->
           <line id="ret-top" x1="0" y1="-14" x2="0" y2="-6" />
@@ -76,7 +88,12 @@
           <!-- Reload ring -->
           <circle id="reticle-reload-ring" cx="0" cy="0" r="18" class="hidden" />
         </svg>
-        <div id="barrel-marker" title="Weapon Barrel Alignment"></div>
+        <div id="barrel-marker" title="Cursor Position"></div>
+      </div>
+
+      <!-- Minimal death overlay -->
+      <div id="death-overlay" class="hidden" role="status" aria-live="assertive">
+        <div class="death-banner">DOWN // PRESS R OR SPACE TO RESTART</div>
       </div>
 
       <!-- Tabbed J-Key Engine Settings Panel -->
