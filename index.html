@@ -51,12 +51,13 @@
         <span id="enemy-remaining">HOSTILES: 0</span>
       </div>
 
-      <!-- Brief non-blocking wave banner -->
+      <!-- Brief non-blocking wave banner & Echo pickup toast -->
       <div id="wave-banner" class="hidden">WAVE 1 · VOKIEČIŲ G.</div>
+      <div id="echo-toast" class="hidden" aria-live="polite"></div>
 
       <!-- Bottom-left tactical control hints -->
       <div id="hud-hints">
-        WASD Move · Space Dash · F/Shift Shove · E Finisher · LMB Fire · RMB/G Frag · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
+        WASD Move · Space Dash · F/Shift Shove · E Finisher · LMB Fire · RMB/G Frag · R Reload · 1/2 Weapon · C Crouch · N New Map · I Inventory · J Settings
       </div>
 
       <!-- Bottom-right minimal weapon, ammo, dash & frag HUD -->
@@ -73,6 +74,15 @@
         </div>
         <div id="reload-bar-track" class="reload-track">
           <div id="reload-bar-fill" class="reload-fill"></div>
+        </div>
+        <div id="heat-row" class="heat-row hidden">
+          <div class="heat-header">
+            <span class="heat-label">HEAT</span>
+            <span id="heat-status" class="heat-status">0%</span>
+          </div>
+          <div class="heat-track">
+            <div id="heat-bar-fill" class="heat-fill"></div>
+          </div>
         </div>
         <div class="dash-row">
           <span class="dash-label">DASH</span>
@@ -140,7 +150,7 @@
           <h1 class="menu-title">VILNIUS TOWN HALL</h1>
           <div class="menu-subtitle">TACTICAL 4-WAVE SURVIVAL</div>
           <div class="menu-controls">
-            WASD Move · Mouse Aim/Fire · Space Dash/Perfect Dodge · F/Shift Shove · RMB/G Frag · E Execute Elite · 1/2 Weapons · C Crouch · J Tuning
+            WASD Move · Mouse Aim/Fire · Space Dash/Perfect Dodge · F/Shift Shove · RMB/G Frag · E Execute Elite · 1/2 Weapons · C Crouch · I Inventory · J Tuning
           </div>
           <div class="overlay-actions">
             <button id="btn-play-game" type="button" class="overlay-btn primary">PLAY GAME</button>
@@ -176,6 +186,110 @@
             <button id="btn-main-menu" type="button" class="overlay-btn subtle">MAIN MENU</button>
           </div>
           <div class="overlay-hint">PRESS R OR SPACE TO RETRY</div>
+        </div>
+      </div>
+
+      <!-- I-Key Pause & 3-Zone Echo Inventory Overlay -->
+      <div id="inventory-overlay" class="overlay-screen hidden" role="dialog" aria-label="Weapon Echo Inventory">
+        <div class="inv-modal">
+          <div class="inv-header">
+            <div class="inv-title-group">
+              <span class="inv-title">INVENTORY // AIDAI</span>
+              <span class="settings-keycap">I</span>
+              <span class="inv-paused-badge">PAUSED</span>
+            </div>
+            <button id="btn-close-inventory" type="button" class="action-btn subtle">CLOSE [I / ESC]</button>
+          </div>
+
+          <div class="inv-zones-grid">
+            <!-- Zone 1: Weapon (Active) -->
+            <section class="inv-zone active" aria-label="Zone 1 Weapon">
+              <div class="inv-zone-header">
+                <span class="inv-zone-title">1. GINKLAS</span>
+                <span class="inv-zone-sub active">WEAPON · ACTIVE</span>
+              </div>
+
+              <div class="inv-weapon-tabs" role="tablist">
+                <button id="inv-tab-pistol" type="button" class="inv-weapon-tab active" role="tab">
+                  <span>[1] SHOTGUN</span>
+                  <span id="inv-tab-pistol-badge" class="inv-tab-badge">0/2</span>
+                </button>
+                <button id="inv-tab-rifle" type="button" class="inv-weapon-tab" role="tab">
+                  <span>[2] HEAVY RIFLE</span>
+                  <span id="inv-tab-rifle-badge" class="inv-tab-badge">0/2</span>
+                </button>
+              </div>
+
+              <div class="inv-prog-header">
+                <div class="inv-prog-stat">
+                  <span class="inv-prog-label">EVOLUTIONS:</span>
+                  <span id="inv-evolutions-val" class="inv-prog-val">0</span>
+                </div>
+                <div class="inv-prog-stat">
+                  <span class="inv-prog-label">RESONANCE LVL:</span>
+                  <span id="inv-resonance-val" class="inv-prog-val accent">0</span>
+                  <span id="inv-resonance-bonus" class="inv-prog-bonus"></span>
+                </div>
+              </div>
+
+              <div class="inv-slots-row">
+                <button id="inv-slot-0" type="button" class="inv-slot-card empty" data-slot="0"></button>
+                <button id="inv-slot-1" type="button" class="inv-slot-card empty" data-slot="1"></button>
+              </div>
+
+              <div id="inv-synergy-box" class="inv-synergy-box">Fill 2 slots for Synergy</div>
+
+              <div class="inv-evolve-row">
+                <button id="btn-evolve-weapon" type="button" class="inv-evolve-btn" disabled>
+                  EVOLVE WEAPON (FUSE SCAR)
+                </button>
+                <div id="inv-zone-feedback" class="inv-zone-feedback"></div>
+              </div>
+
+              <div class="inv-scars-section">
+                <div class="inv-scars-header">
+                  <span>SCARS (PERMANENT)</span>
+                  <span id="inv-scars-count" class="inv-scars-count">0</span>
+                </div>
+                <div id="inv-scars-list" class="inv-scars-list"></div>
+              </div>
+            </section>
+
+            <!-- Zone 2: Body (Locked) -->
+            <section class="inv-zone locked" aria-label="Zone 2 Body Locked">
+              <div class="inv-zone-header">
+                <span class="inv-zone-title">2. KŪNAS</span>
+                <span class="inv-zone-sub">BODY · ARMOR</span>
+              </div>
+              <div class="inv-locked-body">
+                <div class="inv-lock-pill">LOCKED · COMING NEXT</div>
+                <div class="inv-lock-desc">Exo-plating, mobility &amp; survival Echoes reserved for future build.</div>
+              </div>
+            </section>
+
+            <!-- Zone 3: Soul (Locked) -->
+            <section class="inv-zone locked" aria-label="Zone 3 Soul Locked">
+              <div class="inv-zone-header">
+                <span class="inv-zone-title">3. SIELA</span>
+                <span class="inv-zone-sub">SOUL</span>
+              </div>
+              <div class="inv-locked-body">
+                <div class="inv-lock-pill">LOCKED · COMING NEXT</div>
+                <div class="inv-lock-desc">Resonance core &amp; tactical active traits reserved for future build.</div>
+              </div>
+            </section>
+          </div>
+
+          <div class="inv-stash-tray">
+            <div class="inv-stash-header">
+              <div class="inv-stash-title-wrap">
+                <span class="inv-stash-title">SURINKTI AIDAI (ECHO STASH)</span>
+                <span id="inv-stash-count" class="inv-stash-count">0</span>
+              </div>
+              <span id="inv-stash-target" class="inv-stash-target">Equip into: SHOTGUN</span>
+            </div>
+            <div id="inv-stash-grid" class="inv-stash-grid"></div>
+          </div>
         </div>
       </div>
 

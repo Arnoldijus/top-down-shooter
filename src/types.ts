@@ -336,3 +336,466 @@ export const SUBAREA_NAMES: Record<SubAreaId, string> = {
   didzioji_street: 'DIDŽIOJI G.',
   stikliu_alley: 'STIKLIŲ ALLEY'
 };
+
+export type EchoCategory = 'long_range' | 'short_range';
+
+export interface WeaponEchoDef {
+  id: string;
+  name: string;
+  category: EchoCategory;
+  weight: number;
+  description: string;
+  spreadMul: number;
+  burstCount: number;
+  magMul: number;
+  reloadMul: number;
+  damageMul: number;
+  fireIntervalMul: number;
+  heatPerShot: number;
+  rangeMul: number;
+  knockbackMul: number;
+}
+
+export interface WeaponProgressionState {
+  slots: [WeaponEchoDef | null, WeaponEchoDef | null];
+  scars: WeaponEchoDef[];
+  evolutions: number;
+  resonanceLevel: number;
+  heat: number;
+  overheated: boolean;
+}
+
+export interface WeaponSynergyInfo {
+  kind: 'none' | 'long_range' | 'short_range' | 'hybrid';
+  name: string;
+  summary: string;
+  damageMul: number;
+  spreadMul: number;
+  knockbackMul: number;
+  reloadMul: number;
+  fireIntervalMul: number;
+  coolRateMul: number;
+}
+
+export interface EffectiveWeaponMods {
+  spreadMul: number;
+  burstCount: number;
+  magMul: number;
+  reloadMul: number;
+  damageMul: number;
+  fireIntervalMul: number;
+  heatPerShot: number;
+  rangeMul: number;
+  knockbackMul: number;
+  coolRateMul: number;
+  synergy: WeaponSynergyInfo;
+}
+
+type EchoPartial = Pick<WeaponEchoDef, 'id' | 'name' | 'category' | 'weight' | 'description'> &
+  Partial<Omit<WeaponEchoDef, 'id' | 'name' | 'category' | 'weight' | 'description'>>;
+
+function makeEcho(partial: EchoPartial): WeaponEchoDef {
+  return {
+    id: partial.id,
+    name: partial.name,
+    category: partial.category,
+    weight: partial.weight,
+    description: partial.description,
+    spreadMul: partial.spreadMul ?? 1,
+    burstCount: partial.burstCount ?? 1,
+    magMul: partial.magMul ?? 1,
+    reloadMul: partial.reloadMul ?? 1,
+    damageMul: partial.damageMul ?? 1,
+    fireIntervalMul: partial.fireIntervalMul ?? 1,
+    heatPerShot: partial.heatPerShot ?? 0,
+    rangeMul: partial.rangeMul ?? 1,
+    knockbackMul: partial.knockbackMul ?? 1
+  };
+}
+
+export interface ScarTuningConfig {
+  scarStrengthMul: number;
+  evolutionsPerResonance: number;
+  resonanceDamageBonus: number;
+  resonanceReloadBonus: number;
+  synergyLongDamageMul: number;
+  synergyLongSpreadMul: number;
+  synergyShortKnockbackMul: number;
+  synergyShortDamageMul: number;
+  synergyHybridReloadMul: number;
+  heatCoolRate: number;
+  overheatCoolRate: number;
+}
+
+export const DEFAULT_SCAR_CONFIG: ScarTuningConfig = {
+  scarStrengthMul: 0.7,
+  evolutionsPerResonance: 2,
+  resonanceDamageBonus: 0.06,
+  resonanceReloadBonus: 0.05,
+  synergyLongDamageMul: 1.15,
+  synergyLongSpreadMul: 0.85,
+  synergyShortKnockbackMul: 1.05,
+  synergyShortDamageMul: 1.12,
+  synergyHybridReloadMul: 0.85,
+  heatCoolRate: 26,
+  overheatCoolRate: 38
+};
+
+export type EchoTunableKey =
+  | 'weight'
+  | 'spreadMul'
+  | 'burstCount'
+  | 'magMul'
+  | 'reloadMul'
+  | 'damageMul'
+  | 'fireIntervalMul'
+  | 'heatPerShot'
+  | 'rangeMul'
+  | 'knockbackMul';
+
+export const ECHO_TUNABLE_KEYS: readonly EchoTunableKey[] = [
+  'weight',
+  'spreadMul',
+  'burstCount',
+  'magMul',
+  'reloadMul',
+  'damageMul',
+  'fireIntervalMul',
+  'heatPerShot',
+  'rangeMul',
+  'knockbackMul'
+];
+
+export const FACTORY_ECHO_POOL: readonly Readonly<WeaponEchoDef>[] = [
+  // Long Range (5)
+  makeEcho({
+    id: 'tight_bore',
+    name: 'Tight Bore',
+    category: 'long_range',
+    weight: 26,
+    description: '-50% spread',
+    spreadMul: 0.5
+  }),
+  makeEcho({
+    id: 'double_tap_burst',
+    name: 'Double-Tap Burst',
+    category: 'long_range',
+    weight: 22,
+    description: '2-round burst, -30% spread, +15% faster fire',
+    burstCount: 2,
+    spreadMul: 0.7,
+    fireIntervalMul: 0.85
+  }),
+  makeEcho({
+    id: 'extended_drum',
+    name: 'Extended Drum',
+    category: 'long_range',
+    weight: 22,
+    description: '2x magazine, +60% reload time',
+    magMul: 2,
+    reloadMul: 1.6
+  }),
+  makeEcho({
+    id: 'heavy_caliber',
+    name: 'Heavy Caliber',
+    category: 'long_range',
+    weight: 18,
+    description: '+80% damage, +35% slower fire',
+    damageMul: 1.8,
+    fireIntervalMul: 1.35
+  }),
+  makeEcho({
+    id: 'overclocked_bolt',
+    name: 'Overclocked Bolt',
+    category: 'long_range',
+    weight: 12,
+    description: '+35% fire rate, +8 heat/shot (can overheat)',
+    fireIntervalMul: 0.65,
+    heatPerShot: 8
+  }),
+  // Short Range (5)
+  makeEcho({
+    id: 'full_choke',
+    name: 'Full Choke',
+    category: 'short_range',
+    weight: 26,
+    description: '-50% cone spread, +50% effective range',
+    spreadMul: 0.5,
+    rangeMul: 1.5
+  }),
+  makeEcho({
+    id: 'twin_shell_burst',
+    name: 'Twin-Shell Burst',
+    category: 'short_range',
+    weight: 22,
+    description: '2-shell burst, +40% reload time',
+    burstCount: 2,
+    reloadMul: 1.4
+  }),
+  makeEcho({
+    id: 'extended_tube',
+    name: 'Extended Tube',
+    category: 'short_range',
+    weight: 22,
+    description: '2x shells, +50% reload time',
+    magMul: 2,
+    reloadMul: 1.5
+  }),
+  makeEcho({
+    id: 'magnum_buckshot',
+    name: 'Magnum Buckshot',
+    category: 'short_range',
+    weight: 18,
+    description: '+80% damage, +15% knockback, +35% slower fire',
+    damageMul: 1.8,
+    knockbackMul: 1.15,
+    fireIntervalMul: 1.35
+  }),
+  makeEcho({
+    id: 'slam_fire_receiver',
+    name: 'Slam-Fire Receiver',
+    category: 'short_range',
+    weight: 12,
+    description: '+40% fire rate, +11 heat/shot (can overheat)',
+    fireIntervalMul: 0.6,
+    heatPerShot: 11
+  })
+];
+
+export const WEAPON_ECHO_POOL: WeaponEchoDef[] = FACTORY_ECHO_POOL.map((e) => ({ ...e }));
+
+export function getLiveEchoById(id: string): WeaponEchoDef | undefined {
+  const baseId = id.endsWith('_scar') ? id.slice(0, -5) : id;
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    if (WEAPON_ECHO_POOL[i].id === baseId) {
+      return WEAPON_ECHO_POOL[i];
+    }
+  }
+  return undefined;
+}
+
+export function createInitialWeaponProgression(): WeaponProgressionState {
+  return {
+    slots: [null, null],
+    scars: [],
+    evolutions: 0,
+    resonanceLevel: 0,
+    heat: 0,
+    overheated: false
+  };
+}
+
+export function rollWeightedEcho(rng: () => number = Math.random): WeaponEchoDef {
+  let totalWeight = 0;
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    totalWeight += Math.max(0, WEAPON_ECHO_POOL[i].weight);
+  }
+  if (totalWeight <= 0) {
+    return WEAPON_ECHO_POOL[0];
+  }
+  let roll = rng() * totalWeight;
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    roll -= Math.max(0, WEAPON_ECHO_POOL[i].weight);
+    if (roll <= 0) {
+      return WEAPON_ECHO_POOL[i];
+    }
+  }
+  return WEAPON_ECHO_POOL[WEAPON_ECHO_POOL.length - 1];
+}
+
+function scaleDelta(val: number, scale: number): number {
+  return 1 + (val - 1) * scale;
+}
+
+function formatPctDelta(mul: number): string {
+  const pct = Math.round((mul - 1) * 100);
+  return pct >= 0 ? `+${pct}%` : `${pct}%`;
+}
+
+export function formatEchoDescription(echo: WeaponEchoDef): string {
+  const parts: string[] = [];
+  if (echo.burstCount >= 2) {
+    parts.push(echo.category === 'short_range' ? '2-shell burst' : '2-round burst');
+  }
+  if (Math.abs(echo.damageMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.damageMul)} damage`);
+  if (Math.abs(echo.spreadMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.spreadMul)} spread`);
+  if (Math.abs(echo.magMul - 1) > 1e-3) {
+    const magText = echo.magMul.toFixed(2).replace(/\.?0+$/, '');
+    parts.push(`${magText}x ${echo.category === 'short_range' ? 'shells' : 'mag'}`);
+  }
+  if (Math.abs(echo.rangeMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.rangeMul)} range`);
+  if (Math.abs(echo.knockbackMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.knockbackMul)} knockback`);
+  if (Math.abs(echo.fireIntervalMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.fireIntervalMul)} interval`);
+  if (Math.abs(echo.reloadMul - 1) > 1e-3) parts.push(`${formatPctDelta(echo.reloadMul)} reload`);
+  if (echo.heatPerShot > 0.05) {
+    parts.push(`+${Math.round(echo.heatPerShot * 10) / 10} heat/shot`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'No active modifiers';
+}
+
+export function updateEchoDescription(echo: WeaponEchoDef): void {
+  echo.description = formatEchoDescription(echo);
+}
+
+export function createScarFromEcho(
+  echo: WeaponEchoDef,
+  scarStrengthMul: number = DEFAULT_SCAR_CONFIG.scarStrengthMul
+): WeaponEchoDef {
+  const base = getLiveEchoById(echo.id) ?? echo;
+  const scale = Math.max(0.05, scarStrengthMul);
+  const spreadMul = scaleDelta(base.spreadMul, scale);
+  const magMul = scaleDelta(base.magMul, scale);
+  const reloadMul = scaleDelta(base.reloadMul, scale);
+  const damageMul = scaleDelta(base.damageMul, scale);
+  const fireIntervalMul = scaleDelta(base.fireIntervalMul, scale);
+  const rangeMul = scaleDelta(base.rangeMul, scale);
+  const knockbackMul = scaleDelta(base.knockbackMul, scale);
+  const heatPerShot = base.heatPerShot > 0 ? Math.round(base.heatPerShot * scale * 10) / 10 : 0;
+  const burstCount = base.burstCount > 1 ? Math.max(2, Math.round(base.burstCount)) : 1;
+
+  const scar: WeaponEchoDef = {
+    id: `${base.id}_scar`,
+    name: base.name,
+    category: base.category,
+    weight: base.weight,
+    description: '',
+    spreadMul,
+    burstCount,
+    magMul,
+    reloadMul,
+    damageMul,
+    fireIntervalMul,
+    heatPerShot,
+    rangeMul,
+    knockbackMul
+  };
+  scar.description = formatEchoDescription(scar);
+  return scar;
+}
+
+export const TUNING_STORAGE_KEY = 'vilnius_shooter_defaults_v1';
+
+export interface SavedTuningBundle {
+  settings: GameSettings;
+  scarConfig: ScarTuningConfig;
+  echoTuning: Record<string, Partial<WeaponEchoDef>>;
+}
+
+export function extractEchoTuningMap(): Record<string, Partial<WeaponEchoDef>> {
+  const out: Record<string, Partial<WeaponEchoDef>> = {};
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    const echo = WEAPON_ECHO_POOL[i];
+    const entry: Partial<WeaponEchoDef> = {};
+    for (let k = 0; k < ECHO_TUNABLE_KEYS.length; k++) {
+      const key = ECHO_TUNABLE_KEYS[k];
+      entry[key] = echo[key];
+    }
+    out[echo.id] = entry;
+  }
+  return out;
+}
+
+export function resetEchoPoolToFactory(): void {
+  for (let i = 0; i < FACTORY_ECHO_POOL.length; i++) {
+    Object.assign(WEAPON_ECHO_POOL[i], FACTORY_ECHO_POOL[i]);
+  }
+}
+
+export function applyEchoTuningMap(echoTuning?: Record<string, Partial<WeaponEchoDef>>): void {
+  resetEchoPoolToFactory();
+  if (!echoTuning || typeof echoTuning !== 'object') return;
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    const echo = WEAPON_ECHO_POOL[i];
+    const factory = FACTORY_ECHO_POOL[i];
+    const patch = echoTuning[echo.id];
+    if (!patch || typeof patch !== 'object') continue;
+
+    let statModified = false;
+    for (let k = 0; k < ECHO_TUNABLE_KEYS.length; k++) {
+      const key = ECHO_TUNABLE_KEYS[k];
+      const raw = patch[key];
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+
+      let clean = raw;
+      if (key === 'weight') clean = Math.max(1, Math.round(raw));
+      else if (key === 'burstCount') clean = raw >= 1.5 ? 2 : 1;
+      else if (key === 'heatPerShot') clean = Math.max(0, raw);
+      else clean = Math.max(0.05, raw);
+
+      echo[key] = clean;
+      if (key !== 'weight' && Math.abs(clean - factory[key]) > 1e-4) {
+        statModified = true;
+      }
+    }
+    if (statModified) {
+      updateEchoDescription(echo);
+    }
+  }
+}
+
+export function loadSavedDefaults(
+  targetSettings: GameSettings,
+  targetScarConfig: ScarTuningConfig
+): boolean {
+  Object.assign(targetSettings, DEFAULT_SETTINGS);
+  Object.assign(targetScarConfig, DEFAULT_SCAR_CONFIG);
+  resetEchoPoolToFactory();
+
+  try {
+    const raw = window.localStorage.getItem(TUNING_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<SavedTuningBundle> | null;
+    if (!parsed || typeof parsed !== 'object') return false;
+
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      const s = parsed.settings as unknown as Record<string, unknown>;
+      for (const key of Object.keys(DEFAULT_SETTINGS) as Array<keyof GameSettings>) {
+        const val = s[key];
+        if (typeof DEFAULT_SETTINGS[key] === 'boolean') {
+          if (typeof val === 'boolean') {
+            (targetSettings[key] as boolean) = val;
+          }
+        } else if (typeof val === 'number' && Number.isFinite(val)) {
+          (targetSettings[key] as number) = val;
+        }
+      }
+    }
+
+    if (parsed.scarConfig && typeof parsed.scarConfig === 'object') {
+      const sc = parsed.scarConfig as unknown as Record<string, unknown>;
+      for (const key of Object.keys(DEFAULT_SCAR_CONFIG) as Array<keyof ScarTuningConfig>) {
+        const val = sc[key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          targetScarConfig[key] = val;
+        }
+      }
+    }
+
+    if (parsed.echoTuning && typeof parsed.echoTuning === 'object') {
+      applyEchoTuningMap(parsed.echoTuning);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function saveDefaultsToStorage(bundle: SavedTuningBundle): boolean {
+  try {
+    window.localStorage.setItem(TUNING_STORAGE_KEY, JSON.stringify(bundle));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearSavedDefaults(): boolean {
+  try {
+    window.localStorage.removeItem(TUNING_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+

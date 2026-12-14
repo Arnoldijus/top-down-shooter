@@ -3,8 +3,26 @@ import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
 import { SpatialHash } from './spatialHash';
-import { ColliderBox, CombatFeedback, GameSettings, HitMarkerKind, WEAPON_SPECS, WeaponId } from './types';
+import {
+  ColliderBox,
+  CombatFeedback,
+  createInitialWeaponProgression,
+  createScarFromEcho,
+  DEFAULT_SCAR_CONFIG,
+  EffectiveWeaponMods,
+  GameSettings,
+  getLiveEchoById,
+  HitMarkerKind,
+  ScarTuningConfig,
+  WEAPON_SPECS,
+  WeaponEchoDef,
+  WeaponId,
+  WeaponProgressionState,
+  WeaponSynergyInfo
+} from './types';
 import { BuiltWorld } from './worldBuilder';
+
+const WEAPON_IDS: readonly WeaponId[] = ['pistol', 'rifle'];
 
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -44,6 +62,12 @@ export class PlayerController {
   aimYaw = 0;
   weapon: WeaponId = 'pistol';
 
+  echoStash: WeaponEchoDef[] = [];
+  weaponProg: Record<WeaponId, WeaponProgressionState> = {
+    pistol: createInitialWeaponProgression(),
+    rifle: createInitialWeaponProgression()
+  };
+
   ammo: Record<WeaponId, number> = { pistol: 6, rifle: 24 };
   reloading = false;
   reloadTimer = 0;
@@ -51,6 +75,9 @@ export class PlayerController {
   reloadLower = 0;
 
   fireCooldown = 0;
+  private burstRemaining = 0;
+  private burstDelayTimer = 0;
+  private burstWeapon: WeaponId = 'pistol';
   firingMoveTimer = 0;
   suppression = 0;
   suppressionHoldTimer = 0;
@@ -110,10 +137,18 @@ export class PlayerController {
   private readonly coverQueryScratch: ColliderBox[] = [];
   private readonly pierceHits: EnemyRayHit[] = [];
 
+  readonly scarConfig: ScarTuningConfig;
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
 
-  constructor(spawnX: number, spawnZ: number, spawnYaw: number, settings: GameSettings) {
+  constructor(
+    spawnX: number,
+    spawnZ: number,
+    spawnYaw: number,
+    settings: GameSettings,
+    scarConfig: ScarTuningConfig = { ...DEFAULT_SCAR_CONFIG }
+  ) {
+    this.scarConfig = scarConfig;
     this.x = spawnX;
     this.z = spawnZ;
     this.legYaw = spawnYaw;
@@ -251,12 +286,18 @@ export class PlayerController {
     this.legYaw = spawnYaw;
     this.torsoYaw = spawnYaw;
     this.aimYaw = spawnYaw;
-    this.ammo.pistol = settings.pistolMagSize;
-    this.ammo.rifle = settings.rifleMagSize;
+    this.echoStash.length = 0;
+    this.weaponProg.pistol = createInitialWeaponProgression();
+    this.weaponProg.rifle = createInitialWeaponProgression();
+    this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+    this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
     this.reloading = false;
     this.reloadTimer = 0;
     this.reloadLower = 0;
     this.fireCooldown = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    this.burstWeapon = 'pistol';
     this.firingMoveTimer = 0;
     this.suppression = 0;
     this.suppressionHoldTimer = 0;
@@ -288,6 +329,234 @@ export class PlayerController {
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
+  }
+
+  isEchoCompatible(weaponId: WeaponId, echo: WeaponEchoDef): boolean {
+    return weaponId === 'pistol'
+      ? echo.category === 'short_range'
+      : echo.category === 'long_range';
+  }
+
+  equipEcho(weaponId: WeaponId, stashIndex: number, settings?: GameSettings): boolean {
+    if (stashIndex < 0 || stashIndex >= this.echoStash.length) return false;
+    const candidate = this.echoStash[stashIndex];
+    if (!this.isEchoCompatible(weaponId, candidate)) return false;
+    const prog = this.weaponProg[weaponId];
+    const emptySlot = prog.slots[0] === null ? 0 : prog.slots[1] === null ? 1 : -1;
+    if (emptySlot === -1) return false;
+    const [echo] = this.echoStash.splice(stashIndex, 1);
+    prog.slots[emptySlot] = echo;
+    if (settings) {
+      this.ammo[weaponId] = Math.min(this.ammo[weaponId], this.getEffectiveMagSize(weaponId, settings));
+    }
+    return true;
+  }
+
+  unequipEcho(weaponId: WeaponId, slotIndex: 0 | 1, settings?: GameSettings): void {
+    const prog = this.weaponProg[weaponId];
+    const echo = prog.slots[slotIndex];
+    if (!echo) return;
+    prog.slots[slotIndex] = null;
+    this.echoStash.push(echo);
+    if (settings) {
+      this.ammo[weaponId] = Math.min(this.ammo[weaponId], this.getEffectiveMagSize(weaponId, settings));
+    }
+  }
+
+  getLiveResonanceLevel(weaponId: WeaponId): number {
+    const prog = this.weaponProg[weaponId];
+    const perRes = Math.max(1, Math.round(this.scarConfig.evolutionsPerResonance));
+    prog.resonanceLevel = Math.floor(prog.evolutions / perRes);
+    return prog.resonanceLevel;
+  }
+
+  syncAmmoCaps(settings: GameSettings): void {
+    this.ammo.pistol = Math.min(this.ammo.pistol, this.getEffectiveMagSize('pistol', settings));
+    this.ammo.rifle = Math.min(this.ammo.rifle, this.getEffectiveMagSize('rifle', settings));
+  }
+
+  getWeaponSynergy(weaponId: WeaponId): WeaponSynergyInfo {
+    const slots = this.weaponProg[weaponId].slots;
+    const s0 = slots[0];
+    const s1 = slots[1];
+    if (s0 && s1) {
+      if (s0.category === 'long_range' && s1.category === 'long_range') {
+        const dmgMul = this.scarConfig.synergyLongDamageMul;
+        const sprMul = this.scarConfig.synergyLongSpreadMul;
+        const dmgPct = Math.round((dmgMul - 1) * 100);
+        const sprPct = Math.round((sprMul - 1) * 100);
+        return {
+          kind: 'long_range',
+          name: 'Long-Range Synergy',
+          summary: `${dmgPct >= 0 ? '+' : ''}${dmgPct}% DMG · ${sprPct >= 0 ? '+' : ''}${sprPct}% Spread · +25% Cooling`,
+          damageMul: dmgMul,
+          spreadMul: sprMul,
+          knockbackMul: 1,
+          reloadMul: 1,
+          fireIntervalMul: 1,
+          coolRateMul: 1.25
+        };
+      }
+      if (s0.category === 'short_range' && s1.category === 'short_range') {
+        const kbMul = this.scarConfig.synergyShortKnockbackMul;
+        const dmgMul = this.scarConfig.synergyShortDamageMul;
+        const kbPct = Math.round((kbMul - 1) * 100);
+        const dmgPct = Math.round((dmgMul - 1) * 100);
+        return {
+          kind: 'short_range',
+          name: 'Short-Range Synergy',
+          summary: `${kbPct >= 0 ? '+' : ''}${kbPct}% Knockback · ${dmgPct >= 0 ? '+' : ''}${dmgPct}% DMG · +25% Cooling`,
+          damageMul: dmgMul,
+          spreadMul: 1,
+          knockbackMul: kbMul,
+          reloadMul: 1,
+          fireIntervalMul: 1,
+          coolRateMul: 1.25
+        };
+      }
+      const relMul = this.scarConfig.synergyHybridReloadMul;
+      const relPct = Math.round((relMul - 1) * 100);
+      return {
+        kind: 'hybrid',
+        name: 'Hybrid Synergy',
+        summary: `${relPct >= 0 ? '+' : ''}${relPct}% Reload · -8% Fire Interval`,
+        damageMul: 1,
+        spreadMul: 1,
+        knockbackMul: 1,
+        reloadMul: relMul,
+        fireIntervalMul: 0.92,
+        coolRateMul: 1
+      };
+    }
+    return {
+      kind: 'none',
+      name: '',
+      summary: 'Fill 2 slots for Synergy',
+      damageMul: 1,
+      spreadMul: 1,
+      knockbackMul: 1,
+      reloadMul: 1,
+      fireIntervalMul: 1,
+      coolRateMul: 1
+    };
+  }
+
+  getEffectiveWeaponMods(weaponId: WeaponId): EffectiveWeaponMods {
+    const prog = this.weaponProg[weaponId];
+    let spreadMul = 1;
+    let burstCount = 1;
+    let magMul = 1;
+    let reloadMul = 1;
+    let damageMul = 1;
+    let fireIntervalMul = 1;
+    let heatPerShot = 0;
+    let rangeMul = 1;
+    let knockbackMul = 1;
+
+    const applyEcho = (e: WeaponEchoDef): void => {
+      spreadMul *= e.spreadMul;
+      if (e.burstCount > 1) burstCount *= Math.round(e.burstCount);
+      magMul *= e.magMul;
+      reloadMul *= e.reloadMul;
+      damageMul *= e.damageMul;
+      fireIntervalMul *= e.fireIntervalMul;
+      heatPerShot += e.heatPerShot;
+      rangeMul *= e.rangeMul;
+      knockbackMul *= e.knockbackMul;
+    };
+
+    const strength = Math.max(0.05, this.scarConfig.scarStrengthMul);
+    const applyScar = (base: WeaponEchoDef): void => {
+      spreadMul *= Math.max(0.05, 1 + (base.spreadMul - 1) * strength);
+      if (base.burstCount > 1) burstCount += Math.round(base.burstCount) - 1;
+      magMul *= Math.max(0.05, 1 + (base.magMul - 1) * strength);
+      reloadMul *= Math.max(0.05, 1 + (base.reloadMul - 1) * strength);
+      damageMul *= Math.max(0.05, 1 + (base.damageMul - 1) * strength);
+      fireIntervalMul *= Math.max(0.05, 1 + (base.fireIntervalMul - 1) * strength);
+      heatPerShot += base.heatPerShot * strength;
+      rangeMul *= Math.max(0.05, 1 + (base.rangeMul - 1) * strength);
+      knockbackMul *= Math.max(0.05, 1 + (base.knockbackMul - 1) * strength);
+    };
+
+    if (prog.slots[0]) applyEcho(getLiveEchoById(prog.slots[0].id) ?? prog.slots[0]);
+    if (prog.slots[1]) applyEcho(getLiveEchoById(prog.slots[1].id) ?? prog.slots[1]);
+    for (let i = 0; i < prog.scars.length; i++) {
+      const sc = prog.scars[i];
+      applyScar(getLiveEchoById(sc.id) ?? sc);
+    }
+
+    const synergy = this.getWeaponSynergy(weaponId);
+    damageMul *= synergy.damageMul;
+    spreadMul *= synergy.spreadMul;
+    knockbackMul *= synergy.knockbackMul;
+    reloadMul *= synergy.reloadMul;
+    fireIntervalMul *= synergy.fireIntervalMul;
+
+    const res = this.getLiveResonanceLevel(weaponId);
+    if (res > 0) {
+      damageMul *= 1 + res * this.scarConfig.resonanceDamageBonus;
+      const resFactor = Math.max(0.2, 1 - res * this.scarConfig.resonanceReloadBonus);
+      reloadMul *= resFactor;
+      heatPerShot *= resFactor;
+    }
+
+    return {
+      spreadMul: Math.max(0.08, Math.min(4.0, spreadMul)),
+      burstCount: Math.max(1, Math.min(8, Math.round(burstCount))),
+      magMul: Math.max(0.5, Math.min(12.0, magMul)),
+      reloadMul: Math.max(0.15, Math.min(6.0, reloadMul)),
+      damageMul: Math.max(0.3, Math.min(20.0, damageMul)),
+      fireIntervalMul: Math.max(0.15, Math.min(4.0, fireIntervalMul)),
+      heatPerShot: Math.max(0, heatPerShot),
+      rangeMul: Math.max(0.4, Math.min(4.0, rangeMul)),
+      knockbackMul: Math.max(0.2, Math.min(10.0, knockbackMul)),
+      coolRateMul: synergy.coolRateMul,
+      synergy
+    };
+  }
+
+  getEffectiveMagSize(weaponId: WeaponId, settings: GameSettings): number {
+    const base = weaponId === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return Math.max(1, Math.round(base * mods.magMul));
+  }
+
+  getEffectiveReloadTime(weaponId: WeaponId, settings: GameSettings): number {
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return Math.max(0.35, settings.reloadTime * mods.reloadMul);
+  }
+
+  getEffectiveRange(weaponId: WeaponId, settings: GameSettings): number {
+    const base =
+      weaponId === 'pistol'
+        ? Math.max(6.0, settings.shotgunEffectiveRange)
+        : Math.max(12.0, settings.rifleEffectiveRange);
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return base * mods.rangeMul;
+  }
+
+  evolveWeapon(weaponId: WeaponId, settings: GameSettings): WeaponEchoDef | null {
+    const prog = this.weaponProg[weaponId];
+    const s0 = prog.slots[0];
+    const s1 = prog.slots[1];
+    if (!s0 || !s1) return null;
+
+    const chosen = Math.random() < 0.5 ? s0 : s1;
+    const scar = createScarFromEcho(chosen, this.scarConfig.scarStrengthMul);
+    prog.scars.push(scar);
+    prog.slots = [null, null];
+    prog.evolutions++;
+    this.getLiveResonanceLevel(weaponId);
+
+    this.ammo[weaponId] = this.getEffectiveMagSize(weaponId, settings);
+    if (this.weapon === weaponId) {
+      this.reloading = false;
+      this.reloadTimer = 0;
+      this.reloadLower = 0;
+      this.burstRemaining = 0;
+      this.burstDelayTimer = 0;
+    }
+    return scar;
   }
 
   isInvulnerable(): boolean {
@@ -362,12 +631,14 @@ export class PlayerController {
   }
 
   refillActiveMagazine(settings: GameSettings): void {
-    const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
     this.ammo[this.weapon] = maxMag;
     this.reloading = false;
     this.reloadTimer = 0;
     this.reloadLower = 0;
     this.fireCooldown = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
     this.recoilKickArm = 0;
     this.shoveAnimTimer = 0;
     this.firingMoveTimer = 0;
@@ -423,7 +694,7 @@ export class PlayerController {
     if (this.reloading) {
       const reloadProgress = 1 - this.reloadTimer / Math.max(0.01, this.reloadDuration);
       if (reloadProgress >= 0.75) {
-        const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+        const maxMag = this.getEffectiveMagSize(this.weapon, settings);
         this.ammo[this.weapon] = maxMag;
         this.reloading = false;
         this.reloadTimer = 0;
@@ -524,13 +795,17 @@ export class PlayerController {
     this.weapon = next;
     this.reloading = false;
     this.reloadTimer = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    const nextMods = this.getEffectiveWeaponMods(next);
+    const effectiveBaseSpread = WEAPON_SPECS[next].baseSpread * nextMods.spreadMul;
     if (this.momentumTimer > 0) {
       this.reloadLower = 0;
       this.fireCooldown = 0;
-      this.currentSpread = WEAPON_SPECS[next].baseSpread;
+      this.currentSpread = effectiveBaseSpread;
     } else {
       this.reloadLower = 0.35;
-      this.currentSpread = Math.max(this.currentSpread, WEAPON_SPECS[next].baseSpread * 1.8);
+      this.currentSpread = Math.max(this.currentSpread, effectiveBaseSpread * 1.8);
     }
     this.pistolMesh.visible = next === 'pistol';
     this.rifleMesh.visible = next === 'rifle';
@@ -539,10 +814,12 @@ export class PlayerController {
   }
 
   startReload(settings: GameSettings, fx: FxPoolManager): void {
-    const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
     if (this.reloading || this.ammo[this.weapon] >= maxMag) return;
     this.reloading = true;
-    this.reloadDuration = Math.max(0.4, settings.reloadTime);
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    this.reloadDuration = this.getEffectiveReloadTime(this.weapon, settings);
     this.reloadTimer = this.reloadDuration;
     this.readActiveWeaponAnchors();
     fx.spawnDroppedMagazine(
@@ -589,11 +866,29 @@ export class PlayerController {
     feedback?: CombatFeedback
   ): void {
     const spec = WEAPON_SPECS[this.weapon];
-    const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    const activeMods = this.getEffectiveWeaponMods(this.weapon);
+    const activeProg = this.weaponProg[this.weapon];
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
 
-    // Clamp ammo if slider lowered mag size
+    // Clamp ammo if slider or unequipping lowered mag size
     if (this.ammo[this.weapon] > maxMag) {
       this.ammo[this.weapon] = maxMag;
+    }
+
+    // Passive heat cooling independently for both weapons using live ScarTuningConfig rates
+    for (let wi = 0; wi < WEAPON_IDS.length; wi++) {
+      const prog = this.weaponProg[WEAPON_IDS[wi]];
+      if (prog.heat > 0 || prog.overheated) {
+        const s0 = prog.slots[0];
+        const s1 = prog.slots[1];
+        const coolRateMul = s0 && s1 && s0.category === s1.category ? 1.25 : 1.0;
+        const baseCool = prog.overheated ? this.scarConfig.overheatCoolRate : this.scarConfig.heatCoolRate;
+        const coolPerSec = Math.max(1, baseCool) * coolRateMul;
+        prog.heat = Math.max(0, prog.heat - coolPerSec * dt);
+        if (prog.overheated && prog.heat <= 0) {
+          prog.overheated = false;
+        }
+      }
     }
 
     // Cooldowns & timers (Frag recharges strictly via kills/finishers)
@@ -776,18 +1071,19 @@ export class PlayerController {
       this.suppression = Math.max(0, this.suppression - decayRate * dt);
     }
 
-    // 5. Crisp Aim Settle (+ Suppression spread bloom)
+    // 5. Crisp Aim Settle (+ Suppression spread bloom & Echo spread modifiers)
+    const spreadMod = activeMods.spreadMul;
     this.bloomSpread = Math.max(0, this.bloomSpread - dt * 0.14 * settings.aimSettleSpeed);
     const crouchTighten = 1.0 - this.crouchAmount * 0.34;
-    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor;
+    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor * spreadMod;
     const turnLagBloom =
-      Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor;
+      Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor * spreadMod;
     const suppFrac = this.suppression / 100;
     const suppSpread = suppFrac * 0.16;
-    const effectiveMaxSpread = spec.maxSpread + suppFrac * 0.14;
+    const effectiveMaxSpread = spec.maxSpread * spreadMod + suppFrac * 0.14;
     const desiredSpread = Math.min(
       effectiveMaxSpread,
-      spec.baseSpread * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread + suppSpread
+      spec.baseSpread * spreadMod * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread + suppSpread
     );
 
     const settleTau = 0.115 / Math.max(0.35, settings.aimSettleSpeed);
@@ -801,13 +1097,39 @@ export class PlayerController {
     // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
     this.applyVisualPose(speed);
 
-    // 6. Firing Logic
-    if (input.firing && !this.reloading && this.fireCooldown <= 0) {
+    // 6. Firing Logic (with 2-round burst follow-up and per-weapon overheat lockout)
+    if (this.burstRemaining > 0) {
+      if (
+        this.burstWeapon !== this.weapon ||
+        this.reloading ||
+        activeProg.overheated ||
+        this.ammo[this.weapon] <= 0
+      ) {
+        this.burstRemaining = 0;
+        this.burstDelayTimer = 0;
+      } else {
+        this.burstDelayTimer -= dt;
+        if (this.burstDelayTimer <= 0) {
+          this.burstRemaining--;
+          this.burstDelayTimer = this.burstRemaining > 0 ? 0.075 : 0;
+          const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+          this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, true);
+        }
+      }
+    }
+
+    if (
+      input.firing &&
+      !this.reloading &&
+      !activeProg.overheated &&
+      this.fireCooldown <= 0 &&
+      this.burstRemaining <= 0
+    ) {
       if (this.ammo[this.weapon] <= 0) {
         this.startReload(settings, fx);
       } else {
         const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
-        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback);
+        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, false);
       }
     }
 
@@ -918,19 +1240,39 @@ export class PlayerController {
     renderer: PixelRenderer,
     aimDist: number,
     moveSpeed: number,
-    feedback?: CombatFeedback
+    feedback?: CombatFeedback,
+    isBurstFollowup = false
   ): void {
     const empowered = this.empoweredShotTimer > 0;
     if (empowered) {
       this.empoweredShotTimer = 0;
     }
 
+    const mods = this.getEffectiveWeaponMods(this.weapon);
+    const prog = this.weaponProg[this.weapon];
+
     this.ammo[this.weapon]--;
-    this.fireCooldown = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
+    const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
+    this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
     this.firingMoveTimer = 0.32;
     this.muzzleFlashTimer = 0.055;
     this.barrelSmokeTimer = 1.45;
     this.recoilKickArm = 1.0;
+
+    if (mods.heatPerShot > 0) {
+      prog.heat = Math.min(100, prog.heat + mods.heatPerShot);
+      if (prog.heat >= 100) {
+        prog.overheated = true;
+        this.burstRemaining = 0;
+        this.burstDelayTimer = 0;
+        this.barrelSmokeTimer = Math.max(this.barrelSmokeTimer, 2.2);
+      }
+    }
+    if (!isBurstFollowup && mods.burstCount > 1 && this.ammo[this.weapon] > 0 && !prog.overheated) {
+      this.burstRemaining = mods.burstCount - 1;
+      this.burstDelayTimer = 0.075;
+      this.burstWeapon = this.weapon;
+    }
 
     // Sync arm recoil & flash transforms, then compute world matrices directly from gun-hand anchors
     this.updateWeaponArmAndFlash();
@@ -966,14 +1308,14 @@ export class PlayerController {
       0.9
     );
 
-    this.bloomSpread = Math.min(spec.maxSpread, this.bloomSpread + spec.recoilBloom);
+    this.bloomSpread = Math.min(
+      spec.maxSpread * mods.spreadMul,
+      this.bloomSpread + spec.recoilBloom * mods.spreadMul
+    );
     enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
 
     const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
-    const maxEffectiveRange =
-      this.weapon === 'pistol'
-        ? Math.max(6.0, settings.shotgunEffectiveRange)
-        : Math.max(12.0, settings.rifleEffectiveRange);
+    const maxEffectiveRange = this.getEffectiveRange(this.weapon, settings);
     const aimDirX = Math.sin(this.torsoYaw);
     const aimDirZ = Math.cos(this.torsoYaw);
     const clampedDist = Math.max(1.8, Math.min(maxEffectiveRange, aimDist));
@@ -999,7 +1341,7 @@ export class PlayerController {
       const midTerm = Math.min(1.5, Math.max(0, clampedDist - 6.0)) * 0.2;
       const farExcess = Math.max(0, clampedDist - 7.5);
       const farTerm = farExcess * 0.48 + farExcess * farExcess * 0.055;
-      const baseR = 0.25 + closeTerm + midTerm + farTerm;
+      const baseR = (0.25 + closeTerm + midTerm + farTerm) * mods.spreadMul;
       const spreadContrib = clampedDist * this.currentSpread * 1.5;
       const scatterR = Math.min(clampedDist * 0.78, (baseR + spreadContrib) * spreadScale);
       const sector = (Math.PI * 2) / pelletCount;
@@ -1065,9 +1407,9 @@ export class PlayerController {
             Math.min(1, (enemyHit.dist - 5.5) / Math.max(0.5, maxEffectiveRange - 5.5))
           );
           const falloffMul = 1.0 - tFalloff * 0.65;
-          const hitDamage = spec.damage * falloffMul;
-          const hitArmorDamage = spec.armorDamage * falloffMul;
-          const hitKnockback = spec.knockback * falloffMul;
+          const hitDamage = spec.damage * falloffMul * mods.damageMul;
+          const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
+          const hitKnockback = spec.knockback * falloffMul * mods.knockbackMul;
 
           const out = enemies.applyHit(
             enemyHit.enemy,
@@ -1148,7 +1490,7 @@ export class PlayerController {
               worldHit.z,
               dirX,
               dirZ,
-              spec.damage
+              spec.damage * mods.damageMul
             );
             fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
           }
@@ -1190,9 +1532,9 @@ export class PlayerController {
       const transDistR = Math.min(1.5, Math.max(0, clampedDist - 10.5)) * 0.24;
       const longExcess = Math.max(0, clampedDist - 12.0);
       const longDistR = longExcess * 0.26 + longExcess * longExcess * 0.014;
-      const distR = optDistR + transDistR + longDistR;
+      const distR = (optDistR + transDistR + longDistR) * mods.spreadMul;
       const spreadR = clampedDist * this.currentSpread * 2.1;
-      const movePenalty = moveFrac * moveFrac * (0.45 + clampedDist * 0.11);
+      const movePenalty = moveFrac * moveFrac * (0.45 + clampedDist * 0.11) * mods.spreadMul;
       const inOptimalRange = clampedDist <= 10.5;
       const plantedTighten = inOptimalRange ? 0.62 + 0.38 * moveFrac : 0.85 + 0.15 * moveFrac;
       const crouchTighten = this.crouchAmount > 0.5 ? 0.78 : 1.0;
@@ -1268,8 +1610,8 @@ export class PlayerController {
           Math.min(1, (eh.dist - 11.0) / Math.max(0.5, maxEffectiveRange - 11.0))
         );
         const falloffMul = 1.0 - tFalloff * 0.45;
-        const hitDamage = spec.damage * falloffMul;
-        const hitArmorDamage = spec.armorDamage * falloffMul;
+        const hitDamage = spec.damage * falloffMul * mods.damageMul;
+        const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
 
         const out = enemies.applyHit(
           eh.enemy,
@@ -1280,7 +1622,7 @@ export class PlayerController {
           dirZ,
           hitDamage,
           hitArmorDamage,
-          spec.knockback,
+          spec.knockback * mods.knockbackMul,
           settings,
           spatialHash,
           fx,
@@ -1354,7 +1696,7 @@ export class PlayerController {
             worldHit.z,
             dirX,
             dirZ,
-            spec.damage
+            spec.damage * mods.damageMul
           );
           fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
         }

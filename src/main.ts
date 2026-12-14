@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { EnemyManager } from './enemies';
 import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
@@ -5,13 +6,21 @@ import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
   CombatFeedback,
+  createScarFromEcho,
+  DEFAULT_SCAR_CONFIG,
   DEFAULT_SETTINGS,
   EnemyArchetype,
   EnemyCanopyTarget,
   EnemySpawn,
   GameSettings,
+  getLiveEchoById,
   HitMarkerKind,
-  SUBAREA_NAMES
+  loadSavedDefaults,
+  rollWeightedEcho,
+  ScarTuningConfig,
+  SUBAREA_NAMES,
+  WeaponEchoDef,
+  WeaponId
 } from './types';
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
@@ -29,6 +38,7 @@ const subareaLabelEl = document.getElementById('subarea-label')!;
 const waveLabelEl = document.getElementById('wave-label')!;
 const wavePips = Array.from(document.querySelectorAll<HTMLElement>('#wave-pips .wave-pip'));
 const waveBannerEl = document.getElementById('wave-banner')!;
+const echoToastEl = document.getElementById('echo-toast')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
 const coverBadgeEl = document.getElementById('cover-badge')!;
 const momentumBadgeEl = document.getElementById('momentum-badge')!;
@@ -37,6 +47,9 @@ const ammoCurrentEl = document.getElementById('ammo-current')!;
 const ammoMaxEl = document.getElementById('ammo-max')!;
 const reloadTrackEl = document.getElementById('reload-bar-track')!;
 const reloadFillEl = document.getElementById('reload-bar-fill')!;
+const heatRowEl = document.getElementById('heat-row')!;
+const heatStatusEl = document.getElementById('heat-status')!;
+const heatBarFillEl = document.getElementById('heat-bar-fill')!;
 const dashBarFillEl = document.getElementById('dash-bar-fill')!;
 const dashStatusEl = document.getElementById('dash-status')!;
 const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'));
@@ -59,6 +72,25 @@ const statExecutionsEl = document.getElementById('stat-executions')!;
 const statWavesEl = document.getElementById('stat-waves')!;
 const btnRetryGameEl = document.getElementById('btn-retry-game')!;
 const btnMainMenuEl = document.getElementById('btn-main-menu')!;
+const inventoryOverlayEl = document.getElementById('inventory-overlay')!;
+const btnCloseInventoryEl = document.getElementById('btn-close-inventory')!;
+const invTabPistolEl = document.getElementById('inv-tab-pistol') as HTMLButtonElement;
+const invTabRifleEl = document.getElementById('inv-tab-rifle') as HTMLButtonElement;
+const invTabPistolBadgeEl = document.getElementById('inv-tab-pistol-badge')!;
+const invTabRifleBadgeEl = document.getElementById('inv-tab-rifle-badge')!;
+const invEvolutionsValEl = document.getElementById('inv-evolutions-val')!;
+const invResonanceValEl = document.getElementById('inv-resonance-val')!;
+const invResonanceBonusEl = document.getElementById('inv-resonance-bonus')!;
+const invSlot0El = document.getElementById('inv-slot-0') as HTMLButtonElement;
+const invSlot1El = document.getElementById('inv-slot-1') as HTMLButtonElement;
+const invSynergyBoxEl = document.getElementById('inv-synergy-box')!;
+const btnEvolveWeaponEl = document.getElementById('btn-evolve-weapon') as HTMLButtonElement;
+const invZoneFeedbackEl = document.getElementById('inv-zone-feedback')!;
+const invScarsCountEl = document.getElementById('inv-scars-count')!;
+const invScarsListEl = document.getElementById('inv-scars-list')!;
+const invStashCountEl = document.getElementById('inv-stash-count')!;
+const invStashTargetEl = document.getElementById('inv-stash-target')!;
+const invStashGridEl = document.getElementById('inv-stash-grid')!;
 
 let finisherPromptVisible = false;
 let finisherPromptInRange = false;
@@ -117,6 +149,8 @@ window.addEventListener('unhandledrejection', (ev) => {
 });
 
 const settings: GameSettings = { ...DEFAULT_SETTINGS };
+const scarConfig: ScarTuningConfig = { ...DEFAULT_SCAR_CONFIG };
+loadSavedDefaults(settings, scarConfig);
 const mount = document.getElementById('canvas-mount')!;
 
 let pixelRenderer: PixelRenderer;
@@ -249,6 +283,287 @@ function showWaveBanner(text: string, duration = 3.2): void {
   waveBannerEl.textContent = text;
   waveBannerEl.classList.remove('hidden');
   waveBannerTimer = duration;
+}
+
+interface GroundEchoPickup {
+  x: number;
+  z: number;
+  echo: WeaponEchoDef;
+  mesh: THREE.Mesh;
+  phase: number;
+}
+
+const echoPickupGeo = new THREE.OctahedronGeometry(0.32, 0);
+const echoLongMat = new THREE.MeshLambertMaterial({
+  color: 0x7be0e8,
+  emissive: 0x326570,
+  emissiveIntensity: 0.85
+});
+const echoShortMat = new THREE.MeshLambertMaterial({
+  color: 0xf4ae52,
+  emissive: 0x7a4710,
+  emissiveIntensity: 0.85
+});
+const groundEchoes: GroundEchoPickup[] = [];
+const echoSpawnOut = { x: 0, z: 0 };
+let echoToastTimer = 0;
+
+let inventoryOpen = false;
+let selectedInventoryWeapon: WeaponId = 'pistol';
+let invFeedbackMsg = '';
+
+function showEchoToast(text: string, duration = 2.8): void {
+  echoToastEl.textContent = text;
+  echoToastEl.classList.remove('hidden');
+  echoToastTimer = duration;
+}
+
+function clearGroundEchoes(): void {
+  for (let i = 0; i < groundEchoes.length; i++) {
+    pixelRenderer.scene.remove(groundEchoes[i].mesh);
+  }
+  groundEchoes.length = 0;
+}
+
+function spawnRandomEchoNearPlayer(): void {
+  const echo = rollWeightedEcho();
+  const sh = builtWorld.spatialHash;
+  const maxBound = builtWorld.grid.halfWorld - 1.5;
+  const baseAng = Math.random() * Math.PI * 2;
+  let sx = player.x;
+  let sz = player.z;
+  let placed = false;
+
+  for (let i = 0; i < 12; i++) {
+    const ang = baseAng + (i * Math.PI * 2) / 12;
+    const dist = 2.0 + Math.random() * 0.8;
+    const tx = player.x + Math.cos(ang) * dist;
+    const tz = player.z + Math.sin(ang) * dist;
+    if (Math.abs(tx) > maxBound || Math.abs(tz) > maxBound) continue;
+    if (!sh.isWalkableCell(tx, tz) || sh.isPointBlocked(tx, tz, 0.45)) continue;
+    sx = tx;
+    sz = tz;
+    placed = true;
+    break;
+  }
+
+  if (!placed) {
+    sh.resolveCircleMove(
+      player.x,
+      player.z,
+      player.x + Math.cos(baseAng) * 2.2,
+      player.z + Math.sin(baseAng) * 2.2,
+      0.45,
+      echoSpawnOut
+    );
+    sx = echoSpawnOut.x;
+    sz = echoSpawnOut.z;
+  }
+
+  const mat = echo.category === 'long_range' ? echoLongMat : echoShortMat;
+  const mesh = new THREE.Mesh(echoPickupGeo, mat);
+  mesh.position.set(sx, 0.52, sz);
+  pixelRenderer.scene.add(mesh);
+
+  groundEchoes.push({
+    x: sx,
+    z: sz,
+    echo,
+    mesh,
+    phase: Math.random() * Math.PI * 2
+  });
+  showEchoToast(`ECHO DROPPED: ${echo.name}`, 2.2);
+  exposeDebugState();
+}
+
+function updateGroundEchoes(dt: number): void {
+  const collectRadiusSq = 1.65 * 1.65;
+  for (let i = groundEchoes.length - 1; i >= 0; i--) {
+    const item = groundEchoes[i];
+    item.phase += dt * 3.2;
+    item.mesh.rotation.y += dt * 2.1;
+    item.mesh.position.y = 0.52 + Math.sin(item.phase) * 0.14;
+
+    const dx = item.x - player.x;
+    const dz = item.z - player.z;
+    if (dx * dx + dz * dz <= collectRadiusSq) {
+      player.echoStash.push(item.echo);
+      pixelRenderer.scene.remove(item.mesh);
+      groundEchoes.splice(i, 1);
+      const colorHex = item.echo.category === 'long_range' ? 0x7be0e8 : 0xf4ae52;
+      fx.spawnChipBurst(item.x, 0.55, item.z, 0, 1, 8, colorHex, 0.9);
+      showEchoToast(`ECHO ACQUIRED: ${item.echo.name} [Press I]`, 3.0);
+    }
+  }
+}
+
+function renderSlotCard(
+  el: HTMLButtonElement,
+  slotIdx: 0 | 1,
+  echo: WeaponEchoDef | null,
+  weaponId: WeaponId
+): void {
+  const themeClass = weaponId === 'pistol' ? 'theme-shotgun' : 'theme-rifle';
+  el.replaceChildren();
+  if (echo) {
+    el.className = `inv-slot-card occupied ${themeClass}`;
+    const top = document.createElement('div');
+    top.className = 'inv-slot-top';
+    const lbl = document.createElement('span');
+    lbl.className = 'inv-slot-label';
+    lbl.textContent = `SLOT ${slotIdx + 1}`;
+    top.appendChild(lbl);
+
+    const name = document.createElement('div');
+    name.className = 'inv-slot-name';
+    name.textContent = echo.name;
+
+    const desc = document.createElement('div');
+    desc.className = 'inv-slot-desc';
+    desc.textContent = echo.description;
+
+    const hint = document.createElement('div');
+    hint.className = 'inv-slot-hint';
+    hint.textContent = 'Click to unequip';
+
+    el.append(top, name, desc, hint);
+  } else {
+    el.className = `inv-slot-card empty ${themeClass}`;
+    const top = document.createElement('div');
+    top.className = 'inv-slot-top';
+    const lbl = document.createElement('span');
+    lbl.className = 'inv-slot-label';
+    lbl.textContent = `SLOT ${slotIdx + 1}`;
+    top.appendChild(lbl);
+
+    const name = document.createElement('div');
+    name.className = 'inv-slot-name';
+    name.textContent = 'EMPTY SLOT';
+
+    const desc = document.createElement('div');
+    desc.className = 'inv-slot-desc';
+    desc.textContent = 'Click an Echo below to slot';
+
+    el.append(top, name, desc);
+  }
+}
+
+function renderInventoryUI(): void {
+  const pSlots = player.weaponProg.pistol.slots;
+  const rSlots = player.weaponProg.rifle.slots;
+  const pCount = (pSlots[0] ? 1 : 0) + (pSlots[1] ? 1 : 0);
+  const rCount = (rSlots[0] ? 1 : 0) + (rSlots[1] ? 1 : 0);
+
+  invTabPistolEl.classList.toggle('active', selectedInventoryWeapon === 'pistol');
+  invTabRifleEl.classList.toggle('active', selectedInventoryWeapon === 'rifle');
+  invTabPistolBadgeEl.textContent = `${pCount}/2`;
+  invTabRifleBadgeEl.textContent = `${rCount}/2`;
+
+  const themeClass = selectedInventoryWeapon === 'pistol' ? 'theme-shotgun' : 'theme-rifle';
+  const prog = player.weaponProg[selectedInventoryWeapon];
+  const mods = player.getEffectiveWeaponMods(selectedInventoryWeapon);
+  const liveRes = player.getLiveResonanceLevel(selectedInventoryWeapon);
+  invEvolutionsValEl.textContent = String(prog.evolutions);
+  invResonanceValEl.textContent = String(liveRes);
+  if (liveRes > 0) {
+    const dmgPct = Math.round(liveRes * scarConfig.resonanceDamageBonus * 100);
+    const redPct = Math.min(80, Math.round(liveRes * scarConfig.resonanceReloadBonus * 100));
+    invResonanceBonusEl.textContent = `(+${dmgPct}% DMG · -${redPct}% Reload/Heat)`;
+  } else {
+    const perRes = Math.max(1, Math.round(scarConfig.evolutionsPerResonance));
+    invResonanceBonusEl.textContent = `(Next at ${perRes} Evolutions)`;
+  }
+
+  renderSlotCard(invSlot0El, 0, prog.slots[0] ? (getLiveEchoById(prog.slots[0].id) ?? prog.slots[0]) : null, selectedInventoryWeapon);
+  renderSlotCard(invSlot1El, 1, prog.slots[1] ? (getLiveEchoById(prog.slots[1].id) ?? prog.slots[1]) : null, selectedInventoryWeapon);
+
+  const syn = mods.synergy;
+  invSynergyBoxEl.classList.toggle('active', syn.kind !== 'none');
+  invSynergyBoxEl.replaceChildren();
+  if (syn.kind !== 'none') {
+    const sName = document.createElement('span');
+    sName.className = 'inv-synergy-name';
+    sName.textContent = syn.name;
+    const sSum = document.createElement('span');
+    sSum.className = 'inv-synergy-summary';
+    sSum.textContent = syn.summary;
+    invSynergyBoxEl.append(sName, sSum);
+  } else {
+    invSynergyBoxEl.textContent = syn.summary;
+  }
+
+  const canEvolve = prog.slots[0] !== null && prog.slots[1] !== null;
+  btnEvolveWeaponEl.disabled = !canEvolve;
+  invZoneFeedbackEl.textContent = invFeedbackMsg;
+
+  invScarsCountEl.textContent = String(prog.scars.length);
+  invScarsListEl.replaceChildren();
+  if (prog.scars.length === 0) {
+    const emptyScar = document.createElement('span');
+    emptyScar.className = 'inv-scar-empty';
+    emptyScar.textContent = 'No permanent Scars yet. Fill 2 slots & Evolve.';
+    invScarsListEl.appendChild(emptyScar);
+  } else {
+    for (let i = 0; i < prog.scars.length; i++) {
+      const liveScar = createScarFromEcho(prog.scars[i], scarConfig.scarStrengthMul);
+      const chip = document.createElement('span');
+      chip.className = `inv-scar-chip ${themeClass}`;
+      chip.textContent = `${liveScar.name} (${liveScar.description})`;
+      chip.title = liveScar.description;
+      invScarsListEl.appendChild(chip);
+    }
+  }
+
+  const targetName = selectedInventoryWeapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE';
+  invStashCountEl.textContent = String(player.echoStash.length);
+  invStashTargetEl.className = `inv-stash-target ${themeClass}`;
+  invStashTargetEl.textContent = `Click Echo to slot into: ${targetName}`;
+  invStashGridEl.replaceChildren();
+  if (player.echoStash.length === 0) {
+    const emptyStash = document.createElement('div');
+    emptyStash.className = 'inv-stash-empty';
+    emptyStash.textContent = 'Echo Stash is empty. Press J -> Spawn Random Echo and walk over the drop.';
+    invStashGridEl.appendChild(emptyStash);
+  } else {
+    for (let i = 0; i < player.echoStash.length; i++) {
+      const rawEcho = player.echoStash[i];
+      const echo = getLiveEchoById(rawEcho.id) ?? rawEcho;
+      const echoTheme = echo.category === 'short_range' ? 'theme-shotgun' : 'theme-rifle';
+      const compatible = player.isEchoCompatible(selectedInventoryWeapon, echo);
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = compatible
+        ? `inv-stash-card echo-card ${echoTheme}`
+        : `inv-stash-card echo-card ${echoTheme} incompatible`;
+      card.disabled = !compatible;
+
+      const top = document.createElement('div');
+      top.className = 'inv-stash-card-top';
+      const name = document.createElement('span');
+      name.className = 'inv-stash-card-name';
+      name.textContent = echo.name;
+      top.appendChild(name);
+
+      const desc = document.createElement('div');
+      desc.className = 'inv-stash-card-desc';
+      desc.textContent = echo.description;
+
+      card.append(top, desc);
+      card.addEventListener('click', () => {
+        if (!compatible) return;
+        const slotted = player.equipEcho(selectedInventoryWeapon, i, settings);
+        if (slotted) {
+          invFeedbackMsg = `Slotted ${echo.name} into ${targetName}.`;
+        } else {
+          invFeedbackMsg = `${targetName} slots are full (2/2). Unequip a slot or Evolve first.`;
+        }
+        renderInventoryUI();
+        updateHudAndReticle();
+        exposeDebugState();
+      });
+      invStashGridEl.appendChild(card);
+    }
+  }
 }
 
 const WAVE_ANGLE_OFFSETS = [
@@ -651,6 +966,10 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
     enemyMgr.dispose();
   }
   hideAllCallouts();
+  clearGroundEchoes();
+  echoToastEl.classList.add('hidden');
+  echoToastTimer = 0;
+  invFeedbackMsg = '';
   fx.clearPersistentClutter();
 
   const grid = generateWorld(seed, settings.arenaSize);
@@ -665,7 +984,8 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
       grid.playerSpawn.x,
       grid.playerSpawn.z,
       grid.playerSpawn.yaw,
-      settings
+      settings,
+      scarConfig
     );
     pixelRenderer.scene.add(player.root);
     playerMaxHp = Math.max(1, player.hp);
@@ -709,6 +1029,9 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
   if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     gameState = 'PLAYING';
   }
+  if (inventoryOpen) {
+    renderInventoryUI();
+  }
 }
 
 buildOrRebuildWorld(currentSeed, false);
@@ -718,7 +1041,7 @@ function regenerateMap(startCombat = true): void {
   buildOrRebuildWorld(currentSeed, startCombat);
 }
 
-const settingsUI = new SettingsUI(settings, {
+const settingsUI = new SettingsUI(settings, scarConfig, {
   onSettingChanged: (key, needsRegen) => {
     if (key === 'dirtGrassDensity') {
       builtWorld.updateGrassDensity(settings.dirtGrassDensity);
@@ -729,6 +1052,14 @@ const settingsUI = new SettingsUI(settings, {
     } else if (needsRegen) {
       buildOrRebuildWorld(currentSeed, gameState === 'PLAYING' || gameState === 'PAUSED');
     }
+  },
+  onTuningChanged: () => {
+    player.syncAmmoCaps(settings);
+    if (inventoryOpen) {
+      renderInventoryUI();
+    }
+    updateHudAndReticle();
+    exposeDebugState();
   },
   onRegenerateMap: () => {
     regenerateMap(gameState === 'PLAYING' || gameState === 'PAUSED');
@@ -789,10 +1120,13 @@ const settingsUI = new SettingsUI(settings, {
     damageVignetteEl.style.opacity = '0';
     endScreenOverlayEl.classList.add('hidden');
     if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
-      gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
+      gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
     }
     updateHudAndReticle();
     exposeDebugState();
+  },
+  onSandboxSpawnEcho: () => {
+    spawnRandomEchoNearPlayer();
   }
 });
 
@@ -829,14 +1163,36 @@ function syncOverlayUi(): void {
   const onEnd = gameState === 'GAME_OVER' || gameState === 'VICTORY';
   mainMenuOverlayEl.classList.toggle('hidden', !onMenu);
   endScreenOverlayEl.classList.toggle('hidden', !onEnd);
-  gameRootEl.classList.toggle('menu-open', onMenu || onEnd);
+  inventoryOverlayEl.classList.toggle('hidden', !inventoryOpen);
+  gameRootEl.classList.toggle('menu-open', onMenu || onEnd || inventoryOpen);
 }
 
 function syncGameState(): void {
   if (gameState === 'PLAYING' || gameState === 'PAUSED') {
-    gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
+    gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
   }
   syncOverlayUi();
+}
+
+function setInventoryOpen(open: boolean): void {
+  if (open && gameState !== 'PLAYING' && gameState !== 'PAUSED') return;
+  inventoryOpen = open;
+  if (open) {
+    if (settingsUI.isOpen) {
+      settingsUI.setOpen(false);
+    }
+    selectedInventoryWeapon = player.weapon;
+    invFeedbackMsg = '';
+    leftMouseDown = false;
+    keys.clear();
+    renderInventoryUI();
+  } else {
+    leftMouseDown = false;
+    keys.clear();
+  }
+  syncGameState();
+  updateHudAndReticle();
+  exposeDebugState();
 }
 
 function formatRunTime(seconds: number): string {
@@ -851,12 +1207,15 @@ function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
   gameState = result;
   leftMouseDown = false;
   keys.clear();
+  inventoryOpen = false;
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
   hideAllCallouts();
   waveBannerEl.classList.add('hidden');
   waveBannerTimer = 0;
+  echoToastEl.classList.add('hidden');
+  echoToastTimer = 0;
 
   if (result === 'VICTORY') {
     wavesCleared = 4;
@@ -885,9 +1244,12 @@ function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
 function startNewRun(): void {
   keys.clear();
   leftMouseDown = false;
+  inventoryOpen = false;
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
+  echoToastEl.classList.add('hidden');
+  echoToastTimer = 0;
   runTimeSeconds = 0;
   runKills = 0;
   runExecutions = 0;
@@ -903,9 +1265,12 @@ function startNewRun(): void {
 function returnToMainMenu(): void {
   keys.clear();
   leftMouseDown = false;
+  inventoryOpen = false;
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
+  echoToastEl.classList.add('hidden');
+  echoToastTimer = 0;
   runTimeSeconds = 0;
   runKills = 0;
   runExecutions = 0;
@@ -930,6 +1295,49 @@ btnRetryGameEl.addEventListener('click', () => {
 
 btnMainMenuEl.addEventListener('click', () => {
   returnToMainMenu();
+});
+
+for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) {
+  inventoryOverlayEl.addEventListener(ev, (e) => e.stopPropagation());
+}
+
+btnCloseInventoryEl.addEventListener('click', () => {
+  setInventoryOpen(false);
+});
+
+invTabPistolEl.addEventListener('click', () => {
+  selectedInventoryWeapon = 'pistol';
+  invFeedbackMsg = '';
+  renderInventoryUI();
+  exposeDebugState();
+});
+
+invTabRifleEl.addEventListener('click', () => {
+  selectedInventoryWeapon = 'rifle';
+  invFeedbackMsg = '';
+  renderInventoryUI();
+  exposeDebugState();
+});
+
+const handleSlotClick = (slotIdx: 0 | 1): void => {
+  if (!player.weaponProg[selectedInventoryWeapon].slots[slotIdx]) return;
+  player.unequipEcho(selectedInventoryWeapon, slotIdx, settings);
+  invFeedbackMsg = 'Returned Echo to Stash.';
+  renderInventoryUI();
+  updateHudAndReticle();
+  exposeDebugState();
+};
+invSlot0El.addEventListener('click', () => handleSlotClick(0));
+invSlot1El.addEventListener('click', () => handleSlotClick(1));
+
+btnEvolveWeaponEl.addEventListener('click', () => {
+  const scar = player.evolveWeapon(selectedInventoryWeapon, settings);
+  if (scar) {
+    invFeedbackMsg = `EVOLVED! Permanent Scar fused: ${scar.name} (${scar.description})`;
+    renderInventoryUI();
+    updateHudAndReticle();
+    exposeDebugState();
+  }
 });
 
 syncOverlayUi();
@@ -985,16 +1393,43 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (code === 'KeyI' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
+    e.preventDefault();
+    setInventoryOpen(!inventoryOpen);
+    return;
+  }
   if (code === 'KeyJ') {
+    if (inventoryOpen) {
+      inventoryOpen = false;
+    }
     settingsUI.toggle();
     syncGameState();
     leftMouseDown = false;
     keys.clear();
     return;
   }
+  if (code === 'Escape' && inventoryOpen) {
+    e.preventDefault();
+    setInventoryOpen(false);
+    return;
+  }
   if (code === 'Escape' && settingsUI.isOpen) {
     settingsUI.setOpen(false);
     syncGameState();
+    return;
+  }
+  if (inventoryOpen) {
+    if (code === 'Digit1' && !e.repeat) {
+      selectedInventoryWeapon = 'pistol';
+      invFeedbackMsg = '';
+      renderInventoryUI();
+      exposeDebugState();
+    } else if (code === 'Digit2' && !e.repeat) {
+      selectedInventoryWeapon = 'rifle';
+      invFeedbackMsg = '';
+      renderInventoryUI();
+      exposeDebugState();
+    }
     return;
   }
   if (code === 'KeyN') {
@@ -1105,7 +1540,7 @@ window.addEventListener('blur', () => {
 });
 
 function updateHudAndReticle(): void {
-  const maxMag = player.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+  const maxMag = player.getEffectiveMagSize(player.weapon, settings);
   const curAmmo = player.ammo[player.weapon];
 
   weaponNameEl.textContent = player.weapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE';
@@ -1127,6 +1562,18 @@ function updateHudAndReticle(): void {
     reloadTrackEl.classList.remove('active');
     reloadFillEl.style.width = '0%';
     retReloadRing.classList.add('hidden');
+  }
+
+  const activeProg = player.weaponProg[player.weapon];
+  const showHeat = activeProg.heat > 0.1 || activeProg.overheated;
+  heatRowEl.classList.toggle('hidden', !showHeat);
+  if (showHeat) {
+    const heatPct = Math.max(0, Math.min(100, activeProg.heat));
+    heatBarFillEl.style.width = `${heatPct.toFixed(1)}%`;
+    heatRowEl.classList.toggle('overheat', activeProg.overheated);
+    heatStatusEl.textContent = activeProg.overheated ? 'OVERHEAT' : `${Math.round(heatPct)}%`;
+  } else {
+    heatRowEl.classList.remove('overheat');
   }
 
   // DASH HUD status
@@ -1226,10 +1673,7 @@ function updateHudAndReticle(): void {
   // Unified spread reticle at projected barrel aim point + subtle cursor dot
   if (gameState === 'PLAYING') {
     const aimDist = Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z);
-    const maxEffRange =
-      player.weapon === 'pistol'
-        ? Math.max(6.0, settings.shotgunEffectiveRange)
-        : Math.max(12.0, settings.rifleEffectiveRange);
+    const maxEffRange = player.getEffectiveRange(player.weapon, settings);
     const bp = player.getBarrelPointAtDistance(aimDist, maxEffRange);
     pixelRenderer.worldToScreen(bp.x, bp.y, bp.z, barrelScreen);
     reticleSvg.style.display = 'block';
@@ -1419,7 +1863,24 @@ function exposeDebugState(): void {
       ammo: player.ammo[player.weapon],
       dashCooldownTimer: Number(player.dashCooldownTimer.toFixed(2)),
       dashActive: player.dashTimer > 0,
-      invulnerable: player.isInvulnerable()
+      invulnerable: player.isInvulnerable(),
+      echoStashCount: player.echoStash.length,
+      pistolProg: {
+        slots: (player.weaponProg.pistol.slots[0] ? 1 : 0) + (player.weaponProg.pistol.slots[1] ? 1 : 0),
+        scars: player.weaponProg.pistol.scars.length,
+        evolutions: player.weaponProg.pistol.evolutions,
+        resonanceLevel: player.getLiveResonanceLevel('pistol'),
+        heat: Number(player.weaponProg.pistol.heat.toFixed(1)),
+        overheated: player.weaponProg.pistol.overheated
+      },
+      rifleProg: {
+        slots: (player.weaponProg.rifle.slots[0] ? 1 : 0) + (player.weaponProg.rifle.slots[1] ? 1 : 0),
+        scars: player.weaponProg.rifle.scars.length,
+        evolutions: player.weaponProg.rifle.evolutions,
+        resonanceLevel: player.getLiveResonanceLevel('rifle'),
+        heat: Number(player.weaponProg.rifle.heat.toFixed(1)),
+        overheated: player.weaponProg.rifle.overheated
+      }
     },
     run: {
       timeSeconds: Number(runTimeSeconds.toFixed(1)),
@@ -1460,9 +1921,13 @@ function exposeDebugState(): void {
       shieldHeatCapacity: settings.shieldHeatCapacity,
       shieldRestDuration: settings.shieldRestDuration
     },
+    scarConfig: { ...scarConfig },
     fxActive: fx.getActiveCount(),
+    groundEchoCount: groundEchoes.length,
     gameState,
-    settingsOpen: settingsUI.isOpen
+    settingsOpen: settingsUI.isOpen,
+    inventoryOpen,
+    selectedInventoryWeapon
   };
 }
 
@@ -1771,6 +2236,12 @@ function tick(now: number): void {
   if (reticleGoldFlashTimer > 0) {
     reticleGoldFlashTimer = Math.max(0, reticleGoldFlashTimer - dt);
   }
+  if (echoToastTimer > 0) {
+    echoToastTimer = Math.max(0, echoToastTimer - dt);
+    if (echoToastTimer <= 0) {
+      echoToastEl.classList.add('hidden');
+    }
+  }
 
   // Smoothly decay radial damage vignette
   if (damageVignetteOpacity > 0) {
@@ -1844,6 +2315,8 @@ function tick(now: number): void {
           pixelRenderer,
           combatFeedback
         );
+
+        updateGroundEchoes(dt);
 
         // Update smooth follow camera BEFORE enemy viewport visibility checks
         pixelRenderer.updateFollow(

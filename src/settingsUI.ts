@@ -1,6 +1,23 @@
-import { DEFAULT_SETTINGS, EnemyArchetype, GameSettings } from './types';
+import {
+  clearSavedDefaults,
+  DEFAULT_SCAR_CONFIG,
+  DEFAULT_SETTINGS,
+  EchoTunableKey,
+  EnemyArchetype,
+  extractEchoTuningMap,
+  FACTORY_ECHO_POOL,
+  GameSettings,
+  loadSavedDefaults,
+  resetEchoPoolToFactory,
+  saveDefaultsToStorage,
+  ScarTuningConfig,
+  updateEchoDescription,
+  WEAPON_ECHO_POOL,
+  WeaponEchoDef
+} from './types';
 
-type TabKey = 'gunplay' | 'ai' | 'world' | 'camera';
+type BaseTabKey = 'gunplay' | 'ai' | 'world' | 'camera';
+type TabKey = BaseTabKey | 'echoes' | 'scars';
 
 interface SliderDef {
   key: keyof GameSettings;
@@ -12,7 +29,210 @@ interface SliderDef {
   needsRegen?: boolean;
 }
 
-const TAB_SLIDERS: Record<TabKey, SliderDef[]> = {
+interface ScarSliderDef {
+  key: keyof ScarTuningConfig;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+}
+
+interface EchoSliderDef {
+  key: EchoTunableKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  neutral: number;
+  format: (v: number) => string;
+}
+
+const SCAR_SLIDERS: ScarSliderDef[] = [
+  {
+    key: 'scarStrengthMul',
+    label: 'Scar Fusion Strength',
+    min: 0.1,
+    max: 1.05,
+    step: 0.05,
+    format: (v) => `${Math.round(v * 100)}%`
+  },
+  {
+    key: 'evolutionsPerResonance',
+    label: 'Evolutions Per Resonance',
+    min: 1,
+    max: 4,
+    step: 1,
+    format: (v) => `${Math.round(v)}`
+  },
+  {
+    key: 'resonanceDamageBonus',
+    label: 'Resonance Damage / Lvl',
+    min: 0.02,
+    max: 0.15,
+    step: 0.01,
+    format: (v) => `+${Math.round(v * 100)}%`
+  },
+  {
+    key: 'resonanceReloadBonus',
+    label: 'Resonance Reload & Heat / Lvl',
+    min: 0.01,
+    max: 0.5,
+    step: 0.01,
+    format: (v) => `-${Math.round(v * 100)}%`
+  },
+  {
+    key: 'synergyLongDamageMul',
+    label: 'Long Synergy Damage',
+    min: 1.0,
+    max: 3.0,
+    step: 0.05,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'synergyLongSpreadMul',
+    label: 'Long Synergy Spread',
+    min: 0.1,
+    max: 1.0,
+    step: 0.05,
+    format: (v) => `${Math.round(v * 100)}%`
+  },
+  {
+    key: 'synergyShortKnockbackMul',
+    label: 'Short Synergy Knockback',
+    min: 0.1,
+    max: 1.8,
+    step: 0.05,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'synergyShortDamageMul',
+    label: 'Short Synergy Damage',
+    min: 1.0,
+    max: 5.0,
+    step: 0.05,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'synergyHybridReloadMul',
+    label: 'Hybrid Synergy Reload',
+    min: 0.5,
+    max: 3.0,
+    step: 0.05,
+    format: (v) => `${Math.round(v * 100)}%`
+  },
+  {
+    key: 'heatCoolRate',
+    label: 'Normal Heat Cool Rate',
+    min: 1,
+    max: 60,
+    step: 1,
+    format: (v) => `${Math.round(v)}/s`
+  },
+  {
+    key: 'overheatCoolRate',
+    label: 'Overheat Cool Rate',
+    min: 1,
+    max: 80,
+    step: 1,
+    format: (v) => `${Math.round(v)}/s`
+  }
+];
+
+const ECHO_STAT_SLIDERS: EchoSliderDef[] = [
+  {
+    key: 'weight',
+    label: 'Drop Weight',
+    min: 2,
+    max: 60,
+    step: 1,
+    neutral: -1,
+    format: (v) => `${Math.round(v)}`
+  },
+  {
+    key: 'damageMul',
+    label: 'Damage Multiplier',
+    min: 0.5,
+    max: 2.5,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'spreadMul',
+    label: 'Spread Multiplier',
+    min: 0.2,
+    max: 1.8,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${Math.round(v * 100)}%`
+  },
+  {
+    key: 'fireIntervalMul',
+    label: 'Fire Interval Multiplier',
+    min: 0.35,
+    max: 2.0,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'magMul',
+    label: 'Magazine Multiplier',
+    min: 0.5,
+    max: 4.0,
+    step: 0.1,
+    neutral: 1,
+    format: (v) => `${v.toFixed(1)}x`
+  },
+  {
+    key: 'reloadMul',
+    label: 'Reload Time Multiplier',
+    min: 0.4,
+    max: 2.5,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'rangeMul',
+    label: 'Effective Range Multiplier',
+    min: 0.6,
+    max: 2.0,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'knockbackMul',
+    label: 'Knockback Multiplier',
+    min: 0.5,
+    max: 2.5,
+    step: 0.05,
+    neutral: 1,
+    format: (v) => `${v.toFixed(2)}x`
+  },
+  {
+    key: 'heatPerShot',
+    label: 'Heat Per Shot',
+    min: 0,
+    max: 40,
+    step: 1,
+    neutral: 0,
+    format: (v) => `+${Math.round(v * 10) / 10}`
+  },
+  {
+    key: 'burstCount',
+    label: 'Burst Count',
+    min: 1,
+    max: 2,
+    step: 1,
+    neutral: 1,
+    format: (v) => `${Math.round(v)} rd`
+  }
+];
+
+const TAB_SLIDERS: Record<BaseTabKey, SliderDef[]> = {
   gunplay: [
     {
       key: 'playerMoveSpeed',
@@ -284,28 +504,50 @@ export class SettingsUI {
   private readonly panel = document.getElementById('settings-panel')!;
   private readonly body = document.getElementById('settings-body')!;
   private readonly rootEl = document.getElementById('game-root')!;
-  private readonly tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
+  private readonly tabBtns: HTMLButtonElement[];
 
   private activeTab: TabKey = 'gunplay';
+  private selectedEchoId: string = WEAPON_ECHO_POOL[0].id;
   private copyResetTimer = 0;
+  private saveResetTimer = 0;
   isOpen = false;
 
   constructor(
     private readonly settings: GameSettings,
+    private readonly scarConfig: ScarTuningConfig,
     private readonly callbacks: {
       onSettingChanged: (key: keyof GameSettings, needsRegen: boolean) => void;
+      onTuningChanged: () => void;
       onRegenerateMap: () => void;
       onReset: () => void;
       onSandboxSpawn: (archetype: EnemyArchetype, count: number) => void;
       onSandboxNextWave: () => void;
       onSandboxClearAll: () => void;
       onSandboxHeal: () => void;
+      onSandboxSpawnEcho: () => void;
     }
   ) {
     // Stop pointer events inside settings panel from firing weapons
     for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) {
       this.panel.addEventListener(ev, (e) => e.stopPropagation());
     }
+
+    const tabsEl = this.panel.querySelector('.settings-tabs');
+    if (tabsEl) {
+      for (const extra of [
+        { tab: 'echoes' as TabKey, label: 'Echoes' },
+        { tab: 'scars' as TabKey, label: 'Scars' }
+      ]) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = 'tab-btn';
+        tb.dataset.tab = extra.tab;
+        tb.setAttribute('role', 'tab');
+        tb.textContent = extra.label;
+        tabsEl.appendChild(tb);
+      }
+    }
+    this.tabBtns = Array.from(this.panel.querySelectorAll<HTMLButtonElement>('.tab-btn'));
 
     for (const btn of this.tabBtns) {
       btn.addEventListener('click', () => {
@@ -318,14 +560,50 @@ export class SettingsUI {
     document.getElementById('btn-regen-map')!.addEventListener('click', () => {
       this.callbacks.onRegenerateMap();
     });
-    const resetBtn = document.getElementById('btn-reset-settings')!;
+
+    const headerEl = this.panel.querySelector('.settings-header');
     const actionsEl = this.panel.querySelector('.settings-actions');
+    const resetBtn = document.getElementById('btn-reset-settings')!;
+    const closeBtn = document.getElementById('btn-close-settings')!;
+
+    // Move close button to top-right header row so action buttons sit cleanly on row 2
+    if (headerEl && actionsEl && closeBtn.parentElement === actionsEl) {
+      headerEl.insertBefore(closeBtn, actionsEl);
+    }
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'action-btn save';
+    saveBtn.textContent = 'Save Default';
+    saveBtn.title = 'Save settings, Echoes & Scars to browser localStorage';
+    saveBtn.addEventListener('click', () => {
+      const ok = saveDefaultsToStorage({
+        settings: { ...this.settings },
+        scarConfig: { ...this.scarConfig },
+        echoTuning: extractEchoTuningMap()
+      });
+      saveBtn.textContent = ok ? 'Saved!' : 'Blocked';
+      if (this.saveResetTimer) window.clearTimeout(this.saveResetTimer);
+      this.saveResetTimer = window.setTimeout(() => {
+        saveBtn.textContent = 'Save Default';
+        this.saveResetTimer = 0;
+      }, 1200);
+    });
+
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'action-btn subtle';
     copyBtn.textContent = 'Copy JSON';
     copyBtn.addEventListener('click', () => {
-      const json = JSON.stringify(this.settings, null, 2);
+      const json = JSON.stringify(
+        {
+          settings: this.settings,
+          scarConfig: this.scarConfig,
+          echoTuning: extractEchoTuningMap()
+        },
+        null,
+        2
+      );
       const showCopied = (): void => {
         copyBtn.textContent = 'Copied!';
         if (this.copyResetTimer) window.clearTimeout(this.copyResetTimer);
@@ -343,29 +621,55 @@ export class SettingsUI {
         ta.select();
         try {
           document.execCommand('copy');
+        } catch {
+          // Ignore clipboard execCommand restrictions
         } finally {
           document.body.removeChild(ta);
         }
         showCopied();
       };
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(json).then(showCopied, fallbackCopy);
-      } else {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(json).then(showCopied, fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+      } catch {
         fallbackCopy();
       }
     });
-    if (actionsEl) {
-      actionsEl.insertBefore(copyBtn, resetBtn);
-    } else {
-      resetBtn.parentElement?.insertBefore(copyBtn, resetBtn);
-    }
 
-    resetBtn.addEventListener('click', () => {
+    const factoryBtn = document.createElement('button');
+    factoryBtn.type = 'button';
+    factoryBtn.className = 'action-btn subtle';
+    factoryBtn.textContent = 'Factory';
+    factoryBtn.title = 'Clear saved defaults and restore original hardcoded values';
+    factoryBtn.addEventListener('click', () => {
+      clearSavedDefaults();
       Object.assign(this.settings, DEFAULT_SETTINGS);
+      Object.assign(this.scarConfig, DEFAULT_SCAR_CONFIG);
+      resetEchoPoolToFactory();
       this.renderTab();
       this.callbacks.onReset();
     });
-    document.getElementById('btn-close-settings')!.addEventListener('click', () => {
+
+    if (actionsEl) {
+      actionsEl.insertBefore(saveBtn, resetBtn);
+      actionsEl.insertBefore(copyBtn, resetBtn);
+      actionsEl.appendChild(factoryBtn);
+    } else {
+      resetBtn.parentElement?.insertBefore(saveBtn, resetBtn);
+      resetBtn.parentElement?.insertBefore(copyBtn, resetBtn);
+      resetBtn.parentElement?.appendChild(factoryBtn);
+    }
+
+    resetBtn.title = 'Restore saved localStorage defaults (or factory defaults if none saved)';
+    resetBtn.addEventListener('click', () => {
+      loadSavedDefaults(this.settings, this.scarConfig);
+      this.renderTab();
+      this.callbacks.onReset();
+    });
+    closeBtn.addEventListener('click', () => {
       this.setOpen(false);
     });
 
@@ -384,7 +688,8 @@ export class SettingsUI {
       { label: '+1 Grenadier', onClick: () => this.callbacks.onSandboxSpawn('grenadier', 1) },
       { label: 'Next Wave', cls: 'subtle', onClick: () => this.callbacks.onSandboxNextWave() },
       { label: 'Clear All', cls: 'warn', onClick: () => this.callbacks.onSandboxClearAll() },
-      { label: 'Heal 100%', onClick: () => this.callbacks.onSandboxHeal() }
+      { label: 'Heal 100%', onClick: () => this.callbacks.onSandboxHeal() },
+      { label: 'Spawn Random Echo', cls: 'echo', onClick: () => this.callbacks.onSandboxSpawnEcho() }
     ];
 
     for (const item of sandboxActions) {
@@ -415,6 +720,16 @@ export class SettingsUI {
 
   private renderTab(): void {
     this.body.innerHTML = '';
+
+    if (this.activeTab === 'scars') {
+      this.renderScarsTab();
+      return;
+    }
+    if (this.activeTab === 'echoes') {
+      this.renderEchoesTab();
+      return;
+    }
+
     const defs = TAB_SLIDERS[this.activeTab];
 
     for (const def of defs) {
@@ -488,6 +803,175 @@ export class SettingsUI {
           : this.activeTab === 'gunplay'
             ? 'Tune base speed, Firing Stance slowdown, weapon effective ranges, and ground scatter live.'
             : 'Camera Look-Ahead shifts view subtly toward mouse aim; Kickback nudges opposite shot direction.';
+    this.body.appendChild(note);
+  }
+
+  private renderScarsTab(): void {
+    for (const def of SCAR_SLIDERS) {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+
+      const top = document.createElement('div');
+      top.className = 'setting-top';
+
+      const label = document.createElement('span');
+      label.className = 'setting-label';
+      label.textContent = def.label;
+
+      const valEl = document.createElement('span');
+      valEl.className = 'setting-val';
+      const curVal = Number(this.scarConfig[def.key]);
+      valEl.textContent = def.format(curVal);
+
+      top.append(label, valEl);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(def.min);
+      input.max = String(def.max);
+      input.step = String(def.step);
+      input.value = String(curVal);
+
+      const applyVal = (nextVal: number): void => {
+        this.scarConfig[def.key] = nextVal;
+        valEl.textContent = def.format(nextVal);
+        this.callbacks.onTuningChanged();
+      };
+
+      input.addEventListener('input', () => applyVal(parseFloat(input.value)));
+      input.addEventListener('change', () => applyVal(parseFloat(input.value)));
+
+      row.append(top, input);
+      this.body.appendChild(row);
+    }
+
+    const note = document.createElement('div');
+    note.className = 'setting-note';
+    note.textContent =
+      'All Scar fusion strength, Resonance scaling, Synergy multipliers, and heat cooling rates update equipped weapons & existing Scars live.';
+    this.body.appendChild(note);
+  }
+
+  private renderEchoesTab(): void {
+    let selectedEcho: WeaponEchoDef = WEAPON_ECHO_POOL[0];
+    for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+      if (WEAPON_ECHO_POOL[i].id === this.selectedEchoId) {
+        selectedEcho = WEAPON_ECHO_POOL[i];
+        break;
+      }
+    }
+
+    const selectorCard = document.createElement('div');
+    selectorCard.className = 'echo-selector-card';
+
+    const selectEl = document.createElement('select');
+    selectEl.className = 'echo-select';
+    selectEl.setAttribute('aria-label', 'Select Weapon Echo');
+
+    const longGroup = document.createElement('optgroup');
+    longGroup.label = 'Long Range';
+    const shortGroup = document.createElement('optgroup');
+    shortGroup.label = 'Short Range';
+
+    for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+      const e = WEAPON_ECHO_POOL[i];
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = `${e.name} (w:${Math.round(e.weight)})`;
+      if (e.id === selectedEcho.id) opt.selected = true;
+      if (e.category === 'long_range') longGroup.appendChild(opt);
+      else shortGroup.appendChild(opt);
+    }
+    selectEl.append(longGroup, shortGroup);
+    selectEl.addEventListener('change', () => {
+      this.selectedEchoId = selectEl.value;
+      this.renderTab();
+    });
+
+    const previewRow = document.createElement('div');
+    previewRow.className = 'echo-preview-row';
+
+    const catTag = document.createElement('span');
+    catTag.className = selectedEcho.category === 'long_range' ? 'echo-tag long' : 'echo-tag short';
+    catTag.textContent = selectedEcho.category === 'long_range' ? 'LONG RANGE' : 'SHORT RANGE';
+
+    const resetOneBtn = document.createElement('button');
+    resetOneBtn.type = 'button';
+    resetOneBtn.className = 'action-btn subtle echo-reset-btn';
+    resetOneBtn.textContent = 'Reset Echo';
+    resetOneBtn.addEventListener('click', () => {
+      const factoryMatch = FACTORY_ECHO_POOL.find((f) => f.id === selectedEcho.id);
+      if (factoryMatch) {
+        Object.assign(selectedEcho, factoryMatch);
+        this.renderTab();
+        this.callbacks.onTuningChanged();
+      }
+    });
+
+    previewRow.append(catTag, resetOneBtn);
+
+    const previewDesc = document.createElement('div');
+    previewDesc.className = 'echo-preview-desc';
+    previewDesc.textContent = selectedEcho.description;
+
+    selectorCard.append(selectEl, previewRow, previewDesc);
+    this.body.appendChild(selectorCard);
+
+    for (const def of ECHO_STAT_SLIDERS) {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+
+      const top = document.createElement('div');
+      top.className = 'setting-top';
+
+      const curVal = Number(selectedEcho[def.key]);
+      const label = document.createElement('span');
+      label.className = 'setting-label';
+      if (def.neutral >= 0 && Math.abs(curVal - def.neutral) > 1e-4) {
+        label.classList.add('active-stat');
+      }
+      label.textContent = def.label;
+
+      const valEl = document.createElement('span');
+      valEl.className = 'setting-val';
+      valEl.textContent = def.format(curVal);
+
+      top.append(label, valEl);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(def.min);
+      input.max = String(def.max);
+      input.step = String(def.step);
+      input.value = String(curVal);
+
+      const applyVal = (rawVal: number): void => {
+        let nextVal = rawVal;
+        if (def.key === 'weight') nextVal = Math.max(1, Math.round(rawVal));
+        else if (def.key === 'burstCount') nextVal = rawVal >= 1.5 ? 2 : 1;
+        selectedEcho[def.key] = nextVal;
+        valEl.textContent = def.format(nextVal);
+        if (def.neutral >= 0) {
+          label.classList.toggle('active-stat', Math.abs(nextVal - def.neutral) > 1e-4);
+        }
+        if (def.key !== 'weight') {
+          updateEchoDescription(selectedEcho);
+          previewDesc.textContent = selectedEcho.description;
+        }
+        this.callbacks.onTuningChanged();
+      };
+
+      input.addEventListener('input', () => applyVal(parseFloat(input.value)));
+      input.addEventListener('change', () => applyVal(parseFloat(input.value)));
+
+      row.append(top, input);
+      this.body.appendChild(row);
+    }
+
+    const note = document.createElement('div');
+    note.className = 'setting-note';
+    note.textContent =
+      'Sliders mutate the live WEAPON_ECHO_POOL immediately, affecting equipped Echoes, fused Scars, and future drops.';
     this.body.appendChild(note);
   }
 }
