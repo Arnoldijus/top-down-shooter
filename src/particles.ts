@@ -492,7 +492,7 @@ export class FxPoolManager {
       new THREE.CylinderGeometry(0.11, 0.11, 0.28, 7),
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
       this.grenadeCap,
-      0x7ad6f2
+      0x3e463a
     );
     const ringGeo = new THREE.RingGeometry(0.86, 1.0, 20);
     ringGeo.rotateX(-Math.PI * 0.5);
@@ -501,19 +501,19 @@ export class FxPoolManager {
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.52,
         depthWrite: false
       }),
       this.grenadeCap,
-      0x86d2e8
+      0xd95832
     );
 
-    // Frost Blast Rings
+    // Blast Rings (Frag & car explosions)
     for (let i = 0; i < 6; i++) {
       const frGeo = new THREE.RingGeometry(0.75, 1.0, 24);
       frGeo.rotateX(-Math.PI * 0.5);
       const frMat = new THREE.MeshBasicMaterial({
-        color: 0xa2e5f7,
+        color: 0xff8a33,
         transparent: true,
         opacity: 0,
         depthWrite: false
@@ -1638,7 +1638,7 @@ export class FxPoolManager {
     }
   }
 
-  spawnBlastRing(x: number, z: number, radius: number, colorHex = 0xa2e5f7, maxLife = 0.52): void {
+  spawnBlastRing(x: number, z: number, radius: number, colorHex = 0xff8a33, maxLife = 0.52): void {
     for (let i = 0; i < this.frostRings.length; i++) {
       const fr = this.frostRings[i];
       if (fr.active) continue;
@@ -1929,25 +1929,43 @@ export class FxPoolManager {
         this.grenadeMesh.setMatrixAt(i, this.dummy.matrix);
         this.targetRingMesh.setMatrixAt(i, this.dummy.matrix);
 
-        // Detonate cryo cloud + frost ring
-        const blastR = 5.5;
-        this.spawnBlastRing(g.targetX, g.targetZ, blastR, 0xa2e5f7, 0.52);
-        this.triggerPointLight(g.targetX, 1.3, g.targetZ, 0x8ae4ff, 7.0, 0.24);
-        this.spawnShardBurst(g.targetX, 0.5, g.targetZ, 0, 0, 18, 0xa8ecff, 1.25);
+        // Detonate frag blast + warm ring (zero ice/frost)
+        const blastR = 5.2;
+        this.spawnBlastRing(g.targetX, g.targetZ, blastR, 0xff8a33, 0.48);
+        this.triggerPointLight(g.targetX, 1.4, g.targetZ, 0xff8a33, 11.5, 0.30);
+        this.spawnScorchPatch(g.targetX, g.targetZ, 1.5, 1.5, 6);
+        this.spawnImpactMark(g.targetX, g.targetZ, 1.25, 0x181a1c);
+        this.spawnChipBurst(g.targetX, 0.45, g.targetZ, 0, 1, 20, 0xffc668, 1.45);
+        this.spawnShardBurst(g.targetX, 0.5, g.targetZ, 0, 0, 14, 0x3b3f44, 1.35);
         for (let k = 0; k < 14; k++) {
-          const ang = (k / 14) * Math.PI * 2;
-          const spd = 2.5 + Math.random() * 3.8;
-          this.spawnSmoke(
-            g.targetX + Math.cos(ang) * 0.6,
-            0.35,
-            g.targetZ + Math.sin(ang) * 0.6,
+          const ang = (k / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+          const spd = 2.6 + Math.random() * 4.2;
+          this.spawnFlame(
+            g.targetX + Math.cos(ang) * 0.45,
+            0.45 + Math.random() * 0.35,
+            g.targetZ + Math.sin(ang) * 0.45,
             Math.cos(ang) * spd,
-            0.8 + Math.random() * 1.1,
+            1.4 + Math.random() * 2.2,
             Math.sin(ang) * spd,
-            0.75 + Math.random() * 0.4,
-            0xbceeff,
-            1.35,
-            1.5
+            0.55 + Math.random() * 0.38,
+            FLAME_COLORS[k % FLAME_COLORS.length],
+            0.28 + Math.random() * 0.18
+          );
+        }
+        for (let k = 0; k < 12; k++) {
+          const ang = (k / 12) * Math.PI * 2;
+          const spd = 2.0 + Math.random() * 3.0;
+          this.spawnSmoke(
+            g.targetX + Math.cos(ang) * 0.55,
+            0.35,
+            g.targetZ + Math.sin(ang) * 0.55,
+            Math.cos(ang) * spd,
+            1.1 + Math.random() * 1.1,
+            Math.sin(ang) * spd,
+            0.7 + Math.random() * 0.4,
+            k % 2 === 0 ? 0x26292d : 0x34383d,
+            1.25,
+            1.4
           );
         }
         onCryoDetonate(g.targetX, g.targetZ, blastR);
@@ -1961,7 +1979,7 @@ export class FxPoolManager {
         const pulse = 0.8 + Math.sin(g.life * 22) * 0.14;
         this.dummy.position.set(g.targetX, 0.04, g.targetZ);
         this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(5.5 * pulse, 1, 5.5 * pulse);
+        this.dummy.scale.set(5.2 * pulse, 1, 5.2 * pulse);
         this.dummy.updateMatrix();
         this.targetRingMesh.setMatrixAt(i, this.dummy.matrix);
       }

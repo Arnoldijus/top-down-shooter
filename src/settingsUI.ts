@@ -73,10 +73,10 @@ const TAB_SLIDERS: Record<TabKey, SliderDef[]> = {
     {
       key: 'dashCooldown',
       label: 'Dash Cooldown',
-      min: 4,
-      max: 30,
-      step: 1,
-      format: (v) => `${Math.round(v)}s`
+      min: 0.8,
+      max: 6.0,
+      step: 0.2,
+      format: (v) => `${v.toFixed(1)}s`
     }
   ],
   ai: [

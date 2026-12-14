@@ -4,11 +4,13 @@ import { PlayerController } from './player';
 import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
+  CombatFeedback,
   DEFAULT_SETTINGS,
   EnemyArchetype,
   EnemyCanopyTarget,
   EnemySpawn,
   GameSettings,
+  HitMarkerKind,
   SUBAREA_NAMES
 } from './types';
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
@@ -27,6 +29,7 @@ const waveLabelEl = document.getElementById('wave-label')!;
 const waveBannerEl = document.getElementById('wave-banner')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
 const coverBadgeEl = document.getElementById('cover-badge')!;
+const momentumBadgeEl = document.getElementById('momentum-badge')!;
 const weaponNameEl = document.getElementById('weapon-name')!;
 const ammoCurrentEl = document.getElementById('ammo-current')!;
 const ammoMaxEl = document.getElementById('ammo-max')!;
@@ -37,9 +40,14 @@ const dashStatusEl = document.getElementById('dash-status')!;
 const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'));
 const hpValueEl = document.getElementById('hp-value')!;
 const hpBarFillEl = document.getElementById('hp-bar-fill')!;
+const hpContestedFillEl = document.getElementById('hp-contested-fill')!;
 const damageVignetteEl = document.getElementById('damage-vignette')!;
 const calloutLayerEl = document.getElementById('callout-layer')!;
+const finisherPromptEl = document.getElementById('finisher-prompt')!;
 const deathOverlayEl = document.getElementById('death-overlay')!;
+
+let finisherPromptVisible = false;
+let finisherPromptInRange = false;
 
 const CALLOUT_POOL_SIZE = 4;
 const calloutEls: HTMLDivElement[] = [];
@@ -63,6 +71,12 @@ function hideAllCallouts(): void {
       calloutVisible[i] = false;
     }
   }
+  if (finisherPromptVisible) {
+    finisherPromptEl.classList.add('hidden');
+    finisherPromptEl.classList.remove('in-range');
+    finisherPromptVisible = false;
+    finisherPromptInRange = false;
+  }
 }
 
 const reticleSvg = document.getElementById('reticle-svg') as unknown as SVGSVGElement;
@@ -70,6 +84,7 @@ const retTop = document.getElementById('ret-top')!;
 const retBottom = document.getElementById('ret-bottom')!;
 const retLeft = document.getElementById('ret-left')!;
 const retRight = document.getElementById('ret-right')!;
+const retHitMarkerEl = document.getElementById('reticle-hitmarker')!;
 const retReloadRing = document.getElementById('reticle-reload-ring')!;
 const barrelMarkerEl = document.getElementById('barrel-marker')!;
 
@@ -116,11 +131,40 @@ let gameState: GameState = 'PLAYING';
 let playerMaxHp = 100;
 let damageVignetteOpacity = 0;
 let lastVignetteOpacity = -1;
+let hitMarkerTimer = 0;
+let hitMarkerKind: HitMarkerKind = 'normal';
+let reticleGoldFlashTimer = 0;
+let hitstopTimer = 0;
+
+function triggerHitMarker(kind: HitMarkerKind): void {
+  if (
+    hitMarkerTimer > 0.045 &&
+    (hitMarkerKind === 'kill' || (hitMarkerKind === 'normal' && kind === 'shield'))
+  ) {
+    return;
+  }
+  hitMarkerKind = kind;
+  hitMarkerTimer = 0.065;
+}
+
+function triggerHitstop(duration = 0.03): void {
+  hitstopTimer = Math.max(hitstopTimer, duration);
+}
+
+const combatFeedback: CombatFeedback = {
+  onHitMarker: (kind) => triggerHitMarker(kind),
+  onHitstop: (duration) => triggerHitstop(duration)
+};
 
 // Staged street-by-street wave state
+type WaveUnitSpec = { archetype: EnemyArchetype; street: 0 | 1 | 2 };
 let currentWave = 1;
 let betweenWaveTimer = 0;
+let lastIntermissionSec = -1;
 let waveBannerTimer = 0;
+let pendingSubWaveUnits: WaveUnitSpec[] = [];
+let subWaveTimer = 0;
+let subWaveBSpawned = true;
 
 function showWaveBanner(text: string, duration = 3.2): void {
   waveBannerEl.textContent = text;
@@ -332,43 +376,15 @@ function findClusterMemberSpawn(
   };
 }
 
-function spawnWave(waveNum: number): void {
-  currentWave = waveNum;
+function spawnUnitBatch(units: WaveUnitSpec[]): void {
   const g = builtWorld.grid;
-
-  // Staged street-by-street wave plan:
-  // Wave 1: Basic Troopers ONLY from 1 street (Street 0: Vokiečių g. bottom-left)
-  // Wave 2: Basic Troopers from 2 streets (Street 0 + Street 1: Didžioji g. bottom-right)
-  // Wave 3+: Introduce Rushers & Heavies and open Street 2 (Stiklių alley east side)
-  const units: Array<{ archetype: EnemyArchetype; street: 0 | 1 | 2 }> = [];
-  if (waveNum === 1) {
-    for (let i = 0; i < 5; i++) units.push({ archetype: 'trooper', street: 0 });
-    showWaveBanner('WAVE 1 · VOKIEČIŲ G.');
-  } else if (waveNum === 2) {
-    for (let i = 0; i < 7; i++) {
-      units.push({ archetype: 'trooper', street: (i % 2) as 0 | 1 });
-    }
-    showWaveBanner('WAVE 2 · VOKIEČIŲ G. + DIDŽIOJI G.');
-  } else {
-    const troopers = Math.min(8, 4 + (waveNum - 2));
-    const rushers = Math.min(4, 1 + Math.floor((waveNum - 2) * 0.8));
-    const heavies = Math.min(3, Math.floor((waveNum - 1) * 0.6));
-    let cursor = 0;
-    for (let i = 0; i < troopers; i++) {
-      units.push({ archetype: 'trooper', street: (cursor++ % 3) as 0 | 1 | 2 });
-    }
-    for (let i = 0; i < rushers; i++) {
-      units.push({ archetype: 'rusher', street: (cursor++ % 3) as 0 | 1 | 2 });
-    }
-    for (let i = 0; i < heavies; i++) {
-      units.push({ archetype: 'heavy', street: (cursor++ % 3) as 0 | 1 | 2 });
-    }
-    showWaveBanner(`WAVE ${waveNum} · ALL 3 STREETS ACTIVE`);
-  }
-
   const perStreetCursor = [0, 0, 0];
   const clusterAnchors = new Map<string, { x: number; z: number; ang: number }>();
   const usedSpawns: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < enemyMgr.enemies.length; i++) {
+    const existing = enemyMgr.enemies[i];
+    if (existing.alive) usedSpawns.push({ x: existing.x, z: existing.z });
+  }
   const clusterSize = 3;
 
   for (let i = 0; i < units.length; i++) {
@@ -395,7 +411,14 @@ function spawnWave(waveNum: number): void {
       yaw: placed.yaw,
       armored: u.archetype === 'heavy',
       archetype: u.archetype,
-      weapon: u.archetype === 'heavy' ? 'rifle' : u.archetype === 'rusher' ? 'pistol' : i % 2 === 0 ? 'pistol' : 'rifle',
+      weapon:
+        u.archetype === 'heavy' || u.archetype === 'grenadier'
+          ? 'rifle'
+          : u.archetype === 'rusher' || u.archetype === 'shield'
+            ? 'pistol'
+            : i % 2 === 0
+              ? 'pistol'
+              : 'rifle',
       subArea: basePt.subArea,
       coverX: placed.x,
       coverZ: placed.z,
@@ -404,6 +427,67 @@ function spawnWave(waveNum: number): void {
     };
     enemyMgr.spawnWaveUnit(spawn, player.x, player.z);
   }
+}
+
+function spawnWave(waveNum: number): void {
+  currentWave = waveNum;
+
+  const subA: WaveUnitSpec[] = [];
+  const subB: WaveUnitSpec[] = [];
+
+  if (waveNum === 1) {
+    for (let i = 0; i < 6; i++) subA.push({ archetype: 'rusher', street: 0 });
+    for (let i = 0; i < 3; i++) subA.push({ archetype: 'trooper', street: 0 });
+    for (let i = 0; i < 5; i++) subB.push({ archetype: 'rusher', street: 0 });
+    subB.push({ archetype: 'shield', street: 0 });
+    for (let i = 0; i < 2; i++) subB.push({ archetype: 'trooper', street: 0 });
+    showWaveBanner('WAVE 1 · VOKIEČIŲ G.');
+  } else if (waveNum === 2) {
+    let cursor = 0;
+    for (let i = 0; i < 7; i++) {
+      subA.push({ archetype: 'rusher', street: (cursor++ % 2) as 0 | 1 });
+    }
+    for (let i = 0; i < 3; i++) {
+      subA.push({ archetype: 'trooper', street: (cursor++ % 2) as 0 | 1 });
+    }
+    subA.push({ archetype: 'shield', street: (cursor++ % 2) as 0 | 1 });
+
+    for (let i = 0; i < 6; i++) subB.push({ archetype: 'rusher', street: 1 });
+    subB.push({ archetype: 'heavy', street: 1 });
+    subB.push({ archetype: 'grenadier', street: 1 });
+    showWaveBanner('WAVE 2 · VOKIEČIŲ G. + DIDŽIOJI G.');
+  } else {
+    const rushers = Math.min(11, 7 + (waveNum - 2) * 2);
+    const troopers = Math.min(7, 4 + (waveNum - 2));
+    const eliteCount = Math.min(4, 2 + Math.floor((waveNum - 2) * 0.7));
+    const eliteOrder: EnemyArchetype[] = ['shield', 'heavy', 'grenadier', 'shield'];
+
+    const allUnits: WaveUnitSpec[] = [];
+    let cursor = 0;
+    for (let i = 0; i < rushers; i++) {
+      allUnits.push({ archetype: 'rusher', street: (cursor++ % 3) as 0 | 1 | 2 });
+    }
+    for (let i = 0; i < troopers; i++) {
+      allUnits.push({ archetype: 'trooper', street: (cursor++ % 3) as 0 | 1 | 2 });
+    }
+    for (let i = 0; i < eliteCount; i++) {
+      allUnits.push({
+        archetype: eliteOrder[i % eliteOrder.length],
+        street: (cursor++ % 3) as 0 | 1 | 2
+      });
+    }
+
+    for (let i = 0; i < allUnits.length; i++) {
+      if (i % 2 === 0) subA.push(allUnits[i]);
+      else subB.push(allUnits[i]);
+    }
+    showWaveBanner(`WAVE ${waveNum} · ALL 3 STREETS ACTIVE`);
+  }
+
+  pendingSubWaveUnits = subB;
+  subWaveTimer = 7.0;
+  subWaveBSpawned = subB.length === 0;
+  spawnUnitBatch(subA);
 }
 
 function buildOrRebuildWorld(seed: number): void {
@@ -446,6 +530,13 @@ function buildOrRebuildWorld(seed: number): void {
   }
 
   betweenWaveTimer = 0;
+  lastIntermissionSec = -1;
+  pendingSubWaveUnits = [];
+  subWaveTimer = 0;
+  subWaveBSpawned = true;
+  hitMarkerTimer = 0;
+  reticleGoldFlashTimer = 0;
+  hitstopTimer = 0;
   pixelRenderer.snapFocus(player.x, player.z);
   spawnWave(1);
   damageVignetteOpacity = 0;
@@ -510,6 +601,7 @@ let fpsFrames = 0;
 let currentFps = 60;
 let debugStateAccum = 0.25;
 const barrelScreen = { x: 0, y: 0 };
+const finisherLungeOut = { x: 0, z: 0 };
 
 function syncGameState(): void {
   if (gameState !== 'DEAD') {
@@ -614,10 +706,70 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if ((code === 'KeyF' || code === 'ShiftLeft') && !e.repeat) {
+    player.triggerShove(
+      enemyMgr,
+      builtWorld.spatialHash,
+      fx,
+      pixelRenderer,
+      settings,
+      combatFeedback
+    );
+    return;
+  }
+
   keys.add(code);
 
   if (code === 'KeyR') {
     player.startReload(settings, fx);
+  } else if (code === 'KeyE' && !e.repeat) {
+    const res = enemyMgr.tryExecuteFinisher(
+      player.x,
+      player.z,
+      builtWorld.spatialHash,
+      fx,
+      settings
+    );
+    if (res.executed) {
+      const dx = res.targetX - player.x;
+      const dz = res.targetZ - player.z;
+      const dist = Math.hypot(dx, dz);
+      const nx = dist > 0.001 ? dx / dist : Math.sin(player.torsoYaw);
+      const nz = dist > 0.001 ? dz / dist : Math.cos(player.torsoYaw);
+      if (dist > 0.9) {
+        const lungeDist = dist - 0.9;
+        builtWorld.spatialHash.resolveCircleMove(
+          player.x,
+          player.z,
+          player.x + nx * lungeDist,
+          player.z + nz * lungeDist,
+          0.46,
+          finisherLungeOut
+        );
+        player.x = finisherLungeOut.x;
+        player.z = finisherLungeOut.z;
+        player.root.position.set(player.x, 0, player.z);
+      }
+      player.torsoYaw = Math.atan2(nx, nz);
+      player.legYaw = player.torsoYaw;
+      player.hp = Math.min(playerMaxHp, player.hp + 25 + player.contestedHp);
+      player.contestedHp = 0;
+      player.contestedDecayDelay = 0;
+      player.refillActiveMagazine(settings);
+      if (res.isElite) {
+        player.grantFinisherFragCharge();
+      } else {
+        player.recordKills(1);
+      }
+      triggerHitMarker('kill');
+      triggerHitstop(0.03);
+      player.dashIframeTimer = Math.max(player.dashIframeTimer, 0.35);
+      pixelRenderer.addDirectionalKick(
+        nx,
+        nz,
+        0.45 * Math.max(0.5, settings.cameraKickback)
+      );
+    }
   } else if (code === 'Digit1') {
     player.switchWeapon('pistol');
   } else if (code === 'Digit2') {
@@ -649,7 +801,8 @@ function updateHudAndReticle(): void {
   const maxMag = player.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
   const curAmmo = player.ammo[player.weapon];
 
-  weaponNameEl.textContent = player.weapon === 'pistol' ? 'PISTOL' : 'RIFLE';
+  weaponNameEl.textContent = player.weapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE';
+  momentumBadgeEl.classList.toggle('hidden', !player.isMomentumActive());
   ammoCurrentEl.textContent = String(curAmmo);
   ammoMaxEl.textContent = String(maxMag);
   ammoCurrentEl.classList.toggle('low', curAmmo > 0 && curAmmo <= Math.ceil(maxMag * 0.25));
@@ -670,7 +823,7 @@ function updateHudAndReticle(): void {
   }
 
   // DASH HUD status
-  const dashMaxCd = Math.max(4, settings.dashCooldown);
+  const dashMaxCd = Math.max(0.8, settings.dashCooldown);
   if (player.dashCooldownTimer <= 0.01) {
     dashBarFillEl.style.width = '100%';
     dashStatusEl.textContent = 'RDY';
@@ -678,7 +831,7 @@ function updateHudAndReticle(): void {
   } else {
     const readyFrac = Math.max(0, Math.min(1, 1 - player.dashCooldownTimer / dashMaxCd));
     dashBarFillEl.style.width = `${(readyFrac * 100).toFixed(1)}%`;
-    dashStatusEl.textContent = `${Math.ceil(player.dashCooldownTimer)}s`;
+    dashStatusEl.textContent = `${player.dashCooldownTimer.toFixed(1)}s`;
     dashStatusEl.classList.remove('ready');
   }
 
@@ -686,17 +839,8 @@ function updateHudAndReticle(): void {
     cryoPips[i].classList.toggle('ready', i < player.cryoCharges);
   }
 
-  // Cover status
-  if (player.inAutoCover) {
-    coverBadgeEl.classList.remove('hidden');
-    if (player.peekAmount > 0.3) {
-      coverBadgeEl.textContent = 'PEEK';
-      coverBadgeEl.classList.add('peeking');
-    } else {
-      coverBadgeEl.textContent = 'COVER';
-      coverBadgeEl.classList.remove('peeking');
-    }
-  } else if (player.manualCrouch) {
+  // Manual Crouch status
+  if (player.manualCrouch) {
     coverBadgeEl.classList.remove('hidden');
     coverBadgeEl.textContent = 'CROUCH';
     coverBadgeEl.classList.remove('peeking');
@@ -704,11 +848,14 @@ function updateHudAndReticle(): void {
     coverBadgeEl.classList.add('hidden');
   }
 
-  // Health bar & damage vignette
+  // Health bar, contested health & damage vignette
   const clampedHp = Math.max(0, Math.min(playerMaxHp, player.hp));
+  const clampedContested = Math.max(0, Math.min(playerMaxHp - clampedHp, player.contestedHp));
   const hpFrac = playerMaxHp > 0 ? clampedHp / playerMaxHp : 0;
+  const contestedFrac = playerMaxHp > 0 ? (clampedHp + clampedContested) / playerMaxHp : 0;
   hpValueEl.textContent = String(Math.ceil(clampedHp));
   hpBarFillEl.style.width = `${(hpFrac * 100).toFixed(1)}%`;
+  hpContestedFillEl.style.width = `${(contestedFrac * 100).toFixed(1)}%`;
   const hpMid = hpFrac > 0.3 && hpFrac <= 0.55;
   const hpLow = hpFrac <= 0.3;
   hpValueEl.classList.toggle('mid', hpMid);
@@ -721,7 +868,7 @@ function updateHudAndReticle(): void {
     damageVignetteEl.style.opacity = damageVignetteOpacity.toFixed(3);
   }
 
-  // Dynamic reticle spread brackets
+  // Dynamic reticle spread brackets + empowered Perfect Dodge glow + hit-markers
   const spreadPx = 6 + player.currentSpread * 185;
   const inner = spreadPx.toFixed(1);
   const outer = (spreadPx + 8).toFixed(1);
@@ -733,6 +880,14 @@ function updateHudAndReticle(): void {
   retLeft.setAttribute('x2', `-${inner}`);
   retRight.setAttribute('x1', `${inner}`);
   retRight.setAttribute('x2', `${outer}`);
+
+  reticleSvg.classList.toggle('empowered', player.empoweredShotTimer > 0 || reticleGoldFlashTimer > 0);
+  if (hitMarkerTimer > 0) {
+    retHitMarkerEl.classList.remove('hidden', 'hit-normal', 'hit-shield', 'hit-kill');
+    retHitMarkerEl.classList.add(`hit-${hitMarkerKind}`);
+  } else {
+    retHitMarkerEl.classList.add('hidden');
+  }
 
   // Unified spread reticle at projected barrel aim point + subtle cursor dot
   if (gameState === 'PLAYING') {
@@ -756,7 +911,7 @@ function updateHudAndReticle(): void {
   const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
   subareaLabelEl.textContent = SUBAREA_NAMES[subId];
   waveLabelEl.textContent = `WAVE ${currentWave}`;
-  enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount()}`;
+  enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + pendingSubWaveUnits.length}`;
 }
 
 function updateEnemyCallouts(): void {
@@ -804,6 +959,52 @@ function updateEnemyCallouts(): void {
     }
     el.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
     el.style.opacity = alpha.toFixed(2);
+  }
+
+  // Project pooled [E] prompt over closest alive finishable enemy within 9.5 units
+  let bestFinIdx = -1;
+  let bestFinDistSq = 9.5 * 9.5;
+  const enemyList = enemyMgr.enemies;
+  for (let i = 0; i < enemyList.length; i++) {
+    const e = enemyList[i];
+    if (!e.alive || !e.finishable) continue;
+    const dx = e.x - player.x;
+    const dz = e.z - player.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= bestFinDistSq) {
+      bestFinDistSq = dSq;
+      bestFinIdx = i;
+    }
+  }
+
+  if (bestFinIdx >= 0) {
+    const fe = enemyList[bestFinIdx];
+    const fy = 2.08 - fe.crouchAmount * 0.34;
+    if (pixelRenderer.isWorldPointOnScreen(fe.x, fy, fe.z, 0.99)) {
+      pixelRenderer.worldToScreen(fe.x, fy, fe.z, calloutScreen);
+      const sx = Math.max(36, Math.min(vw - 36, Math.round(calloutScreen.x)));
+      const sy = Math.max(24, Math.min(vh - 24, Math.round(calloutScreen.y - 8)));
+      finisherPromptEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+      const inRange = bestFinDistSq <= 3.2 * 3.2;
+      if (inRange !== finisherPromptInRange) {
+        finisherPromptInRange = inRange;
+        finisherPromptEl.classList.toggle('in-range', inRange);
+      }
+      if (!finisherPromptVisible) {
+        finisherPromptVisible = true;
+        finisherPromptEl.classList.remove('hidden');
+      }
+    } else if (finisherPromptVisible) {
+      finisherPromptVisible = false;
+      finisherPromptInRange = false;
+      finisherPromptEl.classList.add('hidden');
+      finisherPromptEl.classList.remove('in-range');
+    }
+  } else if (finisherPromptVisible) {
+    finisherPromptVisible = false;
+    finisherPromptInRange = false;
+    finisherPromptEl.classList.add('hidden');
+    finisherPromptEl.classList.remove('in-range');
   }
 }
 
@@ -855,6 +1056,7 @@ function exposeDebugState(): void {
     seed: g.seed,
     fps: Math.round(currentFps),
     wave: currentWave,
+    betweenWaveTimer: Number(betweenWaveTimer.toFixed(1)),
     carsTotal: g.cars.length,
     carsHeadlightsOn: headlightsOnCount,
     carsBurning,
@@ -864,6 +1066,7 @@ function exposeDebugState(): void {
       x: Number(player.x.toFixed(2)),
       z: Number(player.z.toFixed(2)),
       hp: Math.round(player.hp),
+      contestedHp: Math.round(player.contestedHp),
       weapon: player.weapon,
       ammo: player.ammo[player.weapon],
       dashCooldownTimer: Number(player.dashCooldownTimer.toFixed(2)),
@@ -905,7 +1108,11 @@ function applyPlayerDamage(
   kickStrength: number
 ): void {
   if (gameState !== 'PLAYING' || player.isInvulnerable() || damage <= 0) return;
+  const prevHp = player.hp;
   player.hp = Math.max(0, player.hp - damage);
+  const applied = prevHp - player.hp;
+  player.contestedHp = Math.min(playerMaxHp - player.hp, player.contestedHp + applied);
+  player.contestedDecayDelay = 2.6;
   damageVignetteOpacity = Math.min(
     0.95,
     damageVignetteOpacity + Math.max(0.38, Math.min(0.65, damage * 0.025))
@@ -920,8 +1127,85 @@ function applyPlayerDamage(
     damage >= 24 ? 1.25 : 0.95
   );
   if (player.hp <= 0) {
+    player.contestedHp = 0;
+    player.contestedDecayDelay = 0;
     enterDeadState();
   }
+}
+
+const fragEmptyColliderIds = new Set<number>();
+
+function handlePerfectDodge(): void {
+  if (player.triggerPerfectDodge()) {
+    reticleGoldFlashTimer = 0.25;
+  }
+}
+
+function handleFragDetonation(cx: number, cz: number, _radius: number): void {
+  enemyMgr.alertNearby(cx, cz, 26, cx, cz);
+  const res = enemyMgr.applyExplosionDamage(
+    cx,
+    cz,
+    5.2,
+    fragEmptyColliderIds,
+    builtWorld.spatialHash,
+    settings,
+    fx,
+    true
+  );
+
+  if (res.killCount > 0) {
+    player.recordKills(res.killCount);
+    triggerHitMarker('kill');
+  } else if (res.hitCount > 0) {
+    triggerHitMarker('normal');
+  }
+
+  // Damage/ignite any vehicle within 5.6 units for chain explosions
+  for (let j = 0; j < builtWorld.carStates.length; j++) {
+    const cs = builtWorld.carStates[j];
+    if (cs.state === 'burned_out' || cs.state === 'exploded') continue;
+    const cdx = cs.placement.x - cx;
+    const cdz = cs.placement.z - cz;
+    const cDist = Math.hypot(cdx, cdz);
+    if (cDist <= 5.6) {
+      const cnx = cDist > 0.001 ? cdx / cDist : 0;
+      const cnz = cDist > 0.001 ? cdz / cDist : 1;
+      const dmg = Math.round(160 * Math.max(0.55, 1 - cDist / 7.5));
+      const carRes = builtWorld.hitCar(j, cs.placement.x, cs.placement.z, cnx, cnz, dmg);
+      fx.spawnCarHitEffects(
+        cs.placement.x,
+        0.95,
+        cs.placement.z,
+        cnx,
+        cnz,
+        carRes.carX,
+        carRes.carZ,
+        carRes.colorHex,
+        carRes.brokeHeadlights,
+        carRes.brokeGlass,
+        carRes.detachedParts,
+        carRes.ignited,
+        false,
+        carRes.detachStage,
+        carRes.tireBurst,
+        carRes.tireX,
+        carRes.tireZ
+      );
+    }
+  }
+
+  const pdx = player.x - cx;
+  const pdz = player.z - cz;
+  const pDist = Math.hypot(pdx, pdz);
+  const pnx = pDist > 0.001 ? pdx / pDist : 0;
+  const pnz = pDist > 0.001 ? pdz / pDist : 1;
+  pixelRenderer.addDirectionalKick(
+    pnx,
+    pnz,
+    (0.32 + 0.65 * Math.max(0, 1 - pDist / 18)) * Math.max(0.45, settings.cameraKickback)
+  );
+  triggerHitstop(0.03);
 }
 
 function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
@@ -937,15 +1221,23 @@ function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: numb
     }
   }
 
-  enemyMgr.applyExplosionDamage(
+  const expRes = enemyMgr.applyExplosionDamage(
     cx,
     cz,
     radius,
     explodingCarColliderIds,
     builtWorld.spatialHash,
     settings,
-    fx
+    fx,
+    false
   );
+  if (expRes.killCount > 0) {
+    player.recordKills(expRes.killCount);
+    triggerHitMarker('kill');
+  } else if (expRes.hitCount > 0) {
+    triggerHitMarker('normal');
+  }
+  triggerHitstop(0.03);
 
   // Chain blast damage to nearby intact/burning vehicles
   for (let j = 0; j < builtWorld.carStates.length; j++) {
@@ -999,38 +1291,42 @@ function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: numb
       (0.45 + 0.95 * Math.max(0, 1 - pDist / 20)) * kickScale
     );
 
-    if (pDist <= radius && !player.isInvulnerable()) {
-      const playerCrouched = player.crouchAmount > 0.45 && player.peekAmount < 0.35;
-      const rayDist = Math.max(0.1, pDist - 0.35);
-      const highBlock = builtWorld.spatialHash.raycast2D(
-        cx,
-        cz,
-        pnx,
-        pnz,
-        rayDist,
-        -1,
-        true,
-        explodingCarColliderIds
-      );
-      const anyBlock =
-        highBlock ??
-        builtWorld.spatialHash.raycast2D(
+    if (pDist <= radius) {
+      if (player.isInvulnerable()) {
+        handlePerfectDodge();
+      } else {
+        const playerCrouched = player.crouchAmount > 0.45 && player.peekAmount < 0.35;
+        const rayDist = Math.max(0.1, pDist - 0.35);
+        const highBlock = builtWorld.spatialHash.raycast2D(
           cx,
           cz,
           pnx,
           pnz,
           rayDist,
           -1,
-          false,
+          true,
           explodingCarColliderIds
         );
-      const coverMul = anyBlock && playerCrouched ? 0.65 : highBlock ? 0.7 : 1.0;
-      const falloff = Math.max(
-        0.3,
-        1 - (Math.max(0, pDist - 1.5) / Math.max(0.5, radius - 1.5)) * 0.7
-      );
-      player.applyKnockback(pnx, pnz, 8.8 * falloff * coverMul, builtWorld.spatialHash);
-      applyPlayerDamage(Math.round(58 * falloff * coverMul), pnx, pnz, 0.35);
+        const anyBlock =
+          highBlock ??
+          builtWorld.spatialHash.raycast2D(
+            cx,
+            cz,
+            pnx,
+            pnz,
+            rayDist,
+            -1,
+            false,
+            explodingCarColliderIds
+          );
+        const coverMul = anyBlock && playerCrouched ? 0.65 : highBlock ? 0.7 : 1.0;
+        const falloff = Math.max(
+          0.3,
+          1 - (Math.max(0, pDist - 1.5) / Math.max(0.5, radius - 1.5)) * 0.7
+        );
+        player.applyKnockback(pnx, pnz, 8.8 * falloff * coverMul, builtWorld.spatialHash);
+        applyPlayerDamage(Math.round(58 * falloff * coverMul), pnx, pnz, 0.35);
+      }
     }
   }
 }
@@ -1077,6 +1373,13 @@ function tick(now: number): void {
 
   syncGameState();
 
+  if (hitMarkerTimer > 0) {
+    hitMarkerTimer = Math.max(0, hitMarkerTimer - dt);
+  }
+  if (reticleGoldFlashTimer > 0) {
+    reticleGoldFlashTimer = Math.max(0, reticleGoldFlashTimer - dt);
+  }
+
   // Smoothly decay radial damage vignette
   if (damageVignetteOpacity > 0) {
     damageVignetteOpacity *= Math.exp(-dt * 3.2);
@@ -1084,84 +1387,117 @@ function tick(now: number): void {
   }
 
   if (gameState === 'PLAYING') {
-    // Wave banner fadeout & between-wave progression
-    if (waveBannerTimer > 0) {
-      waveBannerTimer = Math.max(0, waveBannerTimer - dt);
-      if (waveBannerTimer <= 0) {
-        waveBannerEl.classList.add('hidden');
-      }
-    }
-    if (enemyMgr.getLivingCount() === 0) {
-      if (betweenWaveTimer <= 0) {
-        betweenWaveTimer = 3.0;
-        showWaveBanner(`WAVE ${currentWave} CLEARED — NEXT WAVE IN 3s`, 3.0);
-      } else {
-        betweenWaveTimer -= dt;
-        if (betweenWaveTimer <= 0) {
-          spawnWave(currentWave + 1);
+    if (hitstopTimer > 0) {
+      hitstopTimer = Math.max(0, hitstopTimer - dt);
+      pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+    } else {
+      // Sub-wave B spawns after 7.0s or when living enemies drop to <= 2
+      if (!subWaveBSpawned) {
+        subWaveTimer -= dt;
+        if (subWaveTimer <= 0 || enemyMgr.getLivingCount() <= 2) {
+          subWaveBSpawned = true;
+          subWaveTimer = 0;
+          if (pendingSubWaveUnits.length > 0) {
+            const batch = pendingSubWaveUnits;
+            pendingSubWaveUnits = [];
+            spawnUnitBatch(batch);
+            showWaveBanner(`WAVE ${currentWave} · REINFORCEMENTS INBOUND`, 2.4);
+          }
         }
       }
+
+      // Wave banner fadeout & 12-second between-wave intermission countdown
+      if (subWaveBSpawned && enemyMgr.getLivingCount() === 0) {
+        if (betweenWaveTimer <= 0) {
+          betweenWaveTimer = 12.0;
+          lastIntermissionSec = 12;
+          waveBannerTimer = 0;
+          waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN 12s`;
+          waveBannerEl.classList.remove('hidden');
+        } else {
+          betweenWaveTimer -= dt;
+          if (betweenWaveTimer <= 0) {
+            betweenWaveTimer = 0;
+            lastIntermissionSec = -1;
+            spawnWave(currentWave + 1);
+          } else {
+            const secs = Math.max(1, Math.ceil(betweenWaveTimer));
+            if (secs !== lastIntermissionSec) {
+              lastIntermissionSec = secs;
+              waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${secs}s`;
+            }
+            waveBannerEl.classList.remove('hidden');
+          }
+        }
+      } else if (waveBannerTimer > 0) {
+        waveBannerTimer = Math.max(0, waveBannerTimer - dt);
+        if (waveBannerTimer <= 0) {
+          waveBannerEl.classList.add('hidden');
+        }
+      }
+
+      // Project cursor onto aim plane every frame
+      pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+
+      const { moveX, moveZ } = getMoveInput();
+
+      // Update player & weapons
+      player.update(
+        dt,
+        {
+          moveX,
+          moveZ,
+          firing: leftMouseDown,
+          aimWorldX: aimWorld.x,
+          aimWorldZ: aimWorld.z
+        },
+        settings,
+        builtWorld,
+        builtWorld.spatialHash,
+        enemyMgr,
+        fx,
+        pixelRenderer,
+        combatFeedback
+      );
+
+      // Update smooth follow camera BEFORE enemy viewport visibility checks
+      pixelRenderer.updateFollow(
+        dt,
+        player.x,
+        player.z,
+        aimWorld.x,
+        aimWorld.z,
+        settings.cameraLookAhead
+      );
+
+      // Update enemies & tactical AI
+      enemyMgr.update(
+        dt,
+        player.x,
+        player.z,
+        player.crouchAmount > 0.5 && player.peekAmount < 0.25,
+        player.isInvulnerable(),
+        builtWorld,
+        builtWorld.spatialHash,
+        fx,
+        settings,
+        (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
+        (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28),
+        handlePerfectDodge,
+        (_isElite) => {
+          player.recordKills(1);
+        }
+      );
+
+      // Update cars (wobble, smoking, fire, burnout & 100% explosions)
+      builtWorld.updateCars(dt, carUpdateCallbacks);
+
+      // Update FX pools & handle Frag grenade detonations
+      fx.update(dt, handleFragDetonation);
     }
-
-    // Project cursor onto aim plane every frame
-    pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
-
-    const { moveX, moveZ } = getMoveInput();
-
-    // Update player & heavy gunplay
-    player.update(
-      dt,
-      {
-        moveX,
-        moveZ,
-        firing: leftMouseDown,
-        aimWorldX: aimWorld.x,
-        aimWorldZ: aimWorld.z
-      },
-      settings,
-      builtWorld,
-      builtWorld.spatialHash,
-      enemyMgr,
-      fx,
-      pixelRenderer
-    );
-
-    // Update smooth follow camera BEFORE enemy viewport visibility checks
-    pixelRenderer.updateFollow(
-      dt,
-      player.x,
-      player.z,
-      aimWorld.x,
-      aimWorld.z,
-      settings.cameraLookAhead
-    );
-
-    // Update enemies & tactical AI (respect Dash ~0.25s i-frames)
-    enemyMgr.update(
-      dt,
-      player.x,
-      player.z,
-      player.crouchAmount > 0.5 && player.peekAmount < 0.25,
-      builtWorld,
-      builtWorld.spatialHash,
-      fx,
-      settings,
-      (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
-      (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28)
-    );
-
-    // Update cars (wobble, smoking, fire, burnout & explosions)
-    builtWorld.updateCars(dt, carUpdateCallbacks);
-
-    // Update FX pools & handle cryo detonations
-    fx.update(dt, (cx, cz, radius) => {
-      enemyMgr.freezeInRadius(cx, cz, radius, fx);
-    });
   } else if (gameState === 'DEAD') {
     builtWorld.updateCars(dt, carUpdateCallbacks);
-    fx.update(dt, (cx, cz, radius) => {
-      enemyMgr.freezeInRadius(cx, cz, radius, fx);
-    });
+    fx.update(dt, handleFragDetonation);
   }
 
   // Update tree canopy & high wall/column occlusion fade (player + combat enemies)

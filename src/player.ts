@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { EnemyManager } from './enemies';
+import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
 import { SpatialHash } from './spatialHash';
-import { GameSettings, WEAPON_SPECS, WeaponId } from './types';
+import { CombatFeedback, GameSettings, HitMarkerKind, WEAPON_SPECS, WeaponId } from './types';
 import { BuiltWorld } from './worldBuilder';
 
 function wrapAngle(a: number): number {
@@ -36,13 +36,15 @@ export class PlayerController {
   vz = 0;
   hp = 100;
   maxHp = 100;
+  contestedHp = 0;
+  contestedDecayDelay = 0;
 
   legYaw = 0;
   torsoYaw = 0;
   aimYaw = 0;
   weapon: WeaponId = 'pistol';
 
-  ammo: Record<WeaponId, number> = { pistol: 8, rifle: 20 };
+  ammo: Record<WeaponId, number> = { pistol: 6, rifle: 24 };
   reloading = false;
   reloadTimer = 0;
   reloadDuration = 1.4;
@@ -72,6 +74,15 @@ export class PlayerController {
   maxCryoCharges = 3;
   cryoRechargeTimer = 0;
   cryoThrowCooldown = 0;
+  fragKillProgress = 0;
+
+  shoveCooldownTimer = 0;
+  shoveAnimTimer = 0;
+  empoweredShotTimer = 0;
+  perfectDodgeTriggeredThisDash = false;
+  momentumKills = 0;
+  momentumDecayTimer = 0;
+  momentumTimer = 0;
 
   // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
   dashTimer = 0;
@@ -88,6 +99,7 @@ export class PlayerController {
   private readonly tmpEjectDir = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly knockbackOut = { x: 0, z: 0 };
+  private readonly pierceHits: EnemyRayHit[] = [];
 
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
@@ -182,11 +194,11 @@ export class PlayerController {
     rightArmMesh.rotation.x = -1.3;
     this.rightArmGroup.add(rightArmMesh);
 
-    // Pistol & Rifle meshes held in the anatomical right hand
-    this.pistolMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.08, 0.13, 0.34)), gunMat);
-    this.pistolMesh.position.set(0.1, -0.06, 0.42);
+    // Shotgun (slot 1) & Heavy Rifle (slot 2) meshes held in the anatomical right hand
+    this.pistolMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.1, 0.14, 0.54)), gunMat);
+    this.pistolMesh.position.set(0.1, -0.06, 0.48);
     this.pistolMuzzleAnchor.name = 'muzzleAnchor';
-    this.pistolMuzzleAnchor.position.set(0, 0.02, 0.18);
+    this.pistolMuzzleAnchor.position.set(0, 0.02, 0.28);
     this.pistolEjectAnchor.name = 'ejectAnchor';
     this.pistolEjectAnchor.position.set(-0.055, 0.04, 0.02);
     this.pistolMesh.add(this.pistolMuzzleAnchor, this.pistolEjectAnchor);
@@ -225,6 +237,8 @@ export class PlayerController {
     this.vx = 0;
     this.vz = 0;
     this.hp = this.maxHp;
+    this.contestedHp = 0;
+    this.contestedDecayDelay = 0;
     this.legYaw = spawnYaw;
     this.torsoYaw = spawnYaw;
     this.aimYaw = spawnYaw;
@@ -238,6 +252,18 @@ export class PlayerController {
     this.recoilKickArm = 0;
     this.cryoCharges = this.maxCryoCharges;
     this.cryoRechargeTimer = 0;
+    this.cryoThrowCooldown = 0;
+    this.fragKillProgress = 0;
+    this.shoveCooldownTimer = 0;
+    this.shoveAnimTimer = 0;
+    this.empoweredShotTimer = 0;
+    this.perfectDodgeTriggeredThisDash = false;
+    this.momentumKills = 0;
+    this.momentumDecayTimer = 0;
+    this.momentumTimer = 0;
+    this.manualCrouch = false;
+    this.inAutoCover = false;
+    this.peekAmount = 0;
     this.dashTimer = 0;
     this.dashCooldownTimer = 0;
     this.dashIframeTimer = 0;
@@ -249,6 +275,68 @@ export class PlayerController {
 
   isInvulnerable(): boolean {
     return this.dashIframeTimer > 0;
+  }
+
+  isMomentumActive(): boolean {
+    return this.momentumTimer > 0;
+  }
+
+  addMomentumKills(count: number): void {
+    if (count <= 0) return;
+    this.momentumKills += count;
+    this.momentumDecayTimer = 4.0;
+    if (this.momentumKills >= 3 || this.momentumTimer > 0) {
+      this.momentumTimer = 4.5;
+    }
+  }
+
+  recordKills(count: number): void {
+    if (count <= 0) return;
+    this.addMomentumKills(count);
+    if (this.cryoCharges < this.maxCryoCharges) {
+      this.fragKillProgress += count;
+      while (this.fragKillProgress >= 6 && this.cryoCharges < this.maxCryoCharges) {
+        this.fragKillProgress -= 6;
+        this.cryoCharges++;
+      }
+      if (this.cryoCharges >= this.maxCryoCharges) {
+        this.fragKillProgress = 0;
+      }
+    }
+  }
+
+  grantFinisherFragCharge(): void {
+    this.addMomentumKills(1);
+    if (this.cryoCharges < this.maxCryoCharges) {
+      this.cryoCharges++;
+      if (this.cryoCharges >= this.maxCryoCharges) {
+        this.fragKillProgress = 0;
+      }
+    }
+  }
+
+  triggerPerfectDodge(): boolean {
+    if (!this.isInvulnerable() || this.perfectDodgeTriggeredThisDash) return false;
+    this.perfectDodgeTriggeredThisDash = true;
+    this.dashCooldownTimer *= 0.5;
+    this.empoweredShotTimer = 2.2;
+    return true;
+  }
+
+  recoverContestedHealth(dealtDamage: number): void {
+    if (this.contestedHp > 0 && dealtDamage > 0) {
+      const heal = Math.min(this.contestedHp, dealtDamage * 0.30);
+      this.hp = Math.min(this.maxHp, this.hp + heal);
+      this.contestedHp -= heal;
+    }
+  }
+
+  refillActiveMagazine(settings: GameSettings): void {
+    const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    this.ammo[this.weapon] = maxMag;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
   }
 
   applyKnockback(dirX: number, dirZ: number, strength: number, spatialHash: SpatialHash): void {
@@ -270,7 +358,7 @@ export class PlayerController {
 
   /**
    * Sharp, grounded directional Dash in current WASD direction (or aim direction if standing still).
-   * Brief ~0.25s i-frame window, crisp foot dust puff, zero bullet time or hitstop.
+   * Brief ~0.25s i-frame window, crisp foot dust puff.
    */
   triggerDash(moveX: number, moveZ: number, settings: GameSettings, fx: FxPoolManager): boolean {
     if (this.dashCooldownTimer > 0 || this.dashTimer > 0) return false;
@@ -284,7 +372,8 @@ export class PlayerController {
     }
     this.dashTimer = this.dashDuration;
     this.dashIframeTimer = 0.25;
-    this.dashCooldownTimer = Math.max(4, Math.min(30, settings.dashCooldown));
+    this.perfectDodgeTriggeredThisDash = false;
+    this.dashCooldownTimer = Math.max(0.8, Math.min(30, settings.dashCooldown));
     this.dashDustAccum = 0;
     this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
 
@@ -306,17 +395,87 @@ export class PlayerController {
     return true;
   }
 
+  triggerShove(
+    enemies: EnemyManager,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    renderer: PixelRenderer,
+    settings: GameSettings,
+    feedback?: CombatFeedback
+  ): boolean {
+    if (this.shoveCooldownTimer > 0) return false;
+    this.shoveCooldownTimer = 1.0;
+    this.shoveAnimTimer = 0.24;
+
+    const aimDirX = Math.sin(this.torsoYaw);
+    const aimDirZ = Math.cos(this.torsoYaw);
+    renderer.addDirectionalKick(aimDirX, aimDirZ, 0.26 * settings.cameraKickback);
+
+    fx.spawnChipBurst(
+      this.x + aimDirX * 1.0,
+      1.05,
+      this.z + aimDirZ * 1.0,
+      aimDirX,
+      aimDirZ,
+      7,
+      0xcfd6db,
+      1.1
+    );
+    fx.spawnSmoke(
+      this.x + aimDirX * 1.05,
+      0.95,
+      this.z + aimDirZ * 1.05,
+      aimDirX * 2.2,
+      0.35,
+      aimDirZ * 2.2,
+      0.34,
+      0xc2c9ce,
+      0.38,
+      1.2
+    );
+
+    const res = enemies.applyShoveCone(
+      this.x,
+      this.z,
+      aimDirX,
+      aimDirZ,
+      spatialHash,
+      fx,
+      settings
+    );
+    if (res.dealtDamage > 0) {
+      this.recoverContestedHealth(res.dealtDamage);
+    }
+    if (res.hitCount > 0) {
+      feedback?.onHitMarker?.(res.killCount > 0 ? 'kill' : 'normal');
+    }
+    if (res.killCount > 0) {
+      this.recordKills(res.killCount);
+      feedback?.onKill?.(res.killCount, res.eliteKillCount > 0);
+    }
+    if (res.killCount >= 2 || res.brokeArmorOrShield) {
+      feedback?.onHitstop?.(0.03);
+    }
+    return true;
+  }
+
   switchWeapon(next: WeaponId): void {
     if (this.weapon === next) return;
     this.weapon = next;
     this.reloading = false;
     this.reloadTimer = 0;
-    this.reloadLower = 0.35;
+    if (this.momentumTimer > 0) {
+      this.reloadLower = 0;
+      this.fireCooldown = 0;
+      this.currentSpread = WEAPON_SPECS[next].baseSpread;
+    } else {
+      this.reloadLower = 0.35;
+      this.currentSpread = Math.max(this.currentSpread, WEAPON_SPECS[next].baseSpread * 1.8);
+    }
     this.pistolMesh.visible = next === 'pistol';
     this.rifleMesh.visible = next === 'rifle';
     this.pistolFlashMesh.visible = false;
     this.rifleFlashMesh.visible = false;
-    this.currentSpread = Math.max(this.currentSpread, WEAPON_SPECS[next].baseSpread * 1.8);
   }
 
   startReload(settings: GameSettings, fx: FxPoolManager): void {
@@ -366,7 +525,8 @@ export class PlayerController {
     spatialHash: SpatialHash,
     enemies: EnemyManager,
     fx: FxPoolManager,
-    renderer: PixelRenderer
+    renderer: PixelRenderer,
+    feedback?: CombatFeedback
   ): void {
     const spec = WEAPON_SPECS[this.weapon];
     const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
@@ -376,19 +536,30 @@ export class PlayerController {
       this.ammo[this.weapon] = maxMag;
     }
 
-    // Regenerate cryo charges slowly
-    if (this.cryoCharges < this.maxCryoCharges) {
-      this.cryoRechargeTimer += dt;
-      if (this.cryoRechargeTimer >= 6.5) {
-        this.cryoRechargeTimer = 0;
-        this.cryoCharges++;
+    // Cooldowns & timers (Frag recharges strictly via kills/finishers)
+    this.cryoThrowCooldown = Math.max(0, this.cryoThrowCooldown - dt);
+    this.shoveCooldownTimer = Math.max(0, this.shoveCooldownTimer - dt);
+    this.shoveAnimTimer = Math.max(0, this.shoveAnimTimer - dt);
+    this.empoweredShotTimer = Math.max(0, this.empoweredShotTimer - dt);
+    if (this.momentumTimer > 0) {
+      this.momentumTimer = Math.max(0, this.momentumTimer - dt);
+    }
+    if (this.momentumDecayTimer > 0) {
+      this.momentumDecayTimer -= dt;
+      if (this.momentumDecayTimer <= 0) {
+        this.momentumDecayTimer = 0;
+        this.momentumKills = 0;
       }
     }
-    this.cryoThrowCooldown = Math.max(0, this.cryoThrowCooldown - dt);
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
+    if (this.contestedDecayDelay > 0) {
+      this.contestedDecayDelay = Math.max(0, this.contestedDecayDelay - dt);
+    } else if (this.contestedHp > 0) {
+      this.contestedHp = Math.max(0, this.contestedHp - 24 * dt);
+    }
 
-    // 1. Instant mouse aim angle vs weighted weapon turn lag
+    // 1. Snappy mouse aim tracking
     const toAimX = input.aimWorldX - this.x;
     const toAimZ = input.aimWorldZ - this.z;
     if (toAimX * toAimX + toAimZ * toAimZ > 0.02) {
@@ -408,16 +579,13 @@ export class PlayerController {
       this.torsoYaw = wrapAngle(this.torsoYaw + Math.sign(yawErr) * maxTurnStep);
     }
 
-    // 2. Auto-Cover check & Crouch / Peek state
-    const coverInfo = spatialHash.queryCoverNear(this.x, this.z, 1.38);
-    this.inAutoCover = coverInfo !== null;
+    // 2. Free movement: players crouch manually via C only (zero auto-cover slowdown)
+    this.inAutoCover = false;
+    this.peekAmount = 0;
+    const wantCrouch = this.dashTimer <= 0 && this.manualCrouch;
+    this.crouchAmount += ((wantCrouch ? 1 : 0) - this.crouchAmount) * Math.min(1, dt * 12);
 
-    const wantCrouch = this.dashTimer <= 0 && (this.manualCrouch || this.inAutoCover);
-    const wantPeek = this.inAutoCover && input.firing && !this.reloading && this.dashTimer <= 0;
-    this.crouchAmount += ((wantCrouch ? 1 : 0) - this.crouchAmount) * Math.min(1, dt * 11);
-    this.peekAmount += ((wantPeek ? 1 : 0) - this.peekAmount) * Math.min(1, dt * 13);
-
-    if (this.inAutoCover || this.crouchAmount < 0.5) {
+    if (this.crouchAmount < 0.5) {
       spatialHash.collectAdjacentLowCoverIds(this.x, this.z, 1.65, this.ownLowCoverIds);
     } else {
       this.ownLowCoverIds.clear();
@@ -428,7 +596,7 @@ export class PlayerController {
     if (this.dashTimer > 0) {
       this.dashTimer = Math.max(0, this.dashTimer - dt);
       const frac = this.dashTimer / this.dashDuration;
-      const dashSpd = 12.5 + frac * 6.5; // crisp burst decaying smoothly into normal stride
+      const dashSpd = 12.5 + frac * 6.5;
       this.vx = this.dashDirX * dashSpd;
       this.vz = this.dashDirZ * dashSpd;
       speed = dashSpd;
@@ -469,7 +637,8 @@ export class PlayerController {
       const nz = inLen > 0.01 ? input.moveZ / inLen : 0;
       const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
       const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
-      const maxSpd = 5.9 * crouchMul * weaponMul;
+      const momentumMul = this.momentumTimer > 0 ? 1.15 : 1.0;
+      const maxSpd = 5.9 * crouchMul * weaponMul * momentumMul;
 
       const targetVx = nx * maxSpd;
       const targetVz = nz * maxSpd;
@@ -501,9 +670,10 @@ export class PlayerController {
       }
     }
 
-    // 4. Reload handling (R or auto-trigger on empty click)
+    // 4. Reload handling (+35% faster under Combat Momentum)
     if (this.reloading) {
-      this.reloadTimer -= dt;
+      const reloadRate = this.momentumTimer > 0 ? 1.35 : 1.0;
+      this.reloadTimer -= dt * reloadRate;
       this.reloadLower += (1 - this.reloadLower) * Math.min(1, dt * 14);
       if (this.reloadTimer <= 0) {
         this.reloading = false;
@@ -514,7 +684,7 @@ export class PlayerController {
       this.reloadLower += (0 - this.reloadLower) * Math.min(1, dt * 12);
     }
 
-    // 5. Aim Settle (~0.35s baseline when steady/crouching; widens on move/turn/fire)
+    // 5. Crisp Aim Settle
     this.bloomSpread = Math.max(0, this.bloomSpread - dt * 0.14 * settings.aimSettleSpeed);
     const crouchTighten = 1.0 - this.crouchAmount * 0.34;
     const moveBloom = (speed / 5.9) * spec.moveSpreadFactor;
@@ -542,7 +712,7 @@ export class PlayerController {
         this.startReload(settings, fx);
       } else {
         const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
-        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist);
+        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, feedback);
       }
     }
 
@@ -625,9 +795,12 @@ export class PlayerController {
   }
 
   private updateWeaponArmAndFlash(): void {
+    const shoveSwing =
+      this.shoveAnimTimer > 0 ? Math.sin((this.shoveAnimTimer / 0.24) * Math.PI) : 0;
     this.rightArmGroup.rotation.x =
       this.reloadLower * 0.72 - this.recoilKickArm * (this.weapon === 'rifle' ? 0.22 : 0.32);
-    this.leftArmGroup.rotation.x = this.reloadLower * 0.65;
+    this.leftArmGroup.rotation.x = this.reloadLower * 0.65 - shoveSwing * 1.15;
+    this.leftArmGroup.rotation.y = shoveSwing * 0.45;
 
     const showFlash = this.muzzleFlashTimer > 0;
     this.pistolFlashMesh.visible = showFlash && this.weapon === 'pistol';
@@ -648,8 +821,14 @@ export class PlayerController {
     enemies: EnemyManager,
     fx: FxPoolManager,
     renderer: PixelRenderer,
-    aimDist: number
+    aimDist: number,
+    feedback?: CombatFeedback
   ): void {
+    const empowered = this.empoweredShotTimer > 0;
+    if (empowered) {
+      this.empoweredShotTimer = 0;
+    }
+
     this.ammo[this.weapon]--;
     this.fireCooldown = spec.fireInterval;
     this.muzzleFlashTimer = 0.055;
@@ -659,10 +838,6 @@ export class PlayerController {
     // Sync arm recoil & flash transforms, then compute world matrices directly from gun-hand anchors
     this.updateWeaponArmAndFlash();
     this.readActiveWeaponAnchors();
-
-    const fireYaw = this.torsoYaw + (Math.random() - 0.5) * 2 * this.currentSpread;
-    const dirX = Math.sin(fireYaw);
-    const dirZ = Math.cos(fireYaw);
 
     const mx = this.tmpMuzzlePos.x;
     const my = this.tmpMuzzlePos.y;
@@ -675,11 +850,11 @@ export class PlayerController {
     const barrelFwdX = this.tmpBarrelFwd.x;
     const barrelFwdZ = this.tmpBarrelFwd.z;
 
-    // Directional camera kickback directly opposite firing vector
-    renderer.addDirectionalKick(-dirX, -dirZ, spec.kickStrength * settings.cameraKickback);
+    const kickDirX = Math.sin(this.torsoYaw);
+    const kickDirZ = Math.cos(this.torsoYaw);
+    renderer.addDirectionalKick(-kickDirX, -kickDirZ, spec.kickStrength * settings.cameraKickback);
 
-    // Pooled muzzle light + brass shell casing from ejectAnchor + muzzle smoke from muzzleAnchor
-    fx.triggerPointLight(mx, my + 0.06, mz, 0xffd284, 5.4, 0.065);
+    fx.triggerPointLight(mx, my + 0.06, mz, empowered ? 0xffe48a : 0xffd284, 5.4, 0.065);
     fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ);
     fx.spawnSmoke(
       mx,
@@ -694,143 +869,342 @@ export class PlayerController {
       0.9
     );
 
-    // Widen bloom spread slightly on shot
     this.bloomSpread = Math.min(spec.maxSpread, this.bloomSpread + spec.recoilBloom);
-
-    // Alert nearby enemies on gunfire
     enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
 
-    // Height-aware raycasts:
-    // 1) High cover (walls, tree trunks, car cabins, tall stacked crates)
-    const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
-    const maxHighDist = highHit ? highHit.dist : spec.range;
-
-    // 2) Low cover, ignoring all adjacent low cover when standing or peeking over own cover
-    const ignoreSet =
-      this.inAutoCover || this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
-    const lowHit = spatialHash.raycast2D(
-      this.x,
-      this.z,
-      dirX,
-      dirZ,
-      maxHighDist,
-      -1,
-      false,
-      ignoreSet
-    );
-
-    // 3) Enemies: standing enemies behind low cover are exposed; crouched enemies behind low cover are shielded
-    const enemyHit = enemies.raycastEnemiesHeightAware(
-      this.x,
-      this.z,
-      dirX,
-      dirZ,
-      maxHighDist,
-      lowHit
-    );
-
-    const worldHit = lowHit ?? highHit;
+    const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
     const maxGroundRange = Math.min(28.0, spec.range);
     const clampedAim = Math.max(3.5, Math.min(maxGroundRange, aimDist));
-    const spreadJitter =
-      (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
-    const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
 
-    const resolvedEndDist = enemyHit
-      ? enemyHit.dist
-      : worldHit
-        ? worldHit.dist
-        : groundDist;
-    enemies.notifyShotNearMiss(
-      this.x,
-      this.z,
-      dirX,
-      dirZ,
-      resolvedEndDist,
-      enemyHit ? enemyHit.enemy.id : -1,
-      settings
-    );
+    let totalDealtDamage = 0;
+    let totalKills = 0;
+    let eliteKills = 0;
+    let anyArmorBroke = false;
+    let bestMarker: HitMarkerKind | null = null;
+    const recordMarker = (kind: HitMarkerKind): void => {
+      if (kind === 'kill') bestMarker = 'kill';
+      else if (kind === 'normal' && bestMarker !== 'kill') bestMarker = 'normal';
+      else if (bestMarker === null) bestMarker = kind;
+    };
 
-    if (enemyHit) {
-      const dot = (enemyHit.hitX - mx) * dirX + (enemyHit.hitZ - mz) * dirZ;
-      const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
-      const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
-      fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
-      enemies.applyHit(
-        enemyHit.enemy,
-        enemyHit.hitX,
-        enemyHit.hitY,
-        enemyHit.hitZ,
-        dirX,
-        dirZ,
-        spec.damage,
-        spec.armorDamage,
-        spec.knockback,
-        settings,
-        spatialHash,
-        fx
-      );
-      return;
-    }
+    if (this.weapon === 'pistol') {
+      // Slot 1: 6-pellet Shotgun blast across a 0.24 rad cone
+      const pelletCount = 6;
+      for (let p = 0; p < pelletCount; p++) {
+        const coneFrac = -0.5 + p / (pelletCount - 1);
+        const jitter = (Math.random() - 0.5) * (0.04 + this.currentSpread * 1.2);
+        const fireYaw = this.torsoYaw + coneFrac * 0.24 + jitter;
+        const dirX = Math.sin(fireYaw);
+        const dirZ = Math.cos(fireYaw);
 
-    if (worldHit) {
-      const hy =
-        worldHit.collider.heightType === 'low'
-          ? Math.min(worldHit.collider.topY * 0.82, my)
-          : my;
-      const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
-      if (dot > 0.15) {
-        fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
-      } else {
-        fx.spawnTracer(this.x + dirX * 0.25, my, this.z + dirZ * 0.25, worldHit.x, hy, worldHit.z);
-      }
-
-      const kind = worldHit.collider.kind;
-      if (kind === 'car') {
-        const carDmg = Math.max(14, Math.min(22, spec.damage * 0.68));
-        const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, carDmg);
-        fx.spawnCarHitEffects(
-          worldHit.x,
-          hy,
-          worldHit.z,
+        const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
+        const maxHighDist = highHit ? highHit.dist : spec.range;
+        const lowHit = spatialHash.raycast2D(
+          this.x,
+          this.z,
           dirX,
           dirZ,
-          res.carX,
-          res.carZ,
-          res.colorHex,
-          res.brokeHeadlights,
-          res.brokeGlass,
-          res.detachedParts,
-          res.ignited,
-          true,
-          res.detachStage,
-          res.tireBurst,
-          res.tireX,
-          res.tireZ
+          maxHighDist,
+          -1,
+          false,
+          ignoreSet
         );
-      } else if (kind === 'tree') {
-        world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
-        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
-        fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
-      } else {
-        const hitInfo = world.hitStructure(
-          worldHit.collider,
-          worldHit.x,
-          hy,
-          worldHit.z,
+        const enemyHit = enemies.raycastEnemiesHeightAware(
+          this.x,
+          this.z,
           dirX,
           dirZ,
-          spec.damage
+          maxHighDist,
+          lowHit
         );
-        fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+        const worldHit = lowHit ?? highHit;
+        const spreadJitter =
+          (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
+        const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
+
+        if (p === 0) {
+          const resolvedEndDist = enemyHit
+            ? enemyHit.dist
+            : worldHit
+              ? worldHit.dist
+              : groundDist;
+          enemies.notifyShotNearMiss(
+            this.x,
+            this.z,
+            dirX,
+            dirZ,
+            resolvedEndDist,
+            enemyHit ? enemyHit.enemy.id : -1,
+            settings
+          );
+        }
+
+        if (enemyHit) {
+          const dot = (enemyHit.hitX - mx) * dirX + (enemyHit.hitZ - mz) * dirZ;
+          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+          fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
+
+          const out = enemies.applyHit(
+            enemyHit.enemy,
+            enemyHit.hitX,
+            enemyHit.hitY,
+            enemyHit.hitZ,
+            dirX,
+            dirZ,
+            spec.damage,
+            spec.armorDamage,
+            spec.knockback,
+            settings,
+            spatialHash,
+            fx,
+            { empowered, shotgunOrBlast: true }
+          );
+          totalDealtDamage += out.effectiveDamage;
+          if (out.killed) {
+            totalKills++;
+            if (out.isElite) eliteKills++;
+            recordMarker('kill');
+          } else if (out.shielded) {
+            recordMarker('shield');
+          } else {
+            recordMarker('normal');
+          }
+          if (out.armorBroke) anyArmorBroke = true;
+        } else if (worldHit) {
+          const hy =
+            worldHit.collider.heightType === 'low'
+              ? Math.min(worldHit.collider.topY * 0.82, my)
+              : my;
+          const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
+          if (dot > 0.15) {
+            fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
+          } else {
+            fx.spawnTracer(
+              this.x + dirX * 0.25,
+              my,
+              this.z + dirZ * 0.25,
+              worldHit.x,
+              hy,
+              worldHit.z
+            );
+          }
+
+          const kind = worldHit.collider.kind;
+          if (kind === 'car') {
+            const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 14);
+            fx.spawnCarHitEffects(
+              worldHit.x,
+              hy,
+              worldHit.z,
+              dirX,
+              dirZ,
+              res.carX,
+              res.carZ,
+              res.colorHex,
+              res.brokeHeadlights,
+              res.brokeGlass,
+              res.detachedParts,
+              res.ignited,
+              true,
+              res.detachStage,
+              res.tireBurst,
+              res.tireX,
+              res.tireZ
+            );
+          } else if (kind === 'tree') {
+            world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
+            fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
+            fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
+          } else {
+            const hitInfo = world.hitStructure(
+              worldHit.collider,
+              worldHit.x,
+              hy,
+              worldHit.z,
+              dirX,
+              dirZ,
+              spec.damage
+            );
+            fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+          }
+        } else {
+          const gx = this.x + dirX * groundDist;
+          const gz = this.z + dirZ * groundDist;
+          fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
+          if (spatialHash.isWalkableCell(gx, gz)) {
+            fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+          }
+        }
       }
     } else {
-      const gx = this.x + dirX * groundDist;
-      const gz = this.z + dirZ * groundDist;
-      fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
-      if (spatialHash.isWalkableCell(gx, gz)) {
-        fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+      // Slot 2: Heavy Rifle — pierces through up to 2 enemies (3 total)
+      const fireYaw = this.torsoYaw + (Math.random() - 0.5) * 2 * this.currentSpread;
+      const dirX = Math.sin(fireYaw);
+      const dirZ = Math.cos(fireYaw);
+
+      const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
+      const maxHighDist = highHit ? highHit.dist : spec.range;
+      const lowHit = spatialHash.raycast2D(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        maxHighDist,
+        -1,
+        false,
+        ignoreSet
+      );
+
+      const hitCount = enemies.raycastEnemiesPiercing(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        maxHighDist,
+        lowHit,
+        3,
+        this.pierceHits
+      );
+      const worldHit = lowHit ?? highHit;
+      const spreadJitter =
+        (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
+      const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
+
+      const resolvedEndDist =
+        hitCount > 0
+          ? this.pierceHits[hitCount - 1].dist
+          : worldHit
+            ? worldHit.dist
+            : groundDist;
+      enemies.notifyShotNearMiss(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        resolvedEndDist,
+        hitCount > 0 ? this.pierceHits[0].enemy.id : -1,
+        settings
+      );
+
+      let stoppedOnShield = false;
+      let lastHitX = mx;
+      let lastHitY = my;
+      let lastHitZ = mz;
+      for (let h = 0; h < hitCount; h++) {
+        const eh = this.pierceHits[h];
+        lastHitX = eh.hitX;
+        lastHitY = eh.hitY;
+        lastHitZ = eh.hitZ;
+        const out = enemies.applyHit(
+          eh.enemy,
+          eh.hitX,
+          eh.hitY,
+          eh.hitZ,
+          dirX,
+          dirZ,
+          spec.damage,
+          spec.armorDamage,
+          spec.knockback,
+          settings,
+          spatialHash,
+          fx,
+          { empowered, shotgunOrBlast: false }
+        );
+        totalDealtDamage += out.effectiveDamage;
+        if (out.killed) {
+          totalKills++;
+          if (out.isElite) eliteKills++;
+          recordMarker('kill');
+        } else if (out.shielded) {
+          recordMarker('shield');
+        } else {
+          recordMarker('normal');
+        }
+        if (out.armorBroke) anyArmorBroke = true;
+        if (out.shielded) {
+          stoppedOnShield = true;
+          break;
+        }
       }
+
+      if (stoppedOnShield || hitCount >= 3) {
+        const dot = (lastHitX - mx) * dirX + (lastHitZ - mz) * dirZ;
+        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+        fx.spawnTracer(sx, my, sz, lastHitX, lastHitY, lastHitZ);
+      } else if (worldHit) {
+        const hy =
+          worldHit.collider.heightType === 'low'
+            ? Math.min(worldHit.collider.topY * 0.82, my)
+            : my;
+        const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
+        if (dot > 0.15) {
+          fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
+        } else {
+          fx.spawnTracer(this.x + dirX * 0.25, my, this.z + dirZ * 0.25, worldHit.x, hy, worldHit.z);
+        }
+
+        const kind = worldHit.collider.kind;
+        if (kind === 'car') {
+          const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 30);
+          fx.spawnCarHitEffects(
+            worldHit.x,
+            hy,
+            worldHit.z,
+            dirX,
+            dirZ,
+            res.carX,
+            res.carZ,
+            res.colorHex,
+            res.brokeHeadlights,
+            res.brokeGlass,
+            res.detachedParts,
+            res.ignited,
+            true,
+            res.detachStage,
+            res.tireBurst,
+            res.tireX,
+            res.tireZ
+          );
+        } else if (kind === 'tree') {
+          world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
+          fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
+        } else {
+          const hitInfo = world.hitStructure(
+            worldHit.collider,
+            worldHit.x,
+            hy,
+            worldHit.z,
+            dirX,
+            dirZ,
+            spec.damage
+          );
+          fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+        }
+      } else {
+        const gx = this.x + dirX * groundDist;
+        const gz = this.z + dirZ * groundDist;
+        fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
+        if (spatialHash.isWalkableCell(gx, gz)) {
+          fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+        }
+      }
+    }
+
+    if (totalDealtDamage > 0) {
+      this.recoverContestedHealth(totalDealtDamage);
+    }
+    if (bestMarker) {
+      feedback?.onHitMarker?.(bestMarker);
+    }
+    if (totalKills > 0) {
+      this.recordKills(totalKills);
+      feedback?.onKill?.(totalKills, eliteKills > 0);
+    }
+    if (totalKills >= 2 || anyArmorBroke) {
+      feedback?.onHitstop?.(0.03);
     }
   }
 

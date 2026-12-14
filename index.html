@@ -19,7 +19,9 @@
       <div id="damage-vignette" aria-hidden="true"></div>
 
       <!-- Pooled enemy tactical callouts -->
-      <div id="callout-layer" aria-hidden="true"></div>
+      <div id="callout-layer" aria-hidden="true">
+        <div id="finisher-prompt" class="finisher-prompt hidden">[E]</div>
+      </div>
 
       <!-- Top-left WebGL diagnostic badge -->
       <div id="diag-badge" aria-live="polite">
@@ -48,19 +50,20 @@
 
       <!-- Bottom-left tactical control hints -->
       <div id="hud-hints">
-        WASD Move · Space Dash · LMB Fire · RMB/G Cryo · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
+        WASD Move · Space Dash · F/Shift Shove · E Finisher · LMB Fire · RMB/G Frag · R Reload · 1/2 Weapon · C Crouch · N New Map · J Settings
       </div>
 
-      <!-- Bottom-right minimal weapon, ammo, dash & cryo HUD -->
+      <!-- Bottom-right minimal weapon, ammo, dash & frag HUD -->
       <div id="hud-ammo">
         <div class="ammo-status-row">
           <span id="cover-badge" class="cover-badge hidden">COVER</span>
-          <span id="weapon-name">PISTOL</span>
+          <span id="momentum-badge" class="momentum-badge hidden">MOMENTUM</span>
+          <span id="weapon-name">SHOTGUN</span>
         </div>
         <div class="ammo-count-row">
-          <span id="ammo-current">8</span>
+          <span id="ammo-current">6</span>
           <span class="ammo-slash">/</span>
-          <span id="ammo-max">8</span>
+          <span id="ammo-max">6</span>
         </div>
         <div id="reload-bar-track" class="reload-track">
           <div id="reload-bar-fill" class="reload-fill"></div>
@@ -73,7 +76,7 @@
           <span id="dash-status" class="dash-status ready">RDY</span>
         </div>
         <div class="cryo-row">
-          <span class="cryo-label">CRYO</span>
+          <span class="cryo-label">FRAG</span>
           <div id="cryo-pips" class="cryo-pips">
             <span class="cryo-pip ready"></span>
             <span class="cryo-pip ready"></span>
@@ -86,6 +89,7 @@
             <span id="hp-value">100</span>
           </div>
           <div class="hp-track">
+            <div id="hp-contested-fill" class="hp-contested-fill"></div>
             <div id="hp-bar-fill" class="hp-fill"></div>
           </div>
         </div>
@@ -101,6 +105,13 @@
           <line id="ret-bottom" x1="0" y1="6" x2="0" y2="14" />
           <line id="ret-left" x1="-14" y1="0" x2="-6" y2="0" />
           <line id="ret-right" x1="6" y1="0" x2="14" y2="0" />
+          <!-- Diagonal hit-marker ticks -->
+          <g id="reticle-hitmarker" class="hidden">
+            <line x1="-10" y1="-10" x2="-5" y2="-5" />
+            <line x1="10" y1="-10" x2="5" y2="-5" />
+            <line x1="-10" y1="10" x2="-5" y2="5" />
+            <line x1="10" y1="10" x2="5" y2="5" />
+          </g>
           <!-- Reload ring -->
           <circle id="reticle-reload-ring" cx="0" cy="0" r="18" class="hidden" />
         </svg>

@@ -13,7 +13,14 @@ export type SubAreaId =
   | 'stikliu_alley';
 
 export type WeaponId = 'pistol' | 'rifle';
-export type EnemyArchetype = 'trooper' | 'rusher' | 'heavy';
+export type EnemyArchetype = 'trooper' | 'rusher' | 'heavy' | 'shield' | 'grenadier';
+export type HitMarkerKind = 'normal' | 'shield' | 'kill';
+
+export interface CombatFeedback {
+  onHitMarker?: (kind: HitMarkerKind) => void;
+  onKill?: (count: number, isElite: boolean) => void;
+  onHitstop?: (duration: number) => void;
+}
 
 export type ColliderHeight = 'low' | 'high' | 'boundary';
 export type ColliderKind = 'prop' | 'car' | 'tree' | 'wall' | 'curb';
@@ -215,15 +222,15 @@ export interface GameSettings {
 
 export const DEFAULT_SETTINGS: GameSettings = {
   arenaSize: 100,
-  dashCooldown: 10,
+  dashCooldown: 1.8,
   cameraLookAhead: 2.8,
-  pistolTurnSpeed: 10.5,
-  rifleTurnSpeed: 5.0,
+  pistolTurnSpeed: 22.0,
+  rifleTurnSpeed: 18.0,
   hitFlinchForce: 1.0,
   cameraKickback: 1.0,
   aimSettleSpeed: 1.0,
-  pistolMagSize: 8,
-  rifleMagSize: 20,
+  pistolMagSize: 6,
+  rifleMagSize: 24,
   reloadTime: 1.4,
   dirtGrassDensity: 1.0,
   treeHeightScale: 1.0,
@@ -256,34 +263,34 @@ export interface WeaponSpec {
 export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
   pistol: {
     id: 'pistol',
-    label: 'PISTOL',
-    fireInterval: 0.24,
-    damage: 34,
-    armorDamage: 24,
-    baseSpread: 0.014,
-    maxSpread: 0.145,
-    moveSpreadFactor: 0.036,
-    turnSpreadFactor: 0.065,
-    recoilBloom: 0.038,
-    kickStrength: 0.24,
-    knockback: 0.52,
-    range: 42,
+    label: 'SHOTGUN',
+    fireInterval: 0.58,
+    damage: 18,
+    armorDamage: 10,
+    baseSpread: 0.025,
+    maxSpread: 0.14,
+    moveSpreadFactor: 0.012,
+    turnSpreadFactor: 0.015,
+    recoilBloom: 0.035,
+    kickStrength: 0.42,
+    knockback: 1.15,
+    range: 18,
     muzzleOffsetForward: 0.68,
     muzzleOffsetRight: 0.18,
     muzzleHeight: 1.24
   },
   rifle: {
     id: 'rifle',
-    label: 'RIFLE',
-    fireInterval: 0.145,
-    damage: 29,
-    armorDamage: 26,
-    baseSpread: 0.011,
-    maxSpread: 0.175,
-    moveSpreadFactor: 0.048,
-    turnSpreadFactor: 0.095,
-    recoilBloom: 0.028,
-    kickStrength: 0.34,
+    label: 'HEAVY RIFLE',
+    fireInterval: 0.16,
+    damage: 32,
+    armorDamage: 34,
+    baseSpread: 0.008,
+    maxSpread: 0.11,
+    moveSpreadFactor: 0.012,
+    turnSpreadFactor: 0.015,
+    recoilBloom: 0.018,
+    kickStrength: 0.32,
     knockback: 0.64,
     range: 52,
     muzzleOffsetForward: 0.94,

@@ -163,11 +163,49 @@ const CALLOUT_PHRASES: Record<CalloutCategory, readonly string[]> = {
 
 const MAX_CALLOUT_SLOTS = 4;
 const CALLOUT_DURATION = 1.5;
+const MAX_ENEMY_PROJECTILES = 48;
+const MAX_ENEMY_GRENADES = 8;
+
+interface EnemyProjectile {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  yaw: number;
+  speed: number;
+  damage: number;
+  scale: number;
+  isHeavy: boolean;
+  shooterId: number;
+  life: number;
+  maxLife: number;
+  ignoreLowIds: Set<number>;
+}
+
+interface EnemyGrenade {
+  active: boolean;
+  startX: number;
+  startY: number;
+  startZ: number;
+  targetX: number;
+  targetZ: number;
+  elapsed: number;
+  duration: number;
+  bodyMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+}
 
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+function isEliteArchetype(archetype: EnemyArchetype): boolean {
+  return archetype === 'shield' || archetype === 'heavy' || archetype === 'grenadier';
 }
 
 interface ArmorPlates {
@@ -186,6 +224,7 @@ export interface EnemyUnit {
   alive: boolean;
   collapsing: boolean;
   collapseProgress: number;
+  corpseFade: number;
   fallYaw: number;
   x: number;
   z: number;
@@ -199,7 +238,7 @@ export interface EnemyUnit {
   weapon: WeaponId;
   subArea: EnemySpawn['subArea'];
 
-  // Flinch / stagger / cryo state
+  // Flinch / stagger / cryo / finisher / archetype combat state
   staggerTimer: number;
   stumbleVelX: number;
   stumbleVelZ: number;
@@ -209,6 +248,19 @@ export interface EnemyUnit {
   freezeTimer: number;
   hitFlashTimer: number;
   muzzleFlashTimer: number;
+  finishable: boolean;
+  finishableTimer: number;
+  shieldStaggerTimer: number;
+  meleeWindupTimer: number;
+  meleeCooldown: number;
+  meleeLungeTimer: number;
+  meleeLungeDirX: number;
+  meleeLungeDirZ: number;
+  meleeLungeHitDone: boolean;
+  heavyLockedAimYaw: number;
+  heavyAimLocked: boolean;
+  shieldStress: number;
+  grenadeCooldown: number;
 
   // Tactical AI & Ambient state
   alerted: boolean;
@@ -294,6 +346,9 @@ export interface EnemyUnit {
   ejectAnchor: THREE.Object3D;
   muzzleFlashMesh: THREE.Mesh;
   aimGlintMesh: THREE.Mesh;
+  laserMesh: THREE.Mesh | null;
+  laserMat: THREE.MeshBasicMaterial | null;
+  shieldGroup: THREE.Group | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
   armor: ArmorPlates | null;
@@ -307,6 +362,14 @@ export interface EnemyRayHit {
   hitX: number;
   hitY: number;
   hitZ: number;
+}
+
+export interface HitOutcome {
+  effectiveDamage: number;
+  killed: boolean;
+  shielded: boolean;
+  armorBroke: boolean;
+  isElite: boolean;
 }
 
 export class EnemyManager {
@@ -330,21 +393,41 @@ export class EnemyManager {
   private readonly helmetGeo: THREE.BoxGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
   private readonly shadowGeo: THREE.CircleGeometry;
+  private readonly rusherShoulderGeo: THREE.BoxGeometry;
+  private readonly rusherHoodGeo: THREE.BoxGeometry;
+  private readonly heavyPackGeo: THREE.BoxGeometry;
+  private readonly shieldGeo: THREE.BoxGeometry;
+  private readonly shieldSlitGeo: THREE.BoxGeometry;
+  private readonly grenadierPackGeo: THREE.BoxGeometry;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly iceMat: THREE.MeshLambertMaterial;
   private readonly flashMat: THREE.MeshBasicMaterial;
   private readonly glintMat: THREE.MeshBasicMaterial;
+  private readonly laserGeo: THREE.BoxGeometry;
+  private readonly projMesh: THREE.InstancedMesh;
+  private readonly projectiles: EnemyProjectile[] = [];
+  private readonly grenades: EnemyGrenade[] = [];
 
   // Reusable zero-allocation scratch containers
   private readonly frostColor = new THREE.Color(0x9be3f7);
+  private readonly finishableEmissive = new THREE.Color(0xb84a14);
+  private readonly corpseColor = new THREE.Color(0x25292d);
   private readonly queryScratch: ColliderBox[] = [];
   private readonly squadScratch: EnemyUnit[] = [];
+  private readonly pierceScratch: EnemyRayHit[] = [];
   private readonly enemyOwnLowIds = new Set<number>();
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
   private readonly tmpEjectDir = new THREE.Vector3();
   private readonly tmpBarrelFwd = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpMatrix = new THREE.Matrix4();
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler();
+  private readonly tmpProjQuat = new THREE.Quaternion();
+  private elapsedTime = 0;
+  private prevActiveProjectiles = 0;
 
   private squadCoordTimer = 0;
   private squadCalloutCooldown = 0;
@@ -383,6 +466,13 @@ export class EnemyManager {
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
     this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.56, 12));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
+    this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
+    this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.66, 0.16, 0.38));
+    this.rusherHoodGeo = this.trackGeo(new THREE.BoxGeometry(0.37, 0.24, 0.37));
+    this.heavyPackGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.56, 0.28));
+    this.shieldGeo = this.trackGeo(new THREE.BoxGeometry(0.84, 1.26, 0.08));
+    this.shieldSlitGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.09, 0.095));
+    this.grenadierPackGeo = this.trackGeo(new THREE.BoxGeometry(0.44, 0.48, 0.24));
 
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
@@ -414,6 +504,67 @@ export class EnemyManager {
       })
     );
 
+    const projGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 0.11, 0.65));
+    const projMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xff702b }));
+    this.projMesh = new THREE.InstancedMesh(projGeo, projMat, MAX_ENEMY_PROJECTILES);
+    this.projMesh.frustumCulled = false;
+    this.projMesh.count = 0;
+    this.projMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.projMesh);
+    for (let i = 0; i < MAX_ENEMY_PROJECTILES; i++) {
+      this.projectiles.push({
+        active: false,
+        x: 0,
+        y: 1.15,
+        z: 0,
+        dirX: 0,
+        dirZ: 1,
+        yaw: 0,
+        speed: 16.5,
+        damage: 11,
+        scale: 1,
+        isHeavy: false,
+        shooterId: -1,
+        life: 0,
+        maxLife: 2.2,
+        ignoreLowIds: new Set<number>()
+      });
+    }
+
+    const grenBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.24, 8));
+    const grenBodyMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x262b2f }));
+    const grenRingGeo = this.trackGeo(new THREE.RingGeometry(2.35, 2.6, 20));
+    grenRingGeo.rotateX(-Math.PI * 0.5);
+    for (let i = 0; i < MAX_ENEMY_GRENADES; i++) {
+      const bodyMesh = new THREE.Mesh(grenBodyGeo, grenBodyMat);
+      bodyMesh.visible = false;
+      const ringMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xd9482b,
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        })
+      );
+      const ringMesh = new THREE.Mesh(grenRingGeo, ringMat);
+      ringMesh.visible = false;
+      this.group.add(bodyMesh, ringMesh);
+      this.grenades.push({
+        active: false,
+        startX: 0,
+        startY: 1.2,
+        startZ: 0,
+        targetX: 0,
+        targetZ: 0,
+        elapsed: 0,
+        duration: 1.25,
+        bodyMesh,
+        ringMesh,
+        ringMat
+      });
+    }
+
     for (let i = 0; i < spawns.length; i++) {
       this.enemies.push(this.createEnemy(i, spawns[i]));
     }
@@ -426,18 +577,34 @@ export class EnemyManager {
       this.callouts[i].age = 0;
     }
     this.squadCalloutCooldown = 0;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      this.projectiles[i].active = false;
+    }
+    this.projMesh.count = 0;
+    this.prevActiveProjectiles = 0;
+    this.projMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < this.grenades.length; i++) {
+      const g = this.grenades[i];
+      g.active = false;
+      g.bodyMesh.visible = false;
+      g.ringMesh.visible = false;
+    }
   }
 
   private getTelegraphDuration(archetype: EnemyArchetype, squadRole: SquadRole = 'support'): number {
     if (archetype === 'rusher') return 0.16 + Math.random() * 0.06;
-    if (archetype === 'heavy') return 0.22 + Math.random() * 0.06;
+    if (archetype === 'heavy') return 0.70;
+    if (archetype === 'shield') return 0.20;
+    if (archetype === 'grenadier') return 0.30;
     if (squadRole === 'flanker') return 0.17 + Math.random() * 0.05;
     return 0.34 + Math.random() * 0.06;
   }
 
   private getMoveSpeeds(e: EnemyUnit): { sprint: number; tactical: number } {
-    if (e.archetype === 'rusher') return { sprint: 4.8, tactical: 3.8 };
+    if (e.archetype === 'rusher') return { sprint: 4.7, tactical: 3.8 };
     if (e.archetype === 'heavy') return { sprint: 3.0, tactical: 2.8 };
+    if (e.archetype === 'shield') return { sprint: 2.3, tactical: 2.3 };
+    if (e.archetype === 'grenadier') return { sprint: 3.4, tactical: 2.6 };
     if (e.squadRole === 'flanker' || e.weapon === 'pistol') {
       return { sprint: 4.4, tactical: 3.6 };
     }
@@ -486,7 +653,7 @@ export class EnemyManager {
 
     const bodyPivot = new THREE.Group();
     if (sp.archetype === 'heavy') {
-      bodyPivot.scale.set(1.1, 1.06, 1.1);
+      bodyPivot.scale.set(1.24, 1.22, 1.24);
     }
     root.add(bodyPivot);
 
@@ -499,15 +666,28 @@ export class EnemyManager {
       return m;
     };
 
-    const pantsColor = sp.archetype === 'heavy' ? 0x343a3d : sp.archetype === 'rusher' ? 0x3c3431 : 0x453e37;
+    const pantsColor =
+      sp.archetype === 'heavy'
+        ? 0x343a3d
+        : sp.archetype === 'rusher'
+          ? 0x3c3431
+          : sp.archetype === 'shield'
+            ? 0x2b3036
+            : sp.archetype === 'grenadier'
+              ? 0x3b3b34
+              : 0x453e37;
     const jacketColor =
       sp.archetype === 'heavy'
         ? 0x3b4744
         : sp.archetype === 'rusher'
           ? 0x7e4239
-          : sp.weapon === 'rifle'
-            ? 0x5c4738
-            : 0x4e5246;
+          : sp.archetype === 'shield'
+            ? 0x2f373f
+            : sp.archetype === 'grenadier'
+              ? 0x575640
+              : sp.weapon === 'rifle'
+                ? 0x5c4738
+                : 0x4e5246;
     const skinColor = 0xc5a38c;
     const gunColor = 0x24282c;
     const armorColor = 0x626c70;
@@ -556,7 +736,13 @@ export class EnemyManager {
     const gunZScale = sp.weapon === 'rifle' ? 1.2 : 0.65;
     const gunMesh = new THREE.Mesh(this.gunGeo, gunMat);
     gunMesh.position.set(0.06, -0.1, 0.44);
-    gunMesh.scale.set(1, 1, gunZScale);
+    if (sp.archetype === 'rusher') {
+      gunMesh.scale.set(0.7, 0.7, 0.55);
+    } else if (sp.archetype === 'grenadier') {
+      gunMesh.scale.set(1.65, 1.55, 0.85);
+    } else {
+      gunMesh.scale.set(1, 1, gunZScale);
+    }
 
     const muzzleAnchor = new THREE.Object3D();
     muzzleAnchor.name = 'muzzleAnchor';
@@ -584,6 +770,36 @@ export class EnemyManager {
     iceOverlay.position.set(0, 0.45, 0);
     iceOverlay.visible = false;
     torsoGroup.add(iceOverlay);
+
+    if (sp.archetype === 'rusher') {
+      const accentMat = makeMat(0x7b838a);
+      const shoulderAccent = new THREE.Mesh(this.rusherShoulderGeo, accentMat);
+      shoulderAccent.position.set(0, 0.61, 0);
+      torsoGroup.add(shoulderAccent);
+
+      const hoodMesh = new THREE.Mesh(this.rusherHoodGeo, accentMat);
+      hoodMesh.position.set(0, 0.94, -0.02);
+      torsoGroup.add(hoodMesh);
+    } else if (sp.archetype === 'heavy') {
+      const packMesh = new THREE.Mesh(this.heavyPackGeo, makeMat(0x23292d));
+      packMesh.position.set(0, 0.36, -0.26);
+      torsoGroup.add(packMesh);
+    } else if (sp.archetype === 'grenadier') {
+      const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(0x9e884d));
+      packMesh.position.set(0, 0.36, -0.24);
+      torsoGroup.add(packMesh);
+    }
+
+    let shieldGroup: THREE.Group | null = null;
+    if (sp.archetype === 'shield') {
+      shieldGroup = new THREE.Group();
+      shieldGroup.position.set(0, 0.42, 0.44);
+      const shieldBody = new THREE.Mesh(this.shieldGeo, makeMat(0x22272d));
+      const shieldSlit = new THREE.Mesh(this.shieldSlitGeo, makeMat(0xa4b8c4));
+      shieldSlit.position.set(0, 0.36, 0);
+      shieldGroup.add(shieldBody, shieldSlit);
+      torsoGroup.add(shieldGroup);
+    }
 
     let armor: ArmorPlates | null = null;
     if (sp.armored) {
@@ -616,14 +832,47 @@ export class EnemyManager {
       };
     }
 
+    let laserMesh: THREE.Mesh | null = null;
+    let laserMat: THREE.MeshBasicMaterial | null = null;
+    if (sp.archetype === 'heavy') {
+      laserMat = new THREE.MeshBasicMaterial({
+        color: 0xff3830,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false
+      });
+      laserMesh = new THREE.Mesh(this.laserGeo, laserMat);
+      laserMesh.visible = false;
+      this.group.add(laserMesh);
+    }
+
     this.group.add(root);
 
     const baseHp =
-      sp.archetype === 'heavy' ? 145 : sp.archetype === 'rusher' ? 68 : 78;
+      sp.archetype === 'heavy'
+        ? 145
+        : sp.archetype === 'shield'
+          ? 115
+          : sp.archetype === 'grenadier'
+            ? 92
+            : sp.archetype === 'rusher'
+              ? 34
+              : 42;
     const baseCourage =
-      (sp.archetype === 'heavy' ? 1.25 : sp.archetype === 'rusher' ? 1.18 : 0.88) +
+      (sp.archetype === 'heavy' || sp.archetype === 'shield'
+        ? 1.25
+        : sp.archetype === 'rusher'
+          ? 1.18
+          : 0.88) +
       ((id % 5) - 2) * 0.06;
-    const maxAmmo = sp.weapon === 'rifle' ? 10 : 6;
+    const maxAmmo =
+      sp.archetype === 'heavy'
+        ? 12
+        : sp.archetype === 'shield'
+          ? 8
+          : sp.weapon === 'rifle'
+            ? 10
+            : 6;
     const aimTelegraphDuration = this.getTelegraphDuration(sp.archetype);
 
     return {
@@ -631,6 +880,7 @@ export class EnemyManager {
       alive: true,
       collapsing: false,
       collapseProgress: 0,
+      corpseFade: 0,
       fallYaw: 0,
       x: sp.x,
       z: sp.z,
@@ -652,6 +902,19 @@ export class EnemyManager {
       freezeTimer: 0,
       hitFlashTimer: 0,
       muzzleFlashTimer: 0,
+      finishable: false,
+      finishableTimer: 0,
+      shieldStaggerTimer: 0,
+      meleeWindupTimer: 0,
+      meleeCooldown: 0,
+      meleeLungeTimer: 0,
+      meleeLungeDirX: 0,
+      meleeLungeDirZ: 1,
+      meleeLungeHitDone: false,
+      heavyLockedAimYaw: sp.yaw,
+      heavyAimLocked: false,
+      shieldStress: 0,
+      grenadeCooldown: 1.4 + (id % 3) * 0.6,
       alerted: false,
       aiState: 'ambient_pause',
       aiThinkTimer: 0.05 + (id % 5) * 0.07,
@@ -722,6 +985,9 @@ export class EnemyManager {
       ejectAnchor,
       muzzleFlashMesh,
       aimGlintMesh,
+      laserMesh,
+      laserMat,
+      shieldGroup,
       iceOverlay,
       shadowMesh,
       armor,
@@ -735,7 +1001,7 @@ export class EnemyManager {
     category: CalloutCategory,
     requireOnScreen = true
   ): void {
-    if (!e.alive || e.freezeTimer > 0) return;
+    if (!e.alive || e.freezeTimer > 0 || e.finishable) return;
     if (e.calloutCooldown > 0) return;
     if (requireOnScreen && !e.onScreen) return;
     const maxSquadGate = category === 'ally_down' ? 0.45 : 0;
@@ -813,8 +1079,38 @@ export class EnemyManager {
     maxHighDist: number,
     lowHit: RaycastHit | null
   ): EnemyRayHit | null {
-    let bestDist = maxHighDist;
-    let bestEnemy: EnemyUnit | null = null;
+    const count = this.raycastEnemiesPiercing(
+      ox,
+      oz,
+      dx,
+      dz,
+      maxHighDist,
+      lowHit,
+      1,
+      this.pierceScratch
+    );
+    if (count <= 0) return null;
+    const h = this.pierceScratch[0];
+    return {
+      enemy: h.enemy,
+      dist: h.dist,
+      hitX: h.hitX,
+      hitY: h.hitY,
+      hitZ: h.hitZ
+    };
+  }
+
+  raycastEnemiesPiercing(
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    maxHighDist: number,
+    lowHit: RaycastHit | null,
+    maxHits: number,
+    out: EnemyRayHit[]
+  ): number {
+    let count = 0;
     const radius = 0.52;
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -823,11 +1119,11 @@ export class EnemyManager {
       const fx = e.x - ox;
       const fz = e.z - oz;
       const proj = fx * dx + fz * dz;
-      if (proj < 0 || proj > bestDist) continue;
+      if (proj < 0 || proj > maxHighDist) continue;
       const perpSq = fx * fx + fz * fz - proj * proj;
       if (perpSq > radius * radius) continue;
       const hitDist = Math.max(0.1, proj - Math.sqrt(radius * radius - perpSq));
-      if (hitDist >= bestDist) continue;
+      if (hitDist >= maxHighDist) continue;
 
       // Ducked/crouched enemies behind low cover are shielded by that low cover;
       // upright/peeking enemies behind low cover are exposed above it and take hits cleanly!
@@ -836,26 +1132,48 @@ export class EnemyManager {
         continue;
       }
 
-      bestDist = hitDist;
-      bestEnemy = e;
+      if (count >= maxHits && hitDist >= out[maxHits - 1].dist) {
+        continue;
+      }
+
+      const lowInFront = lowHit !== null && lowHit.dist < hitDist;
+      const hitY = e.crouchAmount >= 0.55 ? 0.82 : lowInFront ? 1.34 : 1.16;
+      const hitX = ox + dx * hitDist;
+      const hitZ = oz + dz * hitDist;
+
+      let insertIdx = count < maxHits ? count : maxHits - 1;
+      if (count < maxHits) count++;
+      while (insertIdx > 0 && out[insertIdx - 1].dist > hitDist) {
+        const prev = out[insertIdx - 1];
+        if (!out[insertIdx]) {
+          out[insertIdx] = {
+            enemy: prev.enemy,
+            dist: prev.dist,
+            hitX: prev.hitX,
+            hitY: prev.hitY,
+            hitZ: prev.hitZ
+          };
+        } else {
+          out[insertIdx].enemy = prev.enemy;
+          out[insertIdx].dist = prev.dist;
+          out[insertIdx].hitX = prev.hitX;
+          out[insertIdx].hitY = prev.hitY;
+          out[insertIdx].hitZ = prev.hitZ;
+        }
+        insertIdx--;
+      }
+      if (!out[insertIdx]) {
+        out[insertIdx] = { enemy: e, dist: hitDist, hitX, hitY, hitZ };
+      } else {
+        out[insertIdx].enemy = e;
+        out[insertIdx].dist = hitDist;
+        out[insertIdx].hitX = hitX;
+        out[insertIdx].hitY = hitY;
+        out[insertIdx].hitZ = hitZ;
+      }
     }
 
-    if (!bestEnemy) return null;
-    const lowInFront = lowHit !== null && lowHit.dist < bestDist;
-    const hitY =
-      bestEnemy.crouchAmount >= 0.55
-        ? 0.82
-        : lowInFront
-          ? 1.34
-          : 1.16;
-
-    return {
-      enemy: bestEnemy,
-      dist: bestDist,
-      hitX: ox + dx * bestDist,
-      hitY,
-      hitZ: oz + dz * bestDist
-    };
+    return count;
   }
 
   freezeInRadius(cx: number, cz: number, radius: number, fx: FxPoolManager): void {
@@ -931,6 +1249,7 @@ export class EnemyManager {
   ): void {
     const nearRadiusSq = 2.5 * 2.5;
     const courageSetting = Math.max(0.25, settings.enemyCourage);
+    const allowCover = this.getLivingCount() > 3;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -947,24 +1266,28 @@ export class EnemyManager {
       if (!e.alerted) {
         this.alertEnemy(e, ox, oz);
       }
+      if (e.archetype === 'rusher' || e.archetype === 'shield' || e.finishable) continue;
       const wasSuppressed = e.suppression > 0.25;
       const effCourage = e.baseCourage * courageSetting;
       const spike = 1.1 + Math.random() * 0.4;
       e.suppression = Math.min(1.6, Math.max(e.suppression, spike));
       e.morale = Math.max(0.05, e.morale - 0.09 / effCourage);
       e.hasAimLock = false;
+      e.heavyAimLocked = false;
       e.aimGlintActive = false;
       e.burstLeft = 0;
       e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
 
-      if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
-        e.aiState = 'cover_duck';
-        e.stateTimer = Math.max(e.stateTimer, e.suppression);
-      } else if (e.coverColliderId < 0 || e.aiState === 'cover_peek' || e.aiState === 'flank') {
-        e.aiState = 'seek_cover';
-        e.hasOpenBoundPoint = false;
-        e.aiThinkTimer = 0;
+      if (allowCover && e.archetype !== 'grenadier') {
+        if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
+          e.aiState = 'cover_duck';
+          e.stateTimer = Math.max(e.stateTimer, e.suppression);
+        } else if (e.coverColliderId < 0 || e.aiState === 'cover_peek' || e.aiState === 'flank') {
+          e.aiState = 'seek_cover';
+          e.hasOpenBoundPoint = false;
+          e.aiThinkTimer = 0;
+        }
       }
 
       if (!wasSuppressed) {
@@ -989,10 +1312,12 @@ export class EnemyManager {
         if (!e.alerted) {
           this.alertEnemy(e, ax, az);
         }
-        const effCourage = e.baseCourage * courageSetting;
-        e.morale = Math.max(0.05, e.morale - 0.24 / effCourage);
-        e.suppression = Math.min(1.6, e.suppression + 0.3 / Math.max(0.5, effCourage));
-        e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.08);
+        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && !e.finishable) {
+          const effCourage = e.baseCourage * courageSetting;
+          e.morale = Math.max(0.05, e.morale - 0.24 / effCourage);
+          e.suppression = Math.min(1.6, e.suppression + 0.3 / Math.max(0.5, effCourage));
+          e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.08);
+        }
         if (e.onScreen && dSq < bestDistSq) {
           bestDistSq = dSq;
           bestWitness = e;
@@ -1003,6 +1328,92 @@ export class EnemyManager {
     if (bestWitness) {
       this.tryTriggerCallout(bestWitness, 'ally_down');
     }
+  }
+
+  private finalizeEnemyDeath(e: EnemyUnit): void {
+    e.alive = false;
+    e.finishable = false;
+    e.finishableTimer = 0;
+    e.shieldStaggerTimer = 0;
+    e.meleeWindupTimer = 0;
+    e.meleeLungeTimer = 0;
+    e.meleeLungeHitDone = false;
+    e.heavyAimLocked = false;
+    e.collapsing = true;
+    e.collapseProgress = 0;
+    e.corpseFade = 0;
+    e.iceOverlay.visible = false;
+    e.muzzleFlashTimer = 0;
+    e.muzzleFlashMesh.visible = false;
+    e.aimGlintActive = false;
+    e.aimGlintMesh.visible = false;
+    if (e.laserMesh) e.laserMesh.visible = false;
+    e.reloading = false;
+    e.sprinting = false;
+    e.planted = false;
+    e.vx = 0;
+    e.vz = 0;
+    e.telegraphLean = 0;
+    e.headMesh.rotation.x = 0;
+    for (let m = 0; m < e.bodyMats.length; m++) {
+      e.bodyMats[m].color.setHex(e.baseColors[m]);
+      e.bodyMats[m].emissive.setHex(0x000000);
+    }
+  }
+
+  tryExecuteFinisher(
+    playerX: number,
+    playerZ: number,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings
+  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+    let best: EnemyUnit | null = null;
+    let bestDistSq = 3.2 * 3.2;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive || !e.finishable) continue;
+      const dx = e.x - playerX;
+      const dz = e.z - playerZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = e;
+      }
+    }
+
+    if (!best) {
+      return { executed: false, targetX: playerX, targetZ: playerZ, isElite: false };
+    }
+
+    const elite = isEliteArchetype(best.archetype);
+    const targetX = best.x;
+    const targetZ = best.z;
+    const dx = targetX - playerX;
+    const dz = targetZ - playerZ;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 0.001 ? dx / dist : Math.sin(best.yaw);
+    const dirZ = dist > 0.001 ? dz / dist : Math.cos(best.yaw);
+
+    best.hp = 0;
+    best.fallYaw = Math.atan2(dirX, dirZ);
+    this.finalizeEnemyDeath(best);
+
+    fx.spawnBloodSplatter(targetX, 1.1, targetZ, dirX, dirZ, 1.85);
+    fx.spawnShardBurst(
+      targetX,
+      1.15,
+      targetZ,
+      dirX,
+      dirZ,
+      14,
+      best.armored ? 0x758086 : 0xb84a14,
+      1.25
+    );
+
+    this.slideBody(best, dirX, dirZ, 0.55, spatialHash);
+    this.onAllyCollapsed(best.x, best.z, settings);
+    return { executed: true, targetX, targetZ, isElite: elite };
   }
 
   applyHit(
@@ -1017,15 +1428,45 @@ export class EnemyManager {
     knockback: number,
     settings: GameSettings,
     spatialHash: SpatialHash,
-    fx: FxPoolManager
-  ): void {
-    if (!e.alive) return;
+    fx: FxPoolManager,
+    options?: { empowered?: boolean; shotgunOrBlast?: boolean }
+  ): HitOutcome {
+    const elite = isEliteArchetype(e.archetype);
+    if (!e.alive) {
+      return { effectiveDamage: 0, killed: false, shielded: false, armorBroke: false, isElite: elite };
+    }
 
     this.alertEnemy(e, hitX - dirX * 4, hitZ - dirZ * 4);
     this.alertNearby(e.x, e.z, 15, hitX - dirX * 4, hitZ - dirZ * 4);
     e.hitFlashTimer = 0.09;
 
+    const empowered = Boolean(options?.empowered);
+    const effDamageIn = empowered ? damage * 2 : damage;
+    const effArmorDmgIn = empowered ? armorDamage * 2 : armorDamage;
+
     const isFrozen = e.freezeTimer > 0;
+    const bypassShield = isFrozen || e.finishable || e.shieldStaggerTimer > 0 || empowered;
+    if (e.archetype === 'shield' && !bypassShield) {
+      const dot = dirX * Math.sin(e.yaw) + dirZ * Math.cos(e.yaw);
+      if (dot < -0.35) {
+        fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 9, 0xffe08a, 1.25);
+        e.shieldStress += effDamageIn;
+        e.shoulderKick = 0.35;
+        let broke = false;
+        if (e.shieldStress >= 135) {
+          e.shieldStress = 0;
+          e.finishable = true;
+          e.finishableTimer = 4.5;
+          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+          e.staggerTimer = Math.max(e.staggerTimer, 0.45);
+          e.flinchHunch = 0.75;
+          broke = true;
+          fx.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, 10, 0xa4b8c4, 1.15);
+        }
+        return { effectiveDamage: 0, killed: false, shielded: true, armorBroke: broke, isElite: true };
+      }
+    }
+
     const flinchScale = settings.hitFlinchForce;
     const effCourage = e.baseCourage * Math.max(0.25, settings.enemyCourage);
 
@@ -1037,6 +1478,7 @@ export class EnemyManager {
 
     let plateHit = false;
     let plateBroke = false;
+    let chestBroke = false;
     if (e.armor) {
       const a = e.armor;
       const activePlates: Array<{ key: 'chest' | 'left' | 'right' | 'helmet'; hp: number }> = [];
@@ -1047,7 +1489,7 @@ export class EnemyManager {
 
       if (activePlates.length > 0) {
         plateHit = true;
-        const dmgToPlate = armorDamage * (isFrozen ? 1.85 : 1.0);
+        const dmgToPlate = effArmorDmgIn * (isFrozen ? 1.85 : 1.0);
         let targetKey = activePlates[0].key;
         if (twistSign < 0 && a.leftHp > 0) targetKey = 'left';
         else if (twistSign > 0 && a.rightHp > 0) targetKey = 'right';
@@ -1059,6 +1501,7 @@ export class EnemyManager {
           if (a.chestHp <= 0) {
             a.chest.visible = false;
             plateBroke = true;
+            chestBroke = true;
             fx.spawnShardBurst(e.x, 1.05, e.z, dirX, dirZ, 12, 0x758086, 1.15);
           }
         } else if (targetKey === 'left') {
@@ -1087,23 +1530,32 @@ export class EnemyManager {
     }
 
     const effectiveDamage = isFrozen
-      ? damage * 2.15
+      ? effDamageIn * 2.15
       : plateHit
-        ? damage * 0.58
-        : damage;
+        ? effDamageIn * 0.58
+        : effDamageIn;
     e.hp -= effectiveDamage;
 
-    // Morale & Suppression timer spike (1.1 - 1.6s)
+    // Interrupt mid-air Breacher lunges on high knockback / empowered hits
+    if (e.archetype === 'rusher' && (knockback >= 1.0 || empowered)) {
+      e.meleeLungeTimer = 0;
+      e.meleeWindupTimer = 0;
+      e.meleeCooldown = Math.max(e.meleeCooldown, 0.65);
+    }
+
+    // Morale & Suppression timer spike (1.1 - 1.6s) for cover-using ranged units
     const wasSuppressed = e.suppression > 0.25;
-    const hitSpike = plateBroke
-      ? 1.35 + Math.random() * 0.25
-      : plateHit
-        ? 1.12 + Math.random() * 0.3
-        : 1.22 + Math.random() * 0.32;
-    e.suppression = Math.min(1.6, Math.max(e.suppression, hitSpike));
-    e.morale = Math.max(0.05, e.morale - (plateHit ? 0.14 : 0.24) / effCourage);
-    if (plateBroke) {
-      e.morale = Math.max(0.05, e.morale - 0.16 / effCourage);
+    if (e.archetype !== 'rusher' && e.archetype !== 'shield') {
+      const hitSpike = plateBroke
+        ? 1.35 + Math.random() * 0.25
+        : plateHit
+          ? 1.12 + Math.random() * 0.3
+          : 1.22 + Math.random() * 0.32;
+      e.suppression = Math.min(1.6, Math.max(e.suppression, hitSpike));
+      e.morale = Math.max(0.05, e.morale - (plateHit ? 0.14 : 0.24) / effCourage);
+      if (plateBroke) {
+        e.morale = Math.max(0.05, e.morale - 0.16 / effCourage);
+      }
     }
 
     if (isFrozen) {
@@ -1117,58 +1569,47 @@ export class EnemyManager {
     }
 
     if (e.hp <= 0) {
-      e.alive = false;
-      e.collapsing = true;
-      e.collapseProgress = 0;
       e.fallYaw = Math.atan2(dirX, dirZ);
-      e.iceOverlay.visible = false;
-      e.muzzleFlashTimer = 0;
-      e.muzzleFlashMesh.visible = false;
-      e.aimGlintActive = false;
-      e.aimGlintMesh.visible = false;
-      e.reloading = false;
-      e.sprinting = false;
-      e.planted = false;
-      e.vx = 0;
-      e.vz = 0;
-      e.telegraphLean = 0;
-      e.headMesh.rotation.x = 0;
+      this.finalizeEnemyDeath(e);
 
-      if (isFrozen) {
-        if (e.armor) {
-          e.armor.chest.visible = false;
-          e.armor.helmet.visible = false;
-          e.armor.leftShoulder.visible = false;
-          e.armor.rightShoulder.visible = false;
-        }
-        fx.spawnShardBurst(e.x, 1.05, e.z, dirX, dirZ, 22, 0xb0f0ff, 1.3);
-        fx.spawnSmoke(e.x, 0.9, e.z, dirX * 1.4, 0.8, dirZ * 1.4, 0.8, 0xbfefff, 0.9, 1.2);
-      }
-
-      const slidePos = { x: e.x, z: e.z };
-      spatialHash.resolveCircleMove(
-        e.x,
-        e.z,
-        e.x + dirX * 0.45 * flinchScale,
-        e.z + dirZ * 0.45 * flinchScale,
-        0.42,
-        slidePos
-      );
-      e.x = slidePos.x;
-      e.z = slidePos.z;
+      const deathSlide =
+        !elite && (options?.shotgunOrBlast || knockback >= 1.0)
+          ? 1.6 + Math.random() * 0.8
+          : 0.45 * flinchScale;
+      this.slideBody(e, dirX, dirZ, deathSlide, spatialHash);
 
       this.onAllyCollapsed(e.x, e.z, settings);
-      return;
+      return {
+        effectiveDamage,
+        killed: true,
+        shielded: false,
+        armorBroke: plateBroke,
+        isElite: elite
+      };
+    }
+
+    // ONLY Elites can enter the [E] finishable state
+    if (elite && (chestBroke || empowered || (!e.finishable && e.hp <= e.maxHp * 0.32))) {
+      e.finishable = true;
+      e.finishableTimer = 4.5;
+      e.meleeWindupTimer = 0;
+      e.meleeLungeTimer = 0;
+      e.heavyAimLocked = false;
+      e.aimGlintActive = false;
+      e.aimGlintMesh.visible = false;
+      if (e.laserMesh) e.laserMesh.visible = false;
+    }
+
+    if (empowered && elite && e.archetype === 'shield') {
+      e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+      plateBroke = true;
     }
 
     if (plateHit) {
       const pushDist = knockback * 0.48 * flinchScale;
-      const out = { x: e.x, z: e.z };
-      spatialHash.resolveCircleMove(e.x, e.z, e.x + dirX * pushDist, e.z + dirZ * pushDist, 0.44, out);
-      e.x = out.x;
-      e.z = out.z;
+      this.slideBody(e, dirX, dirZ, pushDist, spatialHash);
 
-      e.staggerTimer = Math.max(e.staggerTimer, 0.24);
+      e.staggerTimer = Math.max(e.staggerTimer, empowered ? 0.65 : 0.24);
       e.shoulderKick = 1.0;
       e.flinchTwist = twistSign * 0.48 * Math.min(1.6, flinchScale);
       e.flinchHunch = 0.24 * Math.min(1.5, flinchScale);
@@ -1177,32 +1618,145 @@ export class EnemyManager {
       const stumbleSpeed = knockback * 5.2 * flinchScale;
       e.stumbleVelX = dirX * stumbleSpeed;
       e.stumbleVelZ = dirZ * stumbleSpeed;
-      e.staggerTimer = Math.max(e.staggerTimer, 0.34);
+      e.staggerTimer = Math.max(e.staggerTimer, empowered && elite ? 0.75 : 0.34);
       e.flinchHunch = 0.95 * Math.min(1.5, flinchScale);
       e.flinchTwist = twistSign * 0.82 * Math.min(1.5, flinchScale);
       e.shoulderKick = 0.65;
       e.fireCooldown = Math.max(e.fireCooldown, 0.4);
     }
 
-    // Immediate tactical reaction when suppressed/wounded
-    e.hasAimLock = false;
-    e.aimGlintActive = false;
-    e.burstLeft = 0;
-    e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
-    e.aimTelegraphTimer = e.aimTelegraphDuration;
-    e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
-    if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
-      e.aiState = 'cover_duck';
-      e.stateTimer = Math.max(e.stateTimer, e.suppression);
-    } else {
-      e.aiState = 'seek_cover';
-      e.hasOpenBoundPoint = false;
-      e.aiThinkTimer = 0;
+    if (
+      e.archetype !== 'rusher' &&
+      e.archetype !== 'shield' &&
+      !e.finishable
+    ) {
+      e.hasAimLock = false;
+      e.heavyAimLocked = false;
+      e.aimGlintActive = false;
+      e.burstLeft = 0;
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphTimer = e.aimTelegraphDuration;
+      e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
+      if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
+        if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
+          e.aiState = 'cover_duck';
+          e.stateTimer = Math.max(e.stateTimer, e.suppression);
+        } else {
+          e.aiState = 'seek_cover';
+          e.hasOpenBoundPoint = false;
+          e.aiThinkTimer = 0;
+        }
+      }
+
+      if (!wasSuppressed) {
+        this.tryTriggerCallout(e, 'suppressed');
+      }
     }
 
-    if (!wasSuppressed) {
-      this.tryTriggerCallout(e, 'suppressed');
+    return {
+      effectiveDamage,
+      killed: false,
+      shielded: false,
+      armorBroke: plateBroke,
+      isElite: elite
+    };
+  }
+
+  applyShoveCone(
+    px: number,
+    pz: number,
+    aimDirX: number,
+    aimDirZ: number,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings
+  ): {
+    hitCount: number;
+    killCount: number;
+    eliteKillCount: number;
+    dealtDamage: number;
+    brokeArmorOrShield: boolean;
+  } {
+    const range = 2.5;
+    const rangeSq = range * range;
+    const cosHalfAngle = 0.5736; // cos(55 deg) => 110 degree cone
+    let hitCount = 0;
+    let killCount = 0;
+    let eliteKillCount = 0;
+    let dealtDamage = 0;
+    let brokeArmorOrShield = false;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive) continue;
+      const dx = e.x - px;
+      const dz = e.z - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rangeSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const nx = dist > 0.001 ? dx / dist : aimDirX;
+      const nz = dist > 0.001 ? dz / dist : aimDirZ;
+      if (dist >= 0.6 && nx * aimDirX + nz * aimDirZ < cosHalfAngle) {
+        continue;
+      }
+
+      hitCount++;
+      const elite = isEliteArchetype(e.archetype);
+      this.alertEnemy(e, px, pz);
+      e.hitFlashTimer = 0.1;
+
+      if (e.archetype === 'rusher') {
+        e.meleeLungeTimer = 0;
+        e.meleeWindupTimer = 0;
+        e.meleeCooldown = Math.max(e.meleeCooldown, 0.85);
+      }
+
+      if (e.archetype === 'shield') {
+        e.shieldStress += 95;
+        e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+        brokeArmorOrShield = true;
+        fx.spawnChipBurst(e.x, 1.15, e.z, nx, nz, 10, 0xffe08a, 1.25);
+        if (e.shieldStress >= 135) {
+          e.shieldStress = 0;
+          e.finishable = true;
+          e.finishableTimer = 4.5;
+          fx.spawnShardBurst(e.x, 1.15, e.z, nx, nz, 10, 0xa4b8c4, 1.15);
+        }
+      }
+
+      const dmg = 18;
+      e.hp -= dmg;
+      dealtDamage += dmg;
+      fx.spawnChipBurst(e.x, 1.1, e.z, nx, nz, 6, 0xd8dcdf, 1.15);
+
+      if (e.hp <= 0) {
+        killCount++;
+        if (elite) eliteKillCount++;
+        e.fallYaw = Math.atan2(nx, nz);
+        this.finalizeEnemyDeath(e);
+        fx.spawnBloodSplatter(e.x, 1.05, e.z, nx, nz, 1.45);
+        this.slideBody(e, nx, nz, elite ? 0.65 : 1.65 + Math.random() * 0.45, spatialHash);
+        this.onAllyCollapsed(e.x, e.z, settings);
+      } else {
+        e.stumbleVelX = nx * 7.5;
+        e.stumbleVelZ = nz * 7.5;
+        e.staggerTimer = Math.max(e.staggerTimer, 0.55);
+        e.flinchHunch = 1.1;
+        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.65;
+        e.shoulderKick = 0.85;
+        this.slideBody(e, nx, nz, 0.42, spatialHash);
+        if (elite && !e.finishable && e.hp <= e.maxHp * 0.32) {
+          e.finishable = true;
+          e.finishableTimer = 4.5;
+          e.aimGlintActive = false;
+          e.aimGlintMesh.visible = false;
+          if (e.laserMesh) e.laserMesh.visible = false;
+        }
+      }
     }
+
+    return { hitCount, killCount, eliteKillCount, dealtDamage, brokeArmorOrShield };
   }
 
   applyExplosionDamage(
@@ -1212,12 +1766,23 @@ export class EnemyManager {
     ignoreColliderIds: ReadonlySet<number>,
     spatialHash: SpatialHash,
     settings: GameSettings,
-    fx: FxPoolManager
-  ): void {
+    fx: FxPoolManager,
+    fromFrag = false
+  ): {
+    hitCount: number;
+    killCount: number;
+    eliteKillCount: number;
+    dealtDamage: number;
+    armorBroke: boolean;
+  } {
     const rSq = radius * radius;
     const flinchScale = Math.min(1.5, settings.hitFlinchForce);
     const effCourageScale = Math.max(0.25, settings.enemyCourage);
-    const slidePos = { x: 0, z: 0 };
+    let hitCount = 0;
+    let killCount = 0;
+    let eliteKillCount = 0;
+    let dealtDamage = 0;
+    let anyArmorBroke = false;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -1227,6 +1792,8 @@ export class EnemyManager {
       const dSq = dx * dx + dz * dz;
       if (dSq > rSq) continue;
 
+      hitCount++;
+      const elite = isEliteArchetype(e.archetype);
       const dist = Math.sqrt(dSq);
       const nx = dist > 0.001 ? dx / dist : 0;
       const nz = dist > 0.001 ? dz / dist : 1;
@@ -1243,6 +1810,7 @@ export class EnemyManager {
       const coverMul = anyBlock && isCrouched ? 0.65 : highBlock ? 0.7 : 1.0;
 
       let hasIntactArmor = false;
+      let chestBroke = false;
       if (e.armor) {
         const a = e.armor;
         const plateDmg = 55 * falloff * coverMul;
@@ -1251,6 +1819,8 @@ export class EnemyManager {
           a.chestHp -= plateDmg;
           if (a.chestHp <= 0) {
             a.chest.visible = false;
+            chestBroke = true;
+            anyArmorBroke = true;
             fx.spawnShardBurst(e.x, 1.05, e.z, nx, nz, 10, 0x758086, 1.15);
           }
         }
@@ -1259,6 +1829,7 @@ export class EnemyManager {
           a.leftHp -= plateDmg;
           if (a.leftHp <= 0) {
             a.leftShoulder.visible = false;
+            anyArmorBroke = true;
             fx.spawnShardBurst(e.x, 1.25, e.z, nx, nz, 7, 0x758086, 1.05);
           }
         }
@@ -1267,6 +1838,7 @@ export class EnemyManager {
           a.rightHp -= plateDmg;
           if (a.rightHp <= 0) {
             a.rightShoulder.visible = false;
+            anyArmorBroke = true;
             fx.spawnShardBurst(e.x, 1.25, e.z, nx, nz, 7, 0x758086, 1.05);
           }
         }
@@ -1275,61 +1847,55 @@ export class EnemyManager {
           a.helmetHp -= plateDmg;
           if (a.helmetHp <= 0) {
             a.helmet.visible = false;
+            anyArmorBroke = true;
             fx.spawnShardBurst(e.x, 1.55, e.z, nx, nz, 7, 0x758086, 1.0);
           }
         }
       }
 
-      const isFrozen = e.freezeTimer > 0;
-      const dmg = (hasIntactArmor ? 0.8 : 1.0) * 115 * falloff * coverMul * (isFrozen ? 1.8 : 1.0);
+      const dmg = (hasIntactArmor ? 0.8 : 1.0) * 115 * falloff * coverMul;
       e.hp -= dmg;
+      dealtDamage += dmg;
       this.alertEnemy(e, cx, cz);
       e.hitFlashTimer = 0.14;
+
+      if (e.archetype === 'rusher') {
+        e.meleeLungeTimer = 0;
+        e.meleeWindupTimer = 0;
+      }
 
       fx.spawnBloodSplatter(e.x, 1.05, e.z, nx, nz, e.hp <= 0 ? 1.6 : 1.1);
 
       if (e.hp <= 0) {
-        e.alive = false;
-        e.collapsing = true;
-        e.collapseProgress = 0;
+        killCount++;
+        if (elite) eliteKillCount++;
         e.fallYaw = Math.atan2(nx, nz);
-        e.iceOverlay.visible = false;
-        e.muzzleFlashTimer = 0;
-        e.muzzleFlashMesh.visible = false;
-        e.aimGlintActive = false;
-        e.aimGlintMesh.visible = false;
-        e.reloading = false;
-        e.sprinting = false;
-        e.planted = false;
-        e.vx = 0;
-        e.vz = 0;
-        e.telegraphLean = 0;
-        e.headMesh.rotation.x = 0;
-
-        if (isFrozen) {
-          if (e.armor) {
-            e.armor.chest.visible = false;
-            e.armor.helmet.visible = false;
-            e.armor.leftShoulder.visible = false;
-            e.armor.rightShoulder.visible = false;
-          }
-          fx.spawnShardBurst(e.x, 1.05, e.z, nx, nz, 20, 0xb0f0ff, 1.3);
-          fx.spawnSmoke(e.x, 0.9, e.z, nx * 1.4, 0.8, nz * 1.4, 0.8, 0xbfefff, 0.9, 1.2);
-        }
-
-        const pushDist = 0.9 * falloff * coverMul;
-        spatialHash.resolveCircleMove(
-          e.x,
-          e.z,
-          e.x + nx * pushDist,
-          e.z + nz * pushDist,
-          0.42,
-          slidePos
-        );
-        e.x = slidePos.x;
-        e.z = slidePos.z;
+        this.finalizeEnemyDeath(e);
+        const pushDist = !elite ? 1.6 + falloff * 0.8 : 0.9 * falloff * coverMul;
+        this.slideBody(e, nx, nz, pushDist, spatialHash);
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
+        if (e.archetype === 'shield') {
+          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+          anyArmorBroke = true;
+        }
+        // ONLY Elites become finishable
+        if (
+          elite &&
+          (fromFrag ||
+            chestBroke ||
+            e.archetype === 'shield' ||
+            (!e.finishable && e.hp <= e.maxHp * 0.32))
+        ) {
+          e.finishable = true;
+          e.finishableTimer = 4.5;
+          e.meleeWindupTimer = 0;
+          e.meleeLungeTimer = 0;
+          e.heavyAimLocked = false;
+          e.aimGlintActive = false;
+          e.aimGlintMesh.visible = false;
+          if (e.laserMesh) e.laserMesh.visible = false;
+        }
         const effCourage = e.baseCourage * effCourageScale;
         const kbSpeed = 8.5 * falloff * coverMul * flinchScale;
         e.stumbleVelX = nx * kbSpeed;
@@ -1338,25 +1904,32 @@ export class EnemyManager {
         e.flinchHunch = 1.25 * flinchScale;
         e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.75 * flinchScale;
         e.shoulderKick = 0.8;
-        e.suppression = 1.6;
-        e.morale = Math.max(0.05, e.morale - 0.35 / effCourage);
-        e.hasAimLock = false;
-        e.aimGlintActive = false;
-        e.burstLeft = 0;
-        e.fireCooldown = Math.max(e.fireCooldown, 0.55);
-        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
-        e.aimTelegraphTimer = e.aimTelegraphDuration;
-        e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
-        if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
-          e.aiState = 'cover_duck';
-          e.stateTimer = Math.max(e.stateTimer, e.suppression);
-        } else {
-          e.aiState = 'seek_cover';
-          e.hasOpenBoundPoint = false;
-          e.aiThinkTimer = 0;
+        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && !e.finishable) {
+          e.suppression = 1.6;
+          e.morale = Math.max(0.05, e.morale - 0.35 / effCourage);
+          e.hasAimLock = false;
+          e.heavyAimLocked = false;
+          e.aimGlintActive = false;
+          e.burstLeft = 0;
+          e.fireCooldown = Math.max(e.fireCooldown, 0.55);
+          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+          e.aimTelegraphTimer = e.aimTelegraphDuration;
+          e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
+          if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
+            if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.6) {
+              e.aiState = 'cover_duck';
+              e.stateTimer = Math.max(e.stateTimer, e.suppression);
+            } else {
+              e.aiState = 'seek_cover';
+              e.hasOpenBoundPoint = false;
+              e.aiThinkTimer = 0;
+            }
+          }
         }
       }
     }
+
+    return { hitCount, killCount, eliteKillCount, dealtDamage, armorBroke: anyArmorBroke };
   }
 
   private chooseNextAmbientRoutine(
@@ -1460,7 +2033,7 @@ export class EnemyManager {
     e: EnemyUnit,
     threatX: number,
     threatZ: number,
-    mode: 'hold' | 'flank' | 'fallback' | 'advance',
+    mode: 'hold' | 'flank' | 'advance',
     spatialHash: SpatialHash,
     isWorldOnScreen?: (wx: number, wy: number, wz: number) => boolean
   ): boolean {
@@ -1538,10 +2111,6 @@ export class EnemyManager {
       // Enforce 7-14m combat pocket & prevent off-screen retreat/wandering
       if (mode === 'hold' && distSpotToThreat > 14.2) continue;
       if (mode === 'flank' && (distSpotToThreat < 6.5 || distSpotToThreat > 13.8)) continue;
-      if (mode === 'fallback') {
-        if (distSpotToThreat > 13.8) continue;
-        if (isWorldOnScreen && !isWorldOnScreen(sx, 1.1, sz)) continue;
-      }
       if (mode === 'advance' && distSpotToThreat >= Math.max(curDistToThreat - 2.0, 14.0)) {
         continue;
       }
@@ -1590,7 +2159,8 @@ export class EnemyManager {
 
       let score = Math.random() * 2.2 - travelDist * 0.42;
       if (mode === 'hold') {
-        const idealDist = e.archetype === 'rusher' ? 8.8 : e.archetype === 'heavy' ? 11.5 : 10.5;
+        const idealDist =
+          e.archetype === 'rusher' ? 8.8 : e.archetype === 'heavy' || e.archetype === 'grenadier' ? 11.5 : 10.5;
         score += 10 - Math.abs(distSpotToThreat - idealDist) * 0.85;
         if (distSpotToThreat < 6.5) score -= 8.0;
         if (!peekBlockedByHigh) score += 6.5;
@@ -1604,10 +2174,6 @@ export class EnemyManager {
         score -= Math.abs(distSpotToThreat - 10.2) * 0.6;
         if (!peekBlockedByHigh) score += 5.0;
         score += spotOnScreen ? 7.0 : -12.0;
-      } else if (mode === 'fallback') {
-        score += Math.min(8, distSpotToThreat - curDistToThreat) * 1.4;
-        if (isHigh) score += 4.5;
-        if (distSpotToThreat < 7.5) score -= 5.0;
       } else {
         // advance: bound decisively back into 7-14m pocket
         const spotAng = Math.atan2(sz - threatZ, sx - threatX);
@@ -1709,7 +2275,17 @@ export class EnemyManager {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       e.squadRole = 'support';
-      if (!e.alive || !e.alerted || e.freezeTimer > 0) continue;
+      if (
+        !e.alive ||
+        !e.alerted ||
+        e.freezeTimer > 0 ||
+        e.finishable ||
+        e.archetype === 'rusher' ||
+        e.archetype === 'shield' ||
+        e.archetype === 'grenadier'
+      ) {
+        continue;
+      }
       if (Math.hypot(playerX - e.x, playerZ - e.z) <= 18.0) {
         this.squadScratch.push(e);
       }
@@ -1747,7 +2323,7 @@ export class EnemyManager {
         const e = this.squadScratch[i];
         if (e.squadRole !== 'support' || e.reloading || e.suppression > 0.15) continue;
         let sc = e.onScreen ? 2.0 : 0.5;
-        sc += e.archetype === 'rusher' ? 4.5 : e.archetype === 'trooper' ? 1.5 : -1.0;
+        sc += e.archetype === 'trooper' ? 1.5 : -1.0;
         if (e.aiState === 'flank') sc += 2.0;
         if (sc > bestScore) {
           bestScore = sc;
@@ -1765,21 +2341,62 @@ export class EnemyManager {
     }
   }
 
+  private spawnEnemyProjectile(
+    e: EnemyUnit,
+    startX: number,
+    startY: number,
+    startZ: number,
+    dirX: number,
+    dirZ: number,
+    aimAng: number,
+    spatialHash: SpatialHash
+  ): void {
+    let slot: EnemyProjectile | null = null;
+    let oldestSlot = this.projectiles[0];
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (!p.active) {
+        slot = p;
+        break;
+      }
+      if (p.life > oldestSlot.life) {
+        oldestSlot = p;
+      }
+    }
+    if (!slot) slot = oldestSlot;
+
+    slot.active = true;
+    slot.x = startX;
+    slot.y = startY;
+    slot.z = startZ;
+    slot.dirX = dirX;
+    slot.dirZ = dirZ;
+    slot.yaw = aimAng;
+    slot.speed = e.archetype === 'heavy' ? 29.0 : e.archetype === 'shield' ? 15.0 : 16.5;
+    slot.damage = e.archetype === 'heavy' ? 15 : 11;
+    slot.scale = e.archetype === 'heavy' ? 1.3 : 1.0;
+    slot.isHeavy = e.archetype === 'heavy';
+    slot.shooterId = e.id;
+    slot.life = 0;
+    slot.maxLife = 2.2;
+    slot.ignoreLowIds.clear();
+    spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, slot.ignoreLowIds);
+  }
+
   private fireEnemyShot(
     e: EnemyUnit,
-    playerX: number,
-    playerZ: number,
-    playerCrouching: boolean,
     dirPX: number,
     dirPZ: number,
     moveSpeed: number,
-    world: BuiltWorld,
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings,
-    onPlayerHit: (damage: number, dirX: number, dirZ: number) => void
+    noCoverHunt: boolean
   ): void {
-    // Hard safety guard: NEVER fire off-screen or while suppressed/reloading
+    // Hard safety guard: NEVER fire off-screen, while rusher/grenadier/finishable, or while suppressed/reloading
+    if (e.archetype === 'rusher' || e.archetype === 'grenadier' || e.finishable) {
+      return;
+    }
     if (!e.onScreen) {
       this.shotsFiredOffScreen++;
       return;
@@ -1792,6 +2409,7 @@ export class EnemyManager {
     e.muzzleFlashTimer = 0.055;
     e.aimGlintActive = false;
     e.aimGlintMesh.visible = false;
+    if (e.laserMesh) e.laserMesh.visible = false;
     e.shoulderKick = Math.max(e.shoulderKick, 0.35);
     this.applyPose(e, moveSpeed);
     e.gunMesh.updateWorldMatrix(true, true);
@@ -1818,7 +2436,10 @@ export class EnemyManager {
     const accScale = Math.max(0.25, settings.enemyAccuracy);
     const totalSpread = Math.min(0.55, Math.max(0.03, (baseSpread + openingErr + moveErr + suppErr) / accScale));
 
-    const aimAng = Math.atan2(dirPX, dirPZ) + (Math.random() - 0.5) * 2 * totalSpread;
+    const aimAng =
+      e.archetype === 'heavy' && e.heavyAimLocked
+        ? e.heavyLockedAimYaw + (Math.random() - 0.5) * 0.045
+        : Math.atan2(dirPX, dirPZ) + (Math.random() - 0.5) * 2 * totalSpread;
     const sx = Math.sin(aimAng);
     const sz = Math.cos(aimAng);
 
@@ -1826,60 +2447,18 @@ export class EnemyManager {
     const my = this.tmpMuzzlePos.y;
     const mz = this.tmpMuzzlePos.z;
 
-    const maxShootRange =
-      e.archetype === 'heavy' ? 16.0 : e.archetype === 'rusher' ? 12.8 : 15.5;
-    spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
-    const highHit = spatialHash.raycast2D(e.x, e.z, sx, sz, maxShootRange, -1, true);
-    const maxHighDist = highHit ? highHit.dist : maxShootRange;
-    const lowHit = spatialHash.raycast2D(
-      e.x,
-      e.z,
-      sx,
-      sz,
-      maxHighDist,
-      -1,
-      false,
-      this.enemyOwnLowIds
-    );
-    const blockDist = playerCrouching
-      ? (lowHit ? lowHit.dist : maxHighDist)
-      : maxHighDist;
-
-    const pFx = playerX - e.x;
-    const pFz = playerZ - e.z;
-    const proj = pFx * sx + pFz * sz;
-    const pRad = playerCrouching ? 0.3 : 0.46;
-    let hitPlayer = false;
-
-    if (proj > 0 && proj < blockDist) {
-      const perpSq = pFx * pFx + pFz * pFz - proj * proj;
-      if (perpSq <= pRad * pRad) {
-        hitPlayer = true;
-      }
+    let spawnX = mx;
+    let spawnZ = mz;
+    const mdx = mx - e.x;
+    const mdz = mz - e.z;
+    const mDist = Math.hypot(mdx, mdz);
+    if (mDist > 0.05 && spatialHash.raycast2D(e.x, e.z, mdx / mDist, mdz / mDist, mDist, -1, true)) {
+      spawnX = e.x + sx * 0.25;
+      spawnZ = e.z + sz * 0.25;
     }
 
-    const worldHit = lowHit ?? highHit;
-    let endDist = hitPlayer ? proj : worldHit ? worldHit.dist : maxHighDist;
-    let endY = my;
-    let didGroundImpact = false;
-    if (!hitPlayer && !worldHit && maxHighDist >= 6.0 && Math.random() < 0.45) {
-      const pDist = Math.hypot(playerX - e.x, playerZ - e.z);
-      const groundDist = Math.max(
-        4.5,
-        Math.min(maxHighDist - 0.25, Math.min(26.0, pDist + (Math.random() - 0.35) * 7.5))
-      );
-      endDist = groundDist;
-      endY = 0.04;
-      didGroundImpact = true;
-    }
+    this.spawnEnemyProjectile(e, spawnX, my, spawnZ, sx, sz, aimAng, spatialHash);
 
-    const endX = e.x + sx * endDist;
-    const endZ = e.z + sz * endDist;
-    const dot = (endX - mx) * sx + (endZ - mz) * sz;
-    const tx = dot > 0.15 ? mx : e.x + sx * 0.25;
-    const tz = dot > 0.15 ? mz : e.z + sz * 0.25;
-
-    fx.spawnTracer(tx, my, tz, endX, endY, endZ, 0xffaa66);
     fx.spawnSmoke(
       mx,
       my,
@@ -1902,55 +2481,6 @@ export class EnemyManager {
       this.tmpBarrelFwd.z
     );
 
-    if (hitPlayer) {
-      onPlayerHit(e.weapon === 'rifle' ? 11 : 13, sx, sz);
-    } else if (worldHit) {
-      const hy =
-        worldHit.collider.heightType === 'low'
-          ? Math.min(worldHit.collider.topY * 0.82, my)
-          : my;
-      const kind = worldHit.collider.kind;
-      if (kind === 'car') {
-        const carDmg = e.weapon === 'rifle' ? 9 : 11;
-        const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, sx, sz, carDmg);
-        fx.spawnCarHitEffects(
-          worldHit.x,
-          hy,
-          worldHit.z,
-          sx,
-          sz,
-          res.carX,
-          res.carZ,
-          res.colorHex,
-          res.brokeHeadlights,
-          res.brokeGlass,
-          res.detachedParts,
-          res.ignited,
-          false,
-          res.detachStage,
-          res.tireBurst,
-          res.tireX,
-          res.tireZ
-        );
-      } else if (kind === 'tree') {
-        world.hitTree(worldHit.collider.refIndex, sx, sz);
-        fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -sx, -sz, 4, 0x8f7252, 0.8);
-      } else {
-        const hitInfo = world.hitStructure(
-          worldHit.collider,
-          worldHit.x,
-          hy,
-          worldHit.z,
-          sx,
-          sz,
-          e.weapon === 'rifle' ? 12 : 10
-        );
-        fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, sx, sz, hitInfo, false);
-      }
-    } else if (didGroundImpact && spatialHash.isWalkableCell(endX, endZ)) {
-      fx.spawnGroundImpact(endX, endZ, sx, sz);
-    }
-
     e.isOpeningShot = false;
 
     // Magazine empty -> seek cover / crouch and reload for 1.5s
@@ -1960,11 +2490,18 @@ export class EnemyManager {
       e.burstLeft = 0;
       e.hasAimLock = false;
       e.aimGlintActive = false;
+      e.heavyAimLocked = false;
       e.telegraphLean = 0;
       e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       this.tryTriggerCallout(e, 'reload');
-      if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 4.2) {
+      if (e.archetype === 'shield' || noCoverHunt) {
+        e.aiState = 'advance_cover';
+        e.coverColliderId = -1;
+        e.hasOpenBoundPoint = false;
+        e.aiThinkTimer = 0;
+        e.stateTimer = e.reloadDuration + 0.08;
+      } else if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 4.2) {
         e.aiState = 'cover_duck';
         e.stateTimer = e.reloadDuration + 0.08;
       } else {
@@ -1973,6 +2510,42 @@ export class EnemyManager {
         e.hasOpenBoundPoint = false;
         e.aiThinkTimer = 0;
         e.stateTimer = e.reloadDuration + 0.08;
+      }
+      return;
+    }
+
+    if (e.archetype === 'shield') {
+      e.burstLeft = 0;
+      e.fireCooldown = 0.85 + Math.random() * 0.35;
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphTimer = e.aimTelegraphDuration;
+      e.hasAimLock = false;
+      e.aimGlintActive = false;
+      e.telegraphLean = 0;
+      return;
+    }
+
+    if (e.archetype === 'heavy') {
+      if (e.burstLeft <= 0) {
+        e.burstLeft = 2;
+      } else {
+        e.burstLeft--;
+      }
+
+      if (e.burstLeft > 0) {
+        e.fireCooldown = 0.095;
+      } else {
+        e.fireCooldown = 0.65 + Math.random() * 0.35;
+        e.heavyAimLocked = false;
+        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+        e.aimTelegraphTimer = e.aimTelegraphDuration;
+        e.hasAimLock = false;
+        e.aimGlintActive = false;
+        e.telegraphLean = 0;
+        if (!noCoverHunt && e.coverColliderId >= 0) {
+          e.aiState = 'cover_duck';
+          e.stateTimer = 0.48 + Math.random() * 0.28;
+        }
       }
       return;
     }
@@ -1994,7 +2567,7 @@ export class EnemyManager {
       e.hasAimLock = false;
       e.aimGlintActive = false;
       e.telegraphLean = 0;
-      if (e.coverColliderId >= 0) {
+      if (!noCoverHunt && e.coverColliderId >= 0) {
         e.aiState = 'cover_duck';
         e.stateTimer =
           e.squadRole === 'suppressor'
@@ -2004,18 +2577,450 @@ export class EnemyManager {
     }
   }
 
+  private slideBody(
+    e: EnemyUnit,
+    dirX: number,
+    dirZ: number,
+    totalDist: number,
+    spatialHash: SpatialHash
+  ): void {
+    const steps = 3;
+    const stepDist = totalDist / steps;
+    const out = { x: e.x, z: e.z };
+    for (let s = 0; s < steps; s++) {
+      spatialHash.resolveCircleMove(
+        e.x,
+        e.z,
+        e.x + dirX * stepDist,
+        e.z + dirZ * stepDist,
+        0.42,
+        out
+      );
+      e.x = out.x;
+      e.z = out.z;
+    }
+  }
+
+  private stepProjectiles(
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    playerCrouching: boolean,
+    playerInvulnerable: boolean,
+    world: BuiltWorld,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings,
+    onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
+    onPerfectDodge?: () => void,
+    onFriendlyFireKill?: (isElite: boolean) => void
+  ): void {
+    let activeCount = 0;
+
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (!p.active) continue;
+
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        continue;
+      }
+
+      const stepDist = p.speed * dt;
+      const highHit = spatialHash.raycast2D(p.x, p.z, p.dirX, p.dirZ, stepDist, -1, true);
+      const maxHighDist = highHit ? highHit.dist : stepDist;
+      let lowHit = spatialHash.raycast2D(
+        p.x,
+        p.z,
+        p.dirX,
+        p.dirZ,
+        maxHighDist,
+        -1,
+        false,
+        p.ignoreLowIds
+      );
+
+      // Standing/peeking player is exposed over low cover; crouching player is shielded
+      if (lowHit && lowHit.collider.heightType === 'low' && !playerCrouching) {
+        const pFx = playerX - p.x;
+        const pFz = playerZ - p.z;
+        const pProj = pFx * p.dirX + pFz * p.dirZ;
+        const pPerpSq = pFx * pFx + pFz * pFz - pProj * pProj;
+        if (pProj > lowHit.dist && pProj < 18.0 && pPerpSq <= 0.85 * 0.85) {
+          p.ignoreLowIds.add(lowHit.collider.id);
+          lowHit = null;
+        }
+      }
+
+      const coverHit = lowHit ?? highHit;
+      const travelDist = coverHit ? coverHit.dist : stepDist;
+
+      // Test player segment overlap
+      let playerHitT = Infinity;
+      const pFx = playerX - p.x;
+      const pFz = playerZ - p.z;
+      const proj = pFx * p.dirX + pFz * p.dirZ;
+      const perpSq = pFx * pFx + pFz * pFz - proj * proj;
+      const pRad = playerCrouching ? 0.32 : 0.46;
+      if (perpSq <= pRad * pRad) {
+        const halfChord = Math.sqrt(pRad * pRad - perpSq);
+        const enterT = proj - halfChord;
+        const exitT = proj + halfChord;
+        if (enterT <= travelDist && exitT >= 0) {
+          playerHitT = Math.max(0, enterT);
+        }
+      }
+
+      // Test enemy friendly fire for Heavy projectiles
+      let ffTarget: EnemyUnit | null = null;
+      let ffDist = travelDist;
+      if (p.isHeavy) {
+        const eRad = 0.5;
+        for (let j = 0; j < this.enemies.length; j++) {
+          const o = this.enemies[j];
+          if (!o.alive || o.id === p.shooterId) continue;
+          const eFx = o.x - p.x;
+          const eFz = o.z - p.z;
+          const eProj = eFx * p.dirX + eFz * p.dirZ;
+          if (eProj < 0 || eProj > ffDist + eRad) continue;
+          const ePerpSq = eFx * eFx + eFz * eFz - eProj * eProj;
+          if (ePerpSq > eRad * eRad) continue;
+          const hitDist = Math.max(0.05, eProj - Math.sqrt(eRad * eRad - ePerpSq));
+          if (hitDist >= ffDist) continue;
+          const enemyDucked = o.crouchAmount >= 0.55;
+          if (enemyDucked && lowHit !== null && lowHit.dist < hitDist) continue;
+          ffDist = hitDist;
+          ffTarget = o;
+        }
+      }
+
+      // Evaluate closest entity hit along segment
+      if (playerHitT <= travelDist && (!ffTarget || playerHitT <= ffDist)) {
+        if (!playerInvulnerable) {
+          onPlayerHit(p.damage, p.dirX, p.dirZ);
+          p.active = false;
+          continue;
+        } else if (onPerfectDodge) {
+          onPerfectDodge();
+        }
+      }
+
+      if (ffTarget && ffDist <= travelDist) {
+        const hx = p.x + p.dirX * ffDist;
+        const hz = p.z + p.dirZ * ffDist;
+        ffTarget.hp -= 28;
+        ffTarget.hitFlashTimer = 0.09;
+        ffTarget.stumbleVelX = p.dirX * 6.5;
+        ffTarget.stumbleVelZ = p.dirZ * 6.5;
+        ffTarget.staggerTimer = Math.max(ffTarget.staggerTimer, 0.35);
+        ffTarget.flinchHunch = 0.85;
+        this.alertEnemy(ffTarget, p.x, p.z);
+        fx.spawnBloodSplatter(hx, p.y, hz, p.dirX, p.dirZ, ffTarget.hp <= 0 ? 1.45 : 1.0);
+
+        if (ffTarget.hp <= 0) {
+          ffTarget.fallYaw = Math.atan2(p.dirX, p.dirZ);
+          this.finalizeEnemyDeath(ffTarget);
+          const elite = isEliteArchetype(ffTarget.archetype);
+          if (!elite) {
+            this.slideBody(ffTarget, p.dirX, p.dirZ, 1.6 + Math.random() * 0.6, spatialHash);
+          }
+          this.onAllyCollapsed(ffTarget.x, ffTarget.z, settings);
+          if (onFriendlyFireKill) onFriendlyFireKill(elite);
+        } else if (
+          isEliteArchetype(ffTarget.archetype) &&
+          !ffTarget.finishable &&
+          ffTarget.hp <= ffTarget.maxHp * 0.32
+        ) {
+          ffTarget.finishable = true;
+          ffTarget.finishableTimer = 4.5;
+          ffTarget.aimGlintActive = false;
+          ffTarget.aimGlintMesh.visible = false;
+          if (ffTarget.laserMesh) ffTarget.laserMesh.visible = false;
+        }
+
+        p.active = false;
+        continue;
+      }
+
+      if (coverHit) {
+        const hy =
+          coverHit.collider.heightType === 'low'
+            ? Math.min(coverHit.collider.topY * 0.82, p.y)
+            : p.y;
+        const kind = coverHit.collider.kind;
+        if (kind === 'car') {
+          const carDmg = p.damage >= 13 ? 11 : 9;
+          const res = world.hitCar(
+            coverHit.collider.refIndex,
+            coverHit.x,
+            coverHit.z,
+            p.dirX,
+            p.dirZ,
+            carDmg
+          );
+          fx.spawnCarHitEffects(
+            coverHit.x,
+            hy,
+            coverHit.z,
+            p.dirX,
+            p.dirZ,
+            res.carX,
+            res.carZ,
+            res.colorHex,
+            res.brokeHeadlights,
+            res.brokeGlass,
+            res.detachedParts,
+            res.ignited,
+            false,
+            res.detachStage,
+            res.tireBurst,
+            res.tireX,
+            res.tireZ
+          );
+        } else if (kind === 'tree') {
+          world.hitTree(coverHit.collider.refIndex, p.dirX, p.dirZ);
+          fx.spawnChipBurst(coverHit.x, hy, coverHit.z, -p.dirX, -p.dirZ, 4, 0x8f7252, 0.8);
+        } else {
+          const hitInfo = world.hitStructure(
+            coverHit.collider,
+            coverHit.x,
+            hy,
+            coverHit.z,
+            p.dirX,
+            p.dirZ,
+            p.damage >= 13 ? 12 : 10
+          );
+          fx.spawnStructureHitEffects(coverHit.x, hy, coverHit.z, p.dirX, p.dirZ, hitInfo, false);
+        }
+        p.active = false;
+        continue;
+      }
+
+      p.x += p.dirX * stepDist;
+      p.z += p.dirZ * stepDist;
+
+      this.tmpPos.set(p.x, p.y, p.z);
+      this.tmpEuler.set(0, p.yaw, 0);
+      this.tmpProjQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.set(p.scale, p.scale, p.scale);
+      this.tmpMatrix.compose(this.tmpPos, this.tmpProjQuat, this.tmpScale);
+      this.projMesh.setMatrixAt(activeCount, this.tmpMatrix);
+      activeCount++;
+    }
+
+    this.projMesh.count = activeCount;
+    if (activeCount > 0 || this.prevActiveProjectiles > 0) {
+      this.projMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevActiveProjectiles = activeCount;
+  }
+
+  private launchEnemyGrenade(
+    e: EnemyUnit,
+    playerX: number,
+    playerZ: number,
+    fx: FxPoolManager
+  ): void {
+    let slot: EnemyGrenade | null = null;
+    let oldest = this.grenades[0];
+    for (let i = 0; i < this.grenades.length; i++) {
+      const g = this.grenades[i];
+      if (!g.active) {
+        slot = g;
+        break;
+      }
+      if (g.elapsed > oldest.elapsed) oldest = g;
+    }
+    if (!slot) slot = oldest;
+    if (!slot) return;
+
+    e.gunMesh.updateWorldMatrix(true, true);
+    e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+    const sx = this.tmpMuzzlePos.x;
+    const sy = Math.max(1.05, this.tmpMuzzlePos.y);
+    const sz = this.tmpMuzzlePos.z;
+
+    slot.active = true;
+    slot.startX = sx;
+    slot.startY = sy;
+    slot.startZ = sz;
+    slot.targetX = playerX;
+    slot.targetZ = playerZ;
+    slot.elapsed = 0;
+    slot.duration = 1.25;
+    slot.bodyMesh.position.set(sx, sy, sz);
+    slot.bodyMesh.visible = true;
+    slot.ringMesh.position.set(playerX, 0.04, playerZ);
+    slot.ringMesh.scale.setScalar(1);
+    slot.ringMat.opacity = 0.38;
+    slot.ringMesh.visible = true;
+
+    e.muzzleFlashTimer = 0.06;
+    e.shoulderKick = Math.max(e.shoulderKick, 0.55);
+    fx.spawnSmoke(sx, sy, sz, Math.sin(e.yaw) * 0.9, 0.65, Math.cos(e.yaw) * 0.9, 0.24, 0x9aa2a8, 0.55, 0.8);
+  }
+
+  private stepGrenades(
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    playerInvulnerable: boolean,
+    world: BuiltWorld,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings,
+    onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
+    onPerfectDodge?: () => void,
+    onFriendlyFireKill?: (isElite: boolean) => void
+  ): void {
+    for (let i = 0; i < this.grenades.length; i++) {
+      const g = this.grenades[i];
+      if (!g.active) continue;
+
+      g.elapsed += dt;
+      const t = Math.min(1, g.elapsed / Math.max(0.05, g.duration));
+      const gx = g.startX + (g.targetX - g.startX) * t;
+      const gz = g.startZ + (g.targetZ - g.startZ) * t;
+      const gy = (1 - t) * g.startY + t * 0.14 + Math.sin(t * Math.PI) * 3.3;
+
+      g.bodyMesh.position.set(gx, gy, gz);
+      g.bodyMesh.rotation.x += dt * 7.5;
+      g.bodyMesh.rotation.z += dt * 5.2;
+
+      g.ringMat.opacity = Math.max(0.22, Math.min(0.95, 0.35 + t * 0.38 + Math.sin(g.elapsed * 20) * 0.16));
+
+      if (t >= 1) {
+        g.active = false;
+        g.bodyMesh.visible = false;
+        g.ringMesh.visible = false;
+
+        const pdx = playerX - g.targetX;
+        const pdz = playerZ - g.targetZ;
+        const pDist = Math.hypot(pdx, pdz);
+        if (pDist <= 2.6) {
+          if (!playerInvulnerable) {
+            const dirX = pDist > 0.001 ? pdx / pDist : 0;
+            const dirZ = pDist > 0.001 ? pdz / pDist : 1;
+            onPlayerHit(24, dirX, dirZ);
+          } else if (onPerfectDodge) {
+            onPerfectDodge();
+          }
+        }
+
+        // Grenadier friendly fire: damage & knockback nearby enemies in 2.8u radius
+        const enemyBlastR = 2.8;
+        const enemyBlastRSq = enemyBlastR * enemyBlastR;
+        for (let j = 0; j < this.enemies.length; j++) {
+          const o = this.enemies[j];
+          if (!o.alive) continue;
+          const edx = o.x - g.targetX;
+          const edz = o.z - g.targetZ;
+          const edSq = edx * edx + edz * edz;
+          if (edSq > enemyBlastRSq) continue;
+          const eDist = Math.sqrt(edSq);
+          const enx = eDist > 0.001 ? edx / eDist : 0;
+          const enz = eDist > 0.001 ? edz / eDist : 1;
+          const falloff = Math.max(0.35, 1 - (eDist / enemyBlastR) * 0.65);
+
+          o.hp -= 55 * falloff;
+          o.hitFlashTimer = 0.12;
+          this.alertEnemy(o, g.targetX, g.targetZ);
+          fx.spawnBloodSplatter(o.x, 1.05, o.z, enx, enz, o.hp <= 0 ? 1.45 : 1.0);
+
+          if (o.hp <= 0) {
+            o.fallYaw = Math.atan2(enx, enz);
+            this.finalizeEnemyDeath(o);
+            const elite = isEliteArchetype(o.archetype);
+            this.slideBody(o, enx, enz, elite ? 0.8 * falloff : 1.6 + falloff * 0.7, spatialHash);
+            this.onAllyCollapsed(o.x, o.z, settings);
+            if (onFriendlyFireKill) onFriendlyFireKill(elite);
+          } else {
+            o.stumbleVelX = enx * 7.5 * falloff;
+            o.stumbleVelZ = enz * 7.5 * falloff;
+            o.staggerTimer = Math.max(o.staggerTimer, 0.45);
+            o.flinchHunch = 1.05;
+            if (isEliteArchetype(o.archetype)) {
+              if (o.archetype === 'shield') {
+                o.shieldStaggerTimer = Math.max(o.shieldStaggerTimer, 1.3);
+              }
+              if (!o.finishable && (o.hp <= o.maxHp * 0.32 || o.archetype === 'shield')) {
+                o.finishable = true;
+                o.finishableTimer = 4.5;
+                o.aimGlintActive = false;
+                o.aimGlintMesh.visible = false;
+                if (o.laserMesh) o.laserMesh.visible = false;
+              }
+            }
+          }
+        }
+
+        // Grenadier blast can also damage nearby vehicles
+        for (let j = 0; j < world.carStates.length; j++) {
+          const cs = world.carStates[j];
+          if (cs.state === 'burned_out' || cs.state === 'exploded') continue;
+          const cdx = cs.placement.x - g.targetX;
+          const cdz = cs.placement.z - g.targetZ;
+          const cDist = Math.hypot(cdx, cdz);
+          if (cDist <= 3.2) {
+            const cnx = cDist > 0.001 ? cdx / cDist : 0;
+            const cnz = cDist > 0.001 ? cdz / cDist : 1;
+            const cFall = Math.max(0.35, 1 - (cDist / 3.2) * 0.65);
+            const res = world.hitCar(
+              j,
+              cs.placement.x,
+              cs.placement.z,
+              cnx,
+              cnz,
+              Math.round(48 * cFall)
+            );
+            fx.spawnCarHitEffects(
+              cs.placement.x,
+              0.9,
+              cs.placement.z,
+              cnx,
+              cnz,
+              res.carX,
+              res.carZ,
+              res.colorHex,
+              res.brokeHeadlights,
+              res.brokeGlass,
+              res.detachedParts,
+              res.ignited,
+              false,
+              res.detachStage,
+              res.tireBurst,
+              res.tireX,
+              res.tireZ
+            );
+          }
+        }
+
+        fx.spawnFlame(g.targetX, 0.25, g.targetZ, 0, 2.2, 0, 0.95, 0xff7a2e, 0.34);
+        fx.spawnFlame(g.targetX + 0.22, 0.2, g.targetZ - 0.18, 0.5, 1.5, -0.4, 0.72, 0xffb347, 0.28);
+        fx.spawnSmoke(g.targetX, 0.35, g.targetZ, 0, 1.4, 0, 0.65, 0x2c2f33, 0.95, 1.4);
+        fx.spawnChipBurst(g.targetX, 0.22, g.targetZ, 0, 1, 14, 0x3b3834, 1.25);
+        fx.spawnImpactMark(g.targetX, g.targetZ, 0.95, 0x1b1e22);
+      }
+    }
+  }
+
   update(
     dt: number,
     playerX: number,
     playerZ: number,
     playerCrouching: boolean,
+    playerInvulnerable: boolean,
     world: BuiltWorld,
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings,
     isWorldOnScreen: (wx: number, wy: number, wz: number) => boolean,
-    onPlayerHit: (damage: number, dirX: number, dirZ: number) => void
+    onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
+    onPerfectDodge?: () => void,
+    onFriendlyFireKill?: (isElite: boolean) => void
   ): void {
+    this.elapsedTime += dt;
     const moveOut = { x: 0, z: 0 };
     const courageSetting = Math.max(0.25, settings.enemyCourage);
 
@@ -2045,16 +3050,17 @@ export class EnemyManager {
       this.updateSquadRoles(playerX, playerZ);
     }
 
-    let peekingCount = 0;
+    let livingCount = 0;
     for (let i = 0; i < this.enemies.length; i++) {
-      const o = this.enemies[i];
-      if (o.alive && o.alerted && o.aiState === 'cover_peek') peekingCount++;
+      if (this.enemies[i].alive) livingCount++;
     }
+    const noCoverHunt = livingCount <= 3;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
 
       if (!e.alive) {
+        if (e.laserMesh) e.laserMesh.visible = false;
         if (e.collapsing) {
           e.collapseProgress = Math.min(1, e.collapseProgress + dt / 0.44);
           const p = e.collapseProgress;
@@ -2067,7 +3073,23 @@ export class EnemyManager {
           e.leftLeg.rotation.x = -ease * 0.55;
           e.rightLeg.rotation.x = -ease * 0.25;
           e.shadowMesh.scale.setScalar(1 + ease * 0.45);
-          if (p >= 1) e.collapsing = false;
+          if (p >= 1) {
+            e.collapsing = false;
+            e.shadowMesh.visible = false;
+          }
+        }
+        if (e.corpseFade < 1) {
+          e.corpseFade = Math.min(1, e.corpseFade + dt / 2.5);
+          for (let m = 0; m < e.bodyMats.length; m++) {
+            const mat = e.bodyMats[m];
+            mat.color.setHex(e.baseColors[m]).lerp(this.corpseColor, e.corpseFade);
+            mat.emissive.setHex(0x000000);
+          }
+        }
+        if (!e.collapsing) {
+          const settleT = Math.max(0, Math.min(1, (e.corpseFade - 0.176) / 0.824));
+          e.bodyPivot.position.y = 0.22 + (0.08 - 0.22) * settleT;
+          e.shadowMesh.visible = false;
         }
         continue;
       }
@@ -2075,9 +3097,16 @@ export class EnemyManager {
       e.muzzleFlashTimer = Math.max(0, e.muzzleFlashTimer - dt);
       e.calloutCooldown = Math.max(0, e.calloutCooldown - dt);
       if (e.hitFlashTimer > 0) e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
+      if (e.shieldStaggerTimer > 0) e.shieldStaggerTimer = Math.max(0, e.shieldStaggerTimer - dt);
       if (e.freezeTimer > 0) {
         e.freezeTimer = Math.max(0, e.freezeTimer - dt);
         if (e.freezeTimer <= 0) e.iceOverlay.visible = false;
+      }
+      if (e.finishable) {
+        e.finishableTimer = Math.max(0, e.finishableTimer - dt);
+        if (e.finishableTimer <= 0) {
+          e.finishable = false;
+        }
       }
 
       for (let m = 0; m < e.bodyMats.length; m++) {
@@ -2085,6 +3114,12 @@ export class EnemyManager {
         mat.color.setHex(e.baseColors[m]);
         if (e.hitFlashTimer > 0) {
           mat.emissive.setHex(0x664433);
+        } else if (e.finishable) {
+          if (e.freezeTimer > 0) {
+            mat.color.lerp(this.frostColor, 0.55);
+          }
+          const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(this.elapsedTime * 11.0 + e.id));
+          mat.emissive.copy(this.finishableEmissive).multiplyScalar(pulse);
         } else if (e.freezeTimer > 0) {
           mat.color.lerp(this.frostColor, 0.55);
           mat.emissive.setHex(0x163847);
@@ -2137,6 +3172,28 @@ export class EnemyManager {
 
       if (e.freezeTimer > 0) {
         e.aimGlintActive = false;
+        e.meleeWindupTimer = 0;
+        e.meleeLungeTimer = 0;
+        e.heavyAimLocked = false;
+        if (e.laserMesh) e.laserMesh.visible = false;
+        this.applyPose(e, 0);
+        continue;
+      }
+
+      if (e.finishable) {
+        e.vx = 0;
+        e.vz = 0;
+        e.sprinting = false;
+        e.planted = true;
+        e.meleeWindupTimer = 0;
+        e.meleeLungeTimer = 0;
+        e.heavyAimLocked = false;
+        e.aimGlintActive = false;
+        e.aimGlintMesh.visible = false;
+        if (e.laserMesh) e.laserMesh.visible = false;
+        e.telegraphLean = 0;
+        e.aimRaiseAmount = 0;
+        e.crouchAmount = 0.45;
         this.applyPose(e, 0);
         continue;
       }
@@ -2149,7 +3206,15 @@ export class EnemyManager {
       const dirPZ = toPZ / distP;
 
       const effShootRange =
-        e.archetype === 'heavy' ? 15.2 : e.archetype === 'rusher' ? 12.0 : 14.8;
+        e.archetype === 'heavy'
+          ? 15.2
+          : e.archetype === 'shield'
+            ? 11.0
+            : e.archetype === 'grenadier'
+              ? 16.5
+              : e.archetype === 'rusher'
+                ? 12.0
+                : 14.8;
       e.onScreen = distP <= 16.5 && isWorldOnScreen(e.x, 1.1, e.z);
       e.aiThinkTimer -= dt;
       e.stateTimer -= dt;
@@ -2160,7 +3225,6 @@ export class EnemyManager {
         e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 6);
         e.aimGlintActive = false;
 
-        // Vision detection check (vision cone or close proximity, blocked by cover)
         const detectDist = playerCrouching ? 15.5 : 22.0;
         if (distP < detectDist) {
           const facingDot = Math.sin(e.yaw) * dirPX + Math.cos(e.yaw) * dirPZ;
@@ -2238,12 +3302,10 @@ export class EnemyManager {
               e.stateTimer = 1.4 + Math.random() * 1.8;
             }
           } else {
-            // ~30% slower ambient patrol speed
             const spd = e.aiState === 'ambient_inspect' ? 0.9 : 0.96;
             let mx = (wx / wDist) * spd;
             let mz = (wz / wDist) * spd;
 
-            // Gentle separation from nearby allies
             for (let j = 0; j < this.enemies.length; j++) {
               if (j === i) continue;
               const o = this.enemies[j];
@@ -2269,8 +3331,436 @@ export class EnemyManager {
             }
           }
         }
+        if (e.laserMesh) e.laserMesh.visible = false;
+        this.applyPose(e, moveSpeed);
+        continue;
       } else if (e.staggerTimer <= 0.05) {
-        // ALERTED COMBAT AI
+        if (e.archetype === 'rusher') {
+          e.suppression = 0;
+          e.reloading = false;
+          e.aimGlintActive = false;
+          e.aimGlintMesh.visible = false;
+          e.telegraphLean = 0;
+          e.aimRaiseAmount = 0.45;
+          e.avoidTimer = Math.max(0, e.avoidTimer - dt);
+          e.meleeCooldown = Math.max(0, e.meleeCooldown - dt);
+          e.lastKnownPlayerX = playerX;
+          e.lastKnownPlayerZ = playerZ;
+          if (!e.hasSpottedPlayer && e.onScreen) {
+            e.hasSpottedPlayer = true;
+            this.tryTriggerCallout(e, 'spot');
+          }
+
+          if (e.meleeLungeTimer > 0) {
+            e.meleeLungeTimer = Math.max(0, e.meleeLungeTimer - dt);
+            e.sprinting = true;
+            e.planted = false;
+            e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 14);
+            const lungeSpd = 10.2;
+            e.vx = e.meleeLungeDirX * lungeSpd;
+            e.vz = e.meleeLungeDirZ * lungeSpd;
+            moveSpeed = lungeSpd;
+            spatialHash.resolveCircleMove(
+              e.x,
+              e.z,
+              e.x + e.vx * dt,
+              e.z + e.vz * dt,
+              0.44,
+              moveOut
+            );
+            e.x = moveOut.x;
+            e.z = moveOut.z;
+            e.walkPhase += dt * 24;
+            e.yaw = Math.atan2(e.meleeLungeDirX, e.meleeLungeDirZ);
+
+            const postDist = Math.hypot(playerX - e.x, playerZ - e.z);
+            if (!e.meleeLungeHitDone && (postDist <= 1.65 || (e.meleeLungeTimer <= 0 && postDist <= 2.1))) {
+              e.meleeLungeHitDone = true;
+              e.shoulderKick = 1.0;
+              if (!playerInvulnerable) {
+                onPlayerHit(16, e.meleeLungeDirX, e.meleeLungeDirZ);
+              } else if (onPerfectDodge) {
+                onPerfectDodge();
+              }
+            }
+            if (e.meleeLungeTimer <= 0) {
+              e.meleeCooldown = 1.0;
+            }
+          } else if (e.meleeWindupTimer > 0) {
+            e.vx = 0;
+            e.vz = 0;
+            moveSpeed = 0;
+            e.planted = true;
+            e.sprinting = false;
+            e.crouchAmount += (0.58 - e.crouchAmount) * Math.min(1, dt * 16);
+            const desiredYaw = Math.atan2(dirPX, dirPZ);
+            e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 16.0));
+            e.meleeLungeDirX = dirPX;
+            e.meleeLungeDirZ = dirPZ;
+            e.meleeWindupTimer -= dt;
+            if (e.meleeWindupTimer <= 0) {
+              e.meleeWindupTimer = 0;
+              e.meleeLungeTimer = 0.24;
+              e.meleeLungeHitDone = false;
+              e.shoulderKick = 0.7;
+            }
+          } else if (
+            distP <= 4.4 &&
+            e.meleeCooldown <= 0 &&
+            (distP <= 1.85 || !spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, Math.max(0.2, distP - 0.3), -1, true))
+          ) {
+            e.vx = 0;
+            e.vz = 0;
+            moveSpeed = 0;
+            e.planted = true;
+            e.sprinting = false;
+            e.meleeWindupTimer = 0.25;
+            e.meleeLungeDirX = dirPX;
+            e.meleeLungeDirZ = dirPZ;
+            const desiredYaw = Math.atan2(dirPX, dirPZ);
+            e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 16.0));
+          } else {
+            e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
+            e.planted = false;
+            e.sprinting = true;
+            const baseAng = Math.atan2(dirPX, dirPZ);
+            const weaveScale = distP > 3.2 ? 1.0 : Math.max(0, (distP - 2.0) / 1.2);
+            const weaveAng = Math.sin(this.elapsedTime * 3.8 + e.id * 1.7) * 0.32 * weaveScale;
+            let chaseDirX = Math.sin(baseAng + weaveAng);
+            let chaseDirZ = Math.cos(baseAng + weaveAng);
+
+            if (distP < 1.35 && e.meleeCooldown > 0) {
+              chaseDirX = -dirPZ * e.flankSign * 0.85;
+              chaseDirZ = dirPX * e.flankSign * 0.85;
+            } else if (e.avoidTimer > 0) {
+              chaseDirX = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+              chaseDirZ = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+            }
+
+            const rusherSpd = 4.7;
+            let targetVx = chaseDirX * rusherSpd;
+            let targetVz = chaseDirZ * rusherSpd;
+
+            for (let j = 0; j < this.enemies.length; j++) {
+              if (j === i) continue;
+              const o = this.enemies[j];
+              if (!o.alive) continue;
+              const sdx = e.x - o.x;
+              const sdz = e.z - o.z;
+              const sdSq = sdx * sdx + sdz * sdz;
+              if (sdSq > 0.001 && sdSq < 2.25) {
+                const sd = Math.sqrt(sdSq);
+                targetVx += (sdx / sd) * (1.5 - sd) * 2.4;
+                targetVz += (sdz / sd) * (1.5 - sd) * 2.4;
+              }
+            }
+
+            const tvLen = Math.hypot(targetVx, targetVz);
+            if (tvLen > rusherSpd) {
+              targetVx = (targetVx / tvLen) * rusherSpd;
+              targetVz = (targetVz / tvLen) * rusherSpd;
+            }
+
+            const accel = Math.min(1, dt * 16);
+            e.vx += (targetVx - e.vx) * accel;
+            e.vz += (targetVz - e.vz) * accel;
+            moveSpeed = Math.hypot(e.vx, e.vz);
+            if (moveSpeed > rusherSpd) {
+              e.vx = (e.vx / moveSpeed) * rusherSpd;
+              e.vz = (e.vz / moveSpeed) * rusherSpd;
+              moveSpeed = rusherSpd;
+            }
+
+            if (moveSpeed > 0.05) {
+              const prevX = e.x;
+              const prevZ = e.z;
+              spatialHash.resolveCircleMove(
+                e.x,
+                e.z,
+                e.x + e.vx * dt,
+                e.z + e.vz * dt,
+                0.44,
+                moveOut
+              );
+              e.x = moveOut.x;
+              e.z = moveOut.z;
+              e.walkPhase += dt * moveSpeed * 3.1;
+
+              const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+              if (moved < moveSpeed * dt * 0.25) {
+                e.stuckAccum += dt;
+                if (e.stuckAccum > 0.22) {
+                  e.avoidTimer = 0.65;
+                  e.avoidSign = -e.avoidSign;
+                  e.stuckAccum = 0;
+                }
+              } else {
+                e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
+              }
+            }
+
+            const faceYaw =
+              distP < 3.5 ? baseAng : moveSpeed > 0.1 ? Math.atan2(e.vx, e.vz) : baseAng;
+            e.yaw = wrapAngle(e.yaw + wrapAngle(faceYaw - e.yaw) * Math.min(1, dt * 12.5));
+          }
+
+          this.applyPose(e, moveSpeed);
+          continue;
+        }
+
+        if (e.archetype === 'shield') {
+          e.suppression = Math.max(0, e.suppression - dt);
+          e.fireCooldown = Math.max(0, e.fireCooldown - dt);
+          e.avoidTimer = Math.max(0, e.avoidTimer - dt);
+          e.coverColliderId = -1;
+          e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
+          e.telegraphLean = 0;
+          e.aimGlintActive = false;
+          e.aimGlintMesh.visible = false;
+          e.lastKnownPlayerX = playerX;
+          e.lastKnownPlayerZ = playerZ;
+          e.onScreen = distP <= 16.5 && isWorldOnScreen(e.x, 1.1, e.z);
+          if (!e.hasSpottedPlayer && e.onScreen) {
+            e.hasSpottedPlayer = true;
+            this.tryTriggerCallout(e, 'spot');
+          }
+
+          if (e.reloading) {
+            e.reloadTimer = Math.max(0, e.reloadTimer - dt);
+            if (e.reloadTimer <= 0) {
+              e.reloading = false;
+              e.ammo = e.maxAmmo;
+              e.fireCooldown = 0.2;
+            }
+          }
+
+          // Slow turn rate (2.6 rad/s) so Dash flanking is rewarded
+          const desiredYaw = Math.atan2(dirPX, dirPZ);
+          const yawDiff = wrapAngle(desiredYaw - e.yaw);
+          const maxTurn = 2.6 * dt;
+          e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
+
+          const shieldSpd = 2.3;
+          let targetVx = 0;
+          let targetVz = 0;
+          if (distP > 2.35) {
+            e.planted = false;
+            e.sprinting = false;
+            let marchX = dirPX;
+            let marchZ = dirPZ;
+            if (e.avoidTimer > 0) {
+              marchX = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+              marchZ = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+            }
+            targetVx = marchX * shieldSpd;
+            targetVz = marchZ * shieldSpd;
+
+            for (let j = 0; j < this.enemies.length; j++) {
+              if (j === i) continue;
+              const o = this.enemies[j];
+              if (!o.alive) continue;
+              const sdx = e.x - o.x;
+              const sdz = e.z - o.z;
+              const sdSq = sdx * sdx + sdz * sdz;
+              if (sdSq > 0.001 && sdSq < 2.25) {
+                const sd = Math.sqrt(sdSq);
+                targetVx += (sdx / sd) * (1.5 - sd) * 2.0;
+                targetVz += (sdz / sd) * (1.5 - sd) * 2.0;
+              }
+            }
+
+            const tvLen = Math.hypot(targetVx, targetVz);
+            if (tvLen > shieldSpd) {
+              targetVx = (targetVx / tvLen) * shieldSpd;
+              targetVz = (targetVz / tvLen) * shieldSpd;
+            }
+
+            const accel = Math.min(1, dt * 12);
+            e.vx += (targetVx - e.vx) * accel;
+            e.vz += (targetVz - e.vz) * accel;
+            moveSpeed = Math.hypot(e.vx, e.vz);
+            if (moveSpeed > 0.05) {
+              const prevX = e.x;
+              const prevZ = e.z;
+              spatialHash.resolveCircleMove(
+                e.x,
+                e.z,
+                e.x + e.vx * dt,
+                e.z + e.vz * dt,
+                0.48,
+                moveOut
+              );
+              e.x = moveOut.x;
+              e.z = moveOut.z;
+              e.walkPhase += dt * moveSpeed * 2.7;
+              const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+              if (moved < moveSpeed * dt * 0.25) {
+                e.stuckAccum += dt;
+                if (e.stuckAccum > 0.24) {
+                  e.avoidTimer = 0.65;
+                  e.avoidSign = -e.avoidSign;
+                  e.stuckAccum = 0;
+                }
+              } else {
+                e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
+              }
+            }
+          } else {
+            e.vx = 0;
+            e.vz = 0;
+            e.planted = true;
+            moveSpeed = 0;
+          }
+
+          let hasClearLos = false;
+          if (distP <= 11.0) {
+            const highBlock = spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, distP - 0.3, -1, true);
+            if (!highBlock) {
+              if (!playerCrouching) {
+                hasClearLos = true;
+              } else {
+                spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, this.enemyOwnLowIds);
+                hasClearLos =
+                  spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, distP - 0.3, -1, false, this.enemyOwnLowIds) ===
+                  null;
+              }
+            }
+          }
+
+          const facingDot = Math.sin(e.yaw) * dirPX + Math.cos(e.yaw) * dirPZ;
+          e.aimRaiseAmount += ((hasClearLos ? 0.92 : 0.45) - e.aimRaiseAmount) * Math.min(1, dt * 10);
+
+          if (
+            distP <= 11.0 &&
+            facingDot > 0.65 &&
+            e.onScreen &&
+            hasClearLos &&
+            !e.reloading &&
+            e.suppression <= 0.05 &&
+            e.ammo > 0 &&
+            e.fireCooldown <= 0
+          ) {
+            this.fireEnemyShot(e, dirPX, dirPZ, moveSpeed, spatialHash, fx, settings, true);
+          }
+
+          this.applyPose(e, moveSpeed);
+          continue;
+        }
+
+        if (e.archetype === 'grenadier') {
+          e.suppression = Math.max(0, e.suppression - dt);
+          e.grenadeCooldown = Math.max(0, e.grenadeCooldown - dt);
+          e.avoidTimer = Math.max(0, e.avoidTimer - dt);
+          e.coverColliderId = -1;
+          e.telegraphLean = 0;
+          e.aimGlintActive = false;
+          e.aimGlintMesh.visible = false;
+          e.lastKnownPlayerX = playerX;
+          e.lastKnownPlayerZ = playerZ;
+          e.onScreen = distP <= 17.5 && isWorldOnScreen(e.x, 1.1, e.z);
+          if (!e.hasSpottedPlayer && e.onScreen) {
+            e.hasSpottedPlayer = true;
+            this.tryTriggerCallout(e, 'spot');
+          }
+
+          const suppressed = e.suppression > 0.05;
+          const desiredYaw = Math.atan2(dirPX, dirPZ);
+          e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 10.5));
+          e.crouchAmount += ((suppressed ? 0.45 : 0.08) - e.crouchAmount) * Math.min(1, dt * 10);
+
+          const speeds = this.getMoveSpeeds(e);
+          let targetVx = 0;
+          let targetVz = 0;
+          e.planted = false;
+          e.sprinting = false;
+
+          if (distP > 14.5 || !e.onScreen) {
+            e.sprinting = true;
+            let mx = dirPX;
+            let mz = dirPZ;
+            if (e.avoidTimer > 0) {
+              mx = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+              mz = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+            }
+            targetVx = mx * speeds.sprint;
+            targetVz = mz * speeds.sprint;
+          } else if (distP < 8.5) {
+            let mx = -dirPX;
+            let mz = -dirPZ;
+            if (e.avoidTimer > 0) {
+              mx = -dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+              mz = -dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+            }
+            targetVx = mx * speeds.tactical;
+            targetVz = mz * speeds.tactical;
+          } else {
+            e.planted = true;
+          }
+
+          if (!e.planted && Math.hypot(targetVx, targetVz) > 0.05) {
+            for (let j = 0; j < this.enemies.length; j++) {
+              if (j === i) continue;
+              const o = this.enemies[j];
+              if (!o.alive) continue;
+              const sdx = e.x - o.x;
+              const sdz = e.z - o.z;
+              const sdSq = sdx * sdx + sdz * sdz;
+              if (sdSq > 0.001 && sdSq < 2.25) {
+                const sd = Math.sqrt(sdSq);
+                targetVx += (sdx / sd) * (1.5 - sd) * 2.2;
+                targetVz += (sdz / sd) * (1.5 - sd) * 2.2;
+              }
+            }
+            const accel = Math.min(1, dt * 12);
+            e.vx += (targetVx - e.vx) * accel;
+            e.vz += (targetVz - e.vz) * accel;
+            moveSpeed = Math.hypot(e.vx, e.vz);
+            if (moveSpeed > 0.05) {
+              const prevX = e.x;
+              const prevZ = e.z;
+              spatialHash.resolveCircleMove(
+                e.x,
+                e.z,
+                e.x + e.vx * dt,
+                e.z + e.vz * dt,
+                0.44,
+                moveOut
+              );
+              e.x = moveOut.x;
+              e.z = moveOut.z;
+              e.walkPhase += dt * moveSpeed * 2.7;
+              const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+              if (moved < moveSpeed * dt * 0.25) {
+                e.stuckAccum += dt;
+                if (e.stuckAccum > 0.22) {
+                  e.avoidTimer = 0.65;
+                  e.avoidSign = -e.avoidSign;
+                  e.stuckAccum = 0;
+                }
+              } else {
+                e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
+              }
+            }
+          } else {
+            e.vx = 0;
+            e.vz = 0;
+            moveSpeed = 0;
+          }
+
+          const raiseTarget = e.onScreen && !suppressed && e.grenadeCooldown <= 0.45 ? 1.0 : 0.55;
+          e.aimRaiseAmount += (raiseTarget - e.aimRaiseAmount) * Math.min(1, dt * 10);
+
+          if (e.onScreen && !suppressed && e.grenadeCooldown <= 0 && distP <= 17.5) {
+            this.launchEnemyGrenade(e, playerX, playerZ, fx);
+            e.grenadeCooldown = 3.6;
+          }
+
+          this.applyPose(e, moveSpeed);
+          continue;
+        }
+
+        // ALERTED COMBAT AI (Trooper & Heavy — Aggressive Hunter)
+        let showHeavyLaser = false;
         e.suppression = Math.max(0, e.suppression - dt);
         e.morale = Math.min(1.0, e.morale + dt * 0.07 * effCourage);
         e.repositionTimer -= dt;
@@ -2283,6 +3773,7 @@ export class EnemyManager {
           e.reloadTimer = Math.max(0, e.reloadTimer - dt);
           e.hasAimLock = false;
           e.aimGlintActive = false;
+          e.heavyAimLocked = false;
           e.telegraphLean = 0;
           if (e.reloadTimer <= 0) {
             e.reloading = false;
@@ -2338,9 +3829,18 @@ export class EnemyManager {
           }
         }
 
-        // Hard 16m / off-screen leash & flank check
-        const outsideLeash = distP > 16.0 || e.offScreenTimer > 0.25;
-        if (outsideLeash && e.aiState !== 'advance_cover') {
+        // Disable cover-seeking/ducking when <= 3 enemies remain, or push if stalled behind cover
+        if (noCoverHunt) {
+          e.coverColliderId = -1;
+          e.coverIsHigh = false;
+        }
+
+        const forceAdvanceLos = e.lostLosTimer > 1.5;
+        const outsideLeash = distP > 16.0 || e.offScreenTimer > 0.25 || forceAdvanceLos;
+        if (
+          (outsideLeash || (noCoverHunt && (!e.onScreen || !hasClearLos || distP > 11.5))) &&
+          e.aiState !== 'advance_cover'
+        ) {
           e.aiState = 'advance_cover';
           e.sprinting = true;
           e.planted = false;
@@ -2348,14 +3848,19 @@ export class EnemyManager {
           e.aiThinkTimer = 0;
           e.hasAimLock = false;
           e.aimGlintActive = false;
+          e.heavyAimLocked = false;
           e.telegraphLean = 0;
           e.burstLeft = 0;
-        } else if (!outsideLeash && e.coverColliderId >= 0) {
+          if (forceAdvanceLos || noCoverHunt) {
+            e.coverColliderId = -1;
+          }
+        } else if (!noCoverHunt && !outsideLeash && e.coverColliderId >= 0) {
           if (this.isCoverFlanked(e, playerX, playerZ, distP, spatialHash)) {
             e.coverColliderId = -1;
             e.hasOpenBoundPoint = false;
             e.hasAimLock = false;
             e.aimGlintActive = false;
+            e.heavyAimLocked = false;
             e.telegraphLean = 0;
             e.burstLeft = 0;
             e.aiState = 'seek_cover';
@@ -2368,34 +3873,56 @@ export class EnemyManager {
         // Throttled Tactical Decision / Cover Query (~0.15..0.27s)
         if (e.aiThinkTimer <= 0) {
           e.aiThinkTimer = 0.15 + Math.random() * 0.12;
-          const lowMorale = e.morale < 0.36 / Math.min(1.3, effCourage);
 
-          if (outsideLeash) {
-            const wpDistP =
-              e.coverColliderId >= 0
-                ? Math.hypot(e.coverSpotX - playerX, e.coverSpotZ - playerZ)
-                : 999;
-            if (e.coverColliderId < 0 || wpDistP > Math.max(14.0, distP - 0.8)) {
-              const found = this.findCoverSpot(
-                e,
-                playerX,
-                playerZ,
-                'advance',
-                spatialHash,
-                isWorldOnScreen
-              );
-              if (!found) {
-                e.coverColliderId = -1;
-                if (!e.hasOpenBoundPoint) {
-                  this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+          if (noCoverHunt) {
+            e.coverColliderId = -1;
+            if (e.onScreen && hasClearLos && distP <= effShootRange && !e.reloading && !suppressed) {
+              if (e.aiState !== 'cover_peek') {
+                e.aiState = 'cover_peek';
+                e.stateTimer = 2.4;
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                e.aimTelegraphTimer = e.aimTelegraphDuration;
+                e.hasAimLock = false;
+                e.aimGlintActive = false;
+                e.heavyAimLocked = false;
+              }
+            } else {
+              e.aiState = 'advance_cover';
+              e.hasOpenBoundPoint = false;
+              e.stateTimer = 1.2;
+            }
+          } else if (outsideLeash) {
+            if (forceAdvanceLos) {
+              e.coverColliderId = -1;
+              this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+            } else {
+              const wpDistP =
+                e.coverColliderId >= 0
+                  ? Math.hypot(e.coverSpotX - playerX, e.coverSpotZ - playerZ)
+                  : 999;
+              if (e.coverColliderId < 0 || wpDistP > Math.max(14.0, distP - 0.8)) {
+                const found = this.findCoverSpot(
+                  e,
+                  playerX,
+                  playerZ,
+                  'advance',
+                  spatialHash,
+                  isWorldOnScreen
+                );
+                if (!found) {
+                  e.coverColliderId = -1;
+                  if (!e.hasOpenBoundPoint) {
+                    this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+                  }
                 }
               }
             }
             e.aiState = 'advance_cover';
-            e.stateTimer = 4.2;
+            e.stateTimer = 3.2;
           } else if (e.reloading || suppressed) {
             e.hasAimLock = false;
             e.aimGlintActive = false;
+            e.heavyAimLocked = false;
             e.telegraphLean = 0;
             if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 3.8) {
               e.aiState = 'cover_duck';
@@ -2442,6 +3969,7 @@ export class EnemyManager {
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
+                  e.heavyAimLocked = false;
                   e.fireCooldown = Math.min(e.fireCooldown, 0.25);
                   e.repositionTimer = 2.5 + Math.random() * 2.0;
                   e.stateTimer = 2.2;
@@ -2455,18 +3983,13 @@ export class EnemyManager {
               }
             }
           } else if (e.aiState === 'cover_duck') {
-            if (e.stateTimer <= 0) {
-              if (lowMorale && distP < 11.0 && e.onScreen) {
-                if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash, isWorldOnScreen)) {
-                  e.aiState = 'fallback';
-                  e.stateTimer = 2.8;
-                } else {
-                  e.stateTimer = 0.4;
-                }
-              } else if (
-                e.squadRole === 'flanker' &&
-                e.repositionTimer <= 0
-              ) {
+            if (forceAdvanceLos) {
+              e.aiState = 'advance_cover';
+              e.coverColliderId = -1;
+              this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
+              e.stateTimer = 2.2;
+            } else if (e.stateTimer <= 0) {
+              if (e.squadRole === 'flanker' && e.repositionTimer <= 0) {
                 e.flankSign = Math.random() < 0.25 ? -e.flankSign : e.flankSign;
                 if (this.findCoverSpot(e, playerX, playerZ, 'flank', spatialHash, isWorldOnScreen)) {
                   e.aiState = 'flank';
@@ -2480,25 +4003,21 @@ export class EnemyManager {
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
+                  e.heavyAimLocked = false;
                   e.isOpeningShot = true;
                   e.repositionTimer = 2.5 + Math.random() * 2.0;
-                  peekingCount++;
                 } else {
                   e.repositionTimer = 2.0;
                 }
-              } else if (
-                e.onScreen &&
-                hasClearLos &&
-                (e.squadRole === 'suppressor' || peekingCount < 2)
-              ) {
+              } else if (e.onScreen && hasClearLos) {
                 e.aiState = 'cover_peek';
                 e.stateTimer = e.squadRole === 'suppressor' ? 2.4 : 2.1;
                 e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
                 e.aimTelegraphTimer = e.aimTelegraphDuration;
                 e.hasAimLock = false;
                 e.aimGlintActive = false;
+                e.heavyAimLocked = false;
                 e.isOpeningShot = true;
-                peekingCount++;
               } else if (distP > 13.8 || !hasClearLos) {
                 const mode = e.squadRole === 'flanker' ? 'flank' : 'advance';
                 if (
@@ -2528,19 +4047,7 @@ export class EnemyManager {
               }
             }
           } else if (e.aiState === 'cover_peek') {
-            if (lowMorale && distP < 11.0 && e.onScreen) {
-              if (e.coverColliderId >= 0) {
-                e.aiState = 'cover_duck';
-                e.stateTimer = 0.65;
-                e.hasAimLock = false;
-                e.aimGlintActive = false;
-              } else if (this.findCoverSpot(e, playerX, playerZ, 'fallback', spatialHash, isWorldOnScreen)) {
-                e.aiState = 'fallback';
-                e.stateTimer = 2.6;
-                e.hasAimLock = false;
-                e.aimGlintActive = false;
-              }
-            } else if ((!e.onScreen || !hasClearLos) && e.lostLosTimer > 0.55) {
+            if ((!e.onScreen || !hasClearLos) && e.lostLosTimer > 0.55) {
               if (
                 e.squadRole === 'flanker' &&
                 e.repositionTimer <= 0 &&
@@ -2564,6 +4071,7 @@ export class EnemyManager {
               }
               e.hasAimLock = false;
               e.aimGlintActive = false;
+              e.heavyAimLocked = false;
             } else if (e.coverColliderId < 0 && e.squadRole === 'flanker' && e.repositionTimer <= 0) {
               e.flankSign = -e.flankSign;
               e.repositionTimer = 2.5 + Math.random() * 2.0;
@@ -2577,6 +4085,7 @@ export class EnemyManager {
               }
               e.hasAimLock = false;
               e.aimGlintActive = false;
+              e.heavyAimLocked = false;
               this.tryTriggerCallout(e, 'flank');
             }
           } else if (e.aiState === 'advance_cover' && e.coverColliderId < 0) {
@@ -2612,21 +4121,30 @@ export class EnemyManager {
         if (
           e.aiState === 'seek_cover' ||
           e.aiState === 'flank' ||
-          e.aiState === 'fallback' ||
           e.aiState === 'advance_cover'
         ) {
           e.aimGlintActive = false;
           e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 10);
           e.aimRaiseAmount += (0.2 - e.aimRaiseAmount) * Math.min(1, dt * 8);
 
-          if (!outsideLeash && (e.reloading || suppressed) && e.coverColliderId < 0) {
-            // Caught without cover while suppressed/reloading: crouch & plant firmly
+          if (!noCoverHunt && !outsideLeash && (e.reloading || suppressed) && e.coverColliderId < 0) {
             e.crouchAmount += (0.84 - e.crouchAmount) * Math.min(1, dt * 10);
             e.planted = true;
           } else {
             e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 9);
 
-            if (e.coverColliderId >= 0) {
+            if (noCoverHunt) {
+              e.sprinting = true;
+              const spd = speeds.sprint;
+              let dx = dirPX;
+              let dz = dirPZ;
+              if (e.avoidTimer > 0) {
+                dx = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+                dz = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+              }
+              targetVx = dx * spd;
+              targetVz = dz * spd;
+            } else if (e.coverColliderId >= 0) {
               const tx = e.waypointX - e.x;
               const tz = e.waypointZ - e.z;
               const tDist = Math.hypot(tx, tz);
@@ -2634,13 +4152,11 @@ export class EnemyManager {
               if (tDist < 0.58 || e.stateTimer <= 0) {
                 e.planted = true;
                 e.repositionTimer = 2.5 + Math.random() * 2.0;
-                if (e.aiState === 'fallback' || e.reloading || suppressed) {
+                if (e.reloading || suppressed) {
                   e.aiState = 'cover_duck';
                   e.stateTimer = e.reloading
                     ? e.reloadTimer + 0.08
-                    : suppressed
-                      ? Math.max(0.55, e.suppression)
-                      : 0.7;
+                    : Math.max(0.55, e.suppression);
                 } else if (e.onScreen && hasClearLos && !outsideLeash) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
@@ -2648,6 +4164,7 @@ export class EnemyManager {
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
+                  e.heavyAimLocked = false;
                   e.isOpeningShot = true;
                 } else {
                   e.aiState = 'cover_duck';
@@ -2667,7 +4184,6 @@ export class EnemyManager {
                 }
               }
             } else {
-              // Commit to a concrete bound destination rather than aimless drifting
               if (!e.hasOpenBoundPoint) {
                 this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
               }
@@ -2689,6 +4205,7 @@ export class EnemyManager {
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
+                  e.heavyAimLocked = false;
                   e.isOpeningShot = true;
                 } else {
                   e.aiThinkTimer = 0;
@@ -2719,6 +4236,7 @@ export class EnemyManager {
           e.yaw = wrapAngle(e.yaw + wrapAngle(faceYaw - e.yaw) * Math.min(1, dt * 11.5));
         } else if (e.aiState === 'cover_duck') {
           e.aimGlintActive = false;
+          e.heavyAimLocked = false;
           e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 12);
           const tx = e.coverSpotX - e.x;
           const tz = e.coverSpotZ - e.z;
@@ -2745,8 +4263,14 @@ export class EnemyManager {
           if (e.reloading || suppressed) {
             e.hasAimLock = false;
             e.aimGlintActive = false;
+            e.heavyAimLocked = false;
             e.telegraphLean = 0;
-            e.aiState = e.coverColliderId >= 0 ? 'cover_duck' : 'seek_cover';
+            if (noCoverHunt) {
+              e.aiState = 'advance_cover';
+              e.coverColliderId = -1;
+            } else {
+              e.aiState = e.coverColliderId >= 0 ? 'cover_duck' : 'seek_cover';
+            }
             e.stateTimer = e.reloading ? e.reloadTimer + 0.08 : Math.max(0.55, e.suppression);
           } else {
             const targetX = e.coverColliderId >= 0 ? e.peekSpotX : e.x;
@@ -2763,11 +4287,13 @@ export class EnemyManager {
               targetVx = (tx / tDist) * speeds.tactical;
               targetVz = (tz / tDist) * speeds.tactical;
             } else {
-              // Feet firmly planted when holding angle, telegraphing, and firing
               e.planted = true;
             }
 
-            const desiredYaw = Math.atan2(dirPX, dirPZ);
+            const desiredYaw =
+              e.archetype === 'heavy' && e.heavyAimLocked
+                ? e.heavyLockedAimYaw
+                : Math.atan2(dirPX, dirPZ);
             e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 12.5));
             e.crouchAmount += (0.1 - e.crouchAmount) * Math.min(1, dt * 12);
 
@@ -2780,13 +4306,23 @@ export class EnemyManager {
                 e.aimRaiseAmount += (1.0 - e.aimRaiseAmount) * Math.min(1, dt * 18);
                 e.telegraphLean += (1.0 - e.telegraphLean) * Math.min(1, dt * 18);
                 if (e.aimTelegraphTimer > 0) {
+                  if (e.archetype === 'heavy' && e.aimTelegraphTimer > 0.20) {
+                    e.heavyLockedAimYaw = Math.atan2(dirPX, dirPZ);
+                    e.heavyAimLocked = false;
+                  }
                   e.aimTelegraphTimer = Math.max(0, e.aimTelegraphTimer - dt);
+                  if (e.archetype === 'heavy' && e.aimTelegraphTimer <= 0.20 && !e.heavyAimLocked) {
+                    e.heavyAimLocked = true;
+                  }
                   const glintWindow = Math.min(0.11, e.aimTelegraphDuration * 0.55);
                   if (e.aimTelegraphTimer > 0 && e.aimTelegraphTimer <= glintWindow && e.muzzleFlashTimer <= 0) {
                     e.aimGlintActive = true;
                     e.aimGlintPhase = 1 - e.aimTelegraphTimer / glintWindow;
                   } else {
                     e.aimGlintActive = false;
+                  }
+                  if (e.aimTelegraphTimer > 0 && e.archetype === 'heavy' && e.muzzleFlashTimer <= 0) {
+                    showHeavyLaser = true;
                   }
                   if (e.aimTelegraphTimer <= 0) {
                     e.hasAimLock = true;
@@ -2796,8 +4332,13 @@ export class EnemyManager {
                   e.aimGlintActive = false;
                 }
               }
+            } else if (e.archetype === 'heavy' && e.heavyAimLocked && e.burstLeft > 0) {
+              // Keep locked burst orientation while firing
+              e.aimRaiseAmount = 1.0;
+              e.telegraphLean = 1.0;
             } else {
               e.aimGlintActive = false;
+              e.heavyAimLocked = false;
               e.telegraphLean += ((steppingToPeek ? 0.25 : 0) - e.telegraphLean) * Math.min(1, dt * 10);
               e.aimRaiseAmount += ((steppingToPeek ? 0.55 : 0.3) - e.aimRaiseAmount) * Math.min(1, dt * 8);
               if (e.lostLosTimer > 0.3) {
@@ -2863,47 +4404,141 @@ export class EnemyManager {
           moveSpeed = 0;
         }
 
-        // Fire ONLY during cover_peek when unsuppressed, loaded, onScreen, clear LOS, telegraph complete
-        if (
+        // Fire ONLY during cover_peek when unsuppressed, loaded, onScreen, telegraph complete (Heavy locked burst finishes even if player dashes out)
+        const canFireShot =
           e.aiState === 'cover_peek' &&
           !e.reloading &&
           !suppressed &&
           e.ammo > 0 &&
           e.onScreen &&
-          hasClearLos &&
+          (hasClearLos || (e.archetype === 'heavy' && e.heavyAimLocked && e.burstLeft > 0)) &&
           e.hasAimLock &&
           e.aimTelegraphTimer <= 0 &&
-          e.fireCooldown <= 0
-        ) {
+          e.fireCooldown <= 0;
+
+        if (canFireShot) {
+          showHeavyLaser = false;
           this.fireEnemyShot(
             e,
-            playerX,
-            playerZ,
-            playerCrouching,
             dirPX,
             dirPZ,
             moveSpeed,
-            world,
             spatialHash,
             fx,
             settings,
-            onPlayerHit
+            noCoverHunt
           );
+        }
+
+        this.applyPose(e, moveSpeed);
+
+        if (e.laserMesh) {
+          if (
+            showHeavyLaser &&
+            e.alive &&
+            !e.finishable &&
+            !e.reloading &&
+            e.suppression <= 0.05 &&
+            e.freezeTimer <= 0 &&
+            e.muzzleFlashTimer <= 0
+          ) {
+            e.gunMesh.updateWorldMatrix(true, true);
+            e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+            const mx = this.tmpMuzzlePos.x;
+            const my = this.tmpMuzzlePos.y;
+            const mz = this.tmpMuzzlePos.z;
+            let lnx = dirPX;
+            let lnz = dirPZ;
+            let maxLaserDist = distP;
+            if (e.heavyAimLocked) {
+              lnx = Math.sin(e.heavyLockedAimYaw);
+              lnz = Math.cos(e.heavyLockedAimYaw);
+              maxLaserDist = 16.5;
+              if (e.laserMat) {
+                e.laserMat.opacity = 0.70 + 0.25 * Math.sin(this.elapsedTime * 55.0 + e.id);
+              }
+            } else {
+              const ldx = playerX - mx;
+              const ldz = playerZ - mz;
+              const rawDist = Math.hypot(ldx, ldz);
+              if (rawDist > 0.1) {
+                lnx = ldx / rawDist;
+                lnz = ldz / rawDist;
+                maxLaserDist = rawDist;
+              }
+              if (e.laserMat) {
+                e.laserMat.opacity = 0.74;
+              }
+            }
+            if (maxLaserDist > 0.1) {
+              const highHit = spatialHash.raycast2D(mx, mz, lnx, lnz, maxLaserDist, -1, true);
+              const laserLen = Math.max(0.1, highHit ? highHit.dist : maxLaserDist);
+              e.laserMesh.position.set(mx + lnx * (laserLen * 0.5), my, mz + lnz * (laserLen * 0.5));
+              e.laserMesh.rotation.set(0, Math.atan2(lnx, lnz), 0);
+              e.laserMesh.scale.set(1, 1, laserLen);
+              e.laserMesh.visible = true;
+            } else {
+              e.laserMesh.visible = false;
+            }
+          } else {
+            e.laserMesh.visible = false;
+          }
         }
       } else {
         e.vx = 0;
         e.vz = 0;
         e.sprinting = false;
+        e.meleeWindupTimer = 0;
+        e.meleeLungeTimer = 0;
+        e.heavyAimLocked = false;
         e.aimGlintActive = false;
+        if (e.laserMesh) e.laserMesh.visible = false;
+        this.applyPose(e, moveSpeed);
       }
-
-      this.applyPose(e, moveSpeed);
     }
+
+    this.stepProjectiles(
+      dt,
+      playerX,
+      playerZ,
+      playerCrouching,
+      playerInvulnerable,
+      world,
+      spatialHash,
+      fx,
+      settings,
+      onPlayerHit,
+      onPerfectDodge,
+      onFriendlyFireKill
+    );
+    this.stepGrenades(
+      dt,
+      playerX,
+      playerZ,
+      playerInvulnerable,
+      world,
+      spatialHash,
+      fx,
+      settings,
+      onPlayerHit,
+      onPerfectDodge,
+      onFriendlyFireKill
+    );
   }
 
   private applyPose(e: EnemyUnit, moveSpeed: number): void {
     e.root.position.set(e.x, 0, e.z);
     e.root.rotation.y = e.yaw;
+
+    if (e.shieldGroup) {
+      if ((e.finishable || e.shieldStaggerTimer > 0) && e.alive) {
+        e.shieldGroup.rotation.y = 1.15;
+        e.shieldGroup.position.set(0.38, 0.42, 0.26);
+      } else {
+        e.shieldGroup.rotation.y = 0;
+        e.shieldGroup.position.set(0, 0.42, 0.44);
+      }
+    }
 
     const strideAmp =
       e.planted || moveSpeed <= 0.1
@@ -2919,7 +4554,18 @@ export class EnemyManager {
 
     e.torsoGroup.position.y = 0.72 - crouchDrop;
 
-    if (e.reloading && e.alive && e.freezeTimer <= 0) {
+    if (e.finishable && e.alive) {
+      e.torsoGroup.rotation.x = 0.42 + e.flinchHunch * 0.3;
+      e.torsoGroup.rotation.y = e.flinchTwist;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.2;
+      e.headMesh.rotation.x = 0.34;
+      e.rightArmGroup.position.y = 0.52;
+      e.rightArmGroup.rotation.x = 0.65;
+      e.rightArmGroup.rotation.y = 0.12;
+      e.leftArmGroup.position.y = 0.52;
+      e.leftArmGroup.rotation.x = 0.55;
+      e.leftArmGroup.rotation.y = -0.12;
+    } else if (e.reloading && e.alive && e.freezeTimer <= 0) {
       const reloadPhase = 1 - e.reloadTimer / Math.max(0.1, e.reloadDuration);
       const magPulse = Math.sin(reloadPhase * Math.PI * 3) * 0.22;
       e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + 0.26;
@@ -2943,6 +4589,39 @@ export class EnemyManager {
       e.leftArmGroup.position.y = 0.54;
       e.leftArmGroup.rotation.x = 0.34 - e.flinchHunch * 0.35;
       e.leftArmGroup.rotation.y = 0;
+    } else if (
+      e.archetype === 'rusher' &&
+      e.meleeWindupTimer > 0 &&
+      e.alive &&
+      e.freezeTimer <= 0
+    ) {
+      const windupFrac = 1 - Math.min(1, e.meleeWindupTimer / 0.25);
+      e.torsoGroup.rotation.x = 0.28 * windupFrac + e.flinchHunch * 0.52;
+      e.torsoGroup.rotation.y = e.flinchTwist - 0.38 * windupFrac;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
+      e.headMesh.rotation.x = -0.18 * windupFrac;
+      e.rightArmGroup.position.y = 0.56 + 0.1 * windupFrac;
+      e.rightArmGroup.rotation.x = -1.48 * windupFrac;
+      e.rightArmGroup.rotation.y = -0.25 * windupFrac;
+      e.leftArmGroup.position.y = 0.56;
+      e.leftArmGroup.rotation.x = 0.35;
+      e.leftArmGroup.rotation.y = 0.2;
+    } else if (
+      e.archetype === 'rusher' &&
+      e.meleeLungeTimer > 0 &&
+      e.alive &&
+      e.freezeTimer <= 0
+    ) {
+      e.torsoGroup.rotation.x = 0.36 + e.flinchHunch * 0.4;
+      e.torsoGroup.rotation.y = e.flinchTwist + 0.28;
+      e.torsoGroup.rotation.z = -e.flinchTwist * 0.2;
+      e.headMesh.rotation.x = -0.14;
+      e.rightArmGroup.position.y = 0.58;
+      e.rightArmGroup.rotation.x = -0.12;
+      e.rightArmGroup.rotation.y = 0.18;
+      e.leftArmGroup.position.y = 0.54;
+      e.leftArmGroup.rotation.x = 0.42;
+      e.leftArmGroup.rotation.y = -0.22;
     } else {
       const lean = e.telegraphLean;
       const sprintPitch = e.sprinting ? 0.15 : 0;
@@ -2976,6 +4655,10 @@ export class EnemyManager {
       e.alive &&
       e.freezeTimer <= 0 &&
       !e.reloading &&
+      !e.finishable &&
+      e.archetype !== 'rusher' &&
+      e.archetype !== 'shield' &&
+      e.archetype !== 'grenadier' &&
       e.suppression <= 0.05 &&
       e.aimGlintActive &&
       !showFlash;
@@ -3020,10 +4703,12 @@ export class EnemyManager {
   }
 
   dispose(): void {
+    this.projMesh.dispose();
     for (const g of this.sharedGeos) g.dispose();
     for (const m of this.sharedMats) m.dispose();
     for (const e of this.enemies) {
       for (const m of e.bodyMats) m.dispose();
+      if (e.laserMat) e.laserMat.dispose();
     }
   }
 }
