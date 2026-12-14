@@ -16,8 +16,9 @@ import {
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
 import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
-type GameState = 'PLAYING' | 'PAUSED' | 'DEAD';
+type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 
+const gameRootEl = document.getElementById('game-root')!;
 const diagDot = document.getElementById('diag-webgl-dot')!;
 const diagWebglText = document.getElementById('diag-webgl-text')!;
 const diagFpsEl = document.getElementById('diag-fps')!;
@@ -26,6 +27,7 @@ const diagErrorEl = document.getElementById('diag-error')!;
 
 const subareaLabelEl = document.getElementById('subarea-label')!;
 const waveLabelEl = document.getElementById('wave-label')!;
+const wavePips = Array.from(document.querySelectorAll<HTMLElement>('#wave-pips .wave-pip'));
 const waveBannerEl = document.getElementById('wave-banner')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
 const coverBadgeEl = document.getElementById('cover-badge')!;
@@ -38,13 +40,25 @@ const reloadFillEl = document.getElementById('reload-bar-fill')!;
 const dashBarFillEl = document.getElementById('dash-bar-fill')!;
 const dashStatusEl = document.getElementById('dash-status')!;
 const cryoPips = Array.from(document.querySelectorAll<HTMLElement>('.cryo-pip'));
+const suppressionFillEl = document.getElementById('suppression-bar-fill')!;
+const suppressionStatusEl = document.getElementById('suppression-status')!;
 const hpValueEl = document.getElementById('hp-value')!;
 const hpBarFillEl = document.getElementById('hp-bar-fill')!;
 const hpContestedFillEl = document.getElementById('hp-contested-fill')!;
 const damageVignetteEl = document.getElementById('damage-vignette')!;
 const calloutLayerEl = document.getElementById('callout-layer')!;
 const finisherPromptEl = document.getElementById('finisher-prompt')!;
-const deathOverlayEl = document.getElementById('death-overlay')!;
+const mainMenuOverlayEl = document.getElementById('main-menu-overlay')!;
+const btnPlayGameEl = document.getElementById('btn-play-game')!;
+const endScreenOverlayEl = document.getElementById('end-screen-overlay')!;
+const endScreenTitleEl = document.getElementById('end-screen-title')!;
+const endScreenSubtitleEl = document.getElementById('end-screen-subtitle')!;
+const statTimeEl = document.getElementById('stat-time')!;
+const statKillsEl = document.getElementById('stat-kills')!;
+const statExecutionsEl = document.getElementById('stat-executions')!;
+const statWavesEl = document.getElementById('stat-waves')!;
+const btnRetryGameEl = document.getElementById('btn-retry-game')!;
+const btnMainMenuEl = document.getElementById('btn-main-menu')!;
 
 let finisherPromptVisible = false;
 let finisherPromptInRange = false;
@@ -127,14 +141,67 @@ let currentSeed = 20261211;
 let builtWorld!: BuiltWorld;
 let enemyMgr!: EnemyManager;
 let player!: PlayerController;
-let gameState: GameState = 'PLAYING';
+let gameState: GameState = 'MAIN_MENU';
 let playerMaxHp = 100;
 let damageVignetteOpacity = 0;
 let lastVignetteOpacity = -1;
+let lastVignetteHpKey = -1;
 let hitMarkerTimer = 0;
 let hitMarkerKind: HitMarkerKind = 'normal';
 let reticleGoldFlashTimer = 0;
 let hitstopTimer = 0;
+
+function syncVignetteTheme(hpFrac: number): void {
+  const key = Math.max(0, Math.min(100, Math.round(hpFrac * 100)));
+  if (key === lastVignetteHpKey) return;
+  lastVignetteHpKey = key;
+
+  const t = Math.max(0, Math.min(1, (0.65 - hpFrac) / 0.65));
+  let r: number;
+  let g: number;
+  let b: number;
+  let rimR: number;
+  let rimG: number;
+  let rimB: number;
+  let edgeA: number;
+  let midA: number;
+  let rimA: number;
+
+  if (t < 0.5) {
+    const u = t * 2;
+    r = Math.round(162 + (150 - 162) * u);
+    g = Math.round(184 + (74 - 184) * u);
+    b = Math.round(202 + (58 - 202) * u);
+    rimR = Math.round(212 + (166 - 212) * u);
+    rimG = Math.round(224 + (86 - 224) * u);
+    rimB = Math.round(234 + (68 - 234) * u);
+    edgeA = 0.55 + 0.17 * u;
+    midA = 0.24 + 0.1 * u;
+    rimA = 0.42 - 0.06 * u;
+  } else {
+    const u = (t - 0.5) * 2;
+    r = Math.round(150 + (175 - 150) * u);
+    g = Math.round(74 + (18 - 74) * u);
+    b = Math.round(58 + (22 - 58) * u);
+    rimR = Math.round(166 + (185 - 166) * u);
+    rimG = Math.round(86 + (22 - 86) * u);
+    rimB = Math.round(68 + (26 - 68) * u);
+    edgeA = 0.72 + 0.16 * u;
+    midA = 0.34 + 0.1 * u;
+    rimA = 0.36 + 0.12 * u;
+  }
+
+  const st = damageVignetteEl.style;
+  st.setProperty('--vig-r', String(r));
+  st.setProperty('--vig-g', String(g));
+  st.setProperty('--vig-b', String(b));
+  st.setProperty('--vig-mid-a', midA.toFixed(3));
+  st.setProperty('--vig-edge-a', edgeA.toFixed(3));
+  st.setProperty('--vig-rim-r', String(rimR));
+  st.setProperty('--vig-rim-g', String(rimG));
+  st.setProperty('--vig-rim-b', String(rimB));
+  st.setProperty('--vig-rim-a', rimA.toFixed(3));
+}
 
 function triggerHitMarker(kind: HitMarkerKind): void {
   if (
@@ -153,18 +220,30 @@ function triggerHitstop(duration = 0.03): void {
 
 const combatFeedback: CombatFeedback = {
   onHitMarker: (kind) => triggerHitMarker(kind),
-  onHitstop: (duration) => triggerHitstop(duration)
+  onHitstop: (duration) => triggerHitstop(duration),
+  onKill: (count) => {
+    if (gameState === 'PLAYING' && count > 0) {
+      runKills += count;
+    }
+  }
 };
 
-// Staged street-by-street wave state
+// Strictly 4-wave timed spawn architecture & run statistics
 type WaveUnitSpec = { archetype: EnemyArchetype; street: 0 | 1 | 2 };
+type TimedSpawnEntry = { delay: number; units: WaveUnitSpec[] };
 let currentWave = 1;
 let betweenWaveTimer = 0;
 let lastIntermissionSec = -1;
 let waveBannerTimer = 0;
-let pendingSubWaveUnits: WaveUnitSpec[] = [];
-let subWaveTimer = 0;
-let subWaveBSpawned = true;
+let waveQueue: TimedSpawnEntry[] = [];
+let waveSpawnTimer = 0;
+let wavePendingSpawns = 0;
+let sandboxWaveHold = false;
+let sandboxStreetCursor = 0;
+let runTimeSeconds = 0;
+let runKills = 0;
+let runExecutions = 0;
+let wavesCleared = 0;
 
 function showWaveBanner(text: string, duration = 3.2): void {
   waveBannerEl.textContent = text;
@@ -425,72 +504,143 @@ function spawnUnitBatch(units: WaveUnitSpec[]): void {
       hasCover: false,
       startAlerted: true
     };
-    enemyMgr.spawnWaveUnit(spawn, player.x, player.z);
+    enemyMgr.spawnWaveUnit(spawn, player.x, player.z, settings);
   }
 }
 
-function spawnWave(waveNum: number): void {
-  currentWave = waveNum;
+function countWavePendingSpawns(): number {
+  let sum = 0;
+  for (let i = 0; i < waveQueue.length; i++) {
+    sum += waveQueue[i].units.length;
+  }
+  return sum;
+}
 
-  const subA: WaveUnitSpec[] = [];
-  const subB: WaveUnitSpec[] = [];
+function stepWaveSpawner(dt: number): void {
+  if (waveQueue.length === 0) {
+    wavePendingSpawns = 0;
+    return;
+  }
+  waveSpawnTimer -= dt;
+  while (waveQueue.length > 0 && waveSpawnTimer <= 0) {
+    const entry = waveQueue.shift()!;
+    wavePendingSpawns = Math.max(0, wavePendingSpawns - entry.units.length);
+    spawnUnitBatch(entry.units);
+    if (waveQueue.length > 0) {
+      waveSpawnTimer += waveQueue[0].delay;
+    } else {
+      waveSpawnTimer = 0;
+    }
+  }
+}
 
-  if (waveNum === 1) {
-    for (let i = 0; i < 6; i++) subA.push({ archetype: 'rusher', street: 0 });
-    for (let i = 0; i < 3; i++) subA.push({ archetype: 'trooper', street: 0 });
-    for (let i = 0; i < 5; i++) subB.push({ archetype: 'rusher', street: 0 });
-    subB.push({ archetype: 'shield', street: 0 });
-    for (let i = 0; i < 2; i++) subB.push({ archetype: 'trooper', street: 0 });
-    showWaveBanner('WAVE 1 · VOKIEČIŲ G.');
-  } else if (waveNum === 2) {
-    let cursor = 0;
-    for (let i = 0; i < 7; i++) {
-      subA.push({ archetype: 'rusher', street: (cursor++ % 2) as 0 | 1 });
-    }
-    for (let i = 0; i < 3; i++) {
-      subA.push({ archetype: 'trooper', street: (cursor++ % 2) as 0 | 1 });
-    }
-    subA.push({ archetype: 'shield', street: (cursor++ % 2) as 0 | 1 });
+function startWave(waveNum: number): void {
+  if (waveNum > 4) {
+    wavesCleared = 4;
+    enterEndState('VICTORY');
+    return;
+  }
+  currentWave = Math.max(1, waveNum);
+  sandboxWaveHold = false;
+  waveQueue = [];
 
-    for (let i = 0; i < 6; i++) subB.push({ archetype: 'rusher', street: 1 });
-    subB.push({ archetype: 'heavy', street: 1 });
-    subB.push({ archetype: 'grenadier', street: 1 });
-    showWaveBanner('WAVE 2 · VOKIEČIŲ G. + DIDŽIOJI G.');
-  } else {
-    const rushers = Math.min(11, 7 + (waveNum - 2) * 2);
-    const troopers = Math.min(7, 4 + (waveNum - 2));
-    const eliteCount = Math.min(4, 2 + Math.floor((waveNum - 2) * 0.7));
-    const eliteOrder: EnemyArchetype[] = ['shield', 'heavy', 'grenadier', 'shield'];
-
-    const allUnits: WaveUnitSpec[] = [];
-    let cursor = 0;
-    for (let i = 0; i < rushers; i++) {
-      allUnits.push({ archetype: 'rusher', street: (cursor++ % 3) as 0 | 1 | 2 });
-    }
-    for (let i = 0; i < troopers; i++) {
-      allUnits.push({ archetype: 'trooper', street: (cursor++ % 3) as 0 | 1 | 2 });
-    }
-    for (let i = 0; i < eliteCount; i++) {
-      allUnits.push({
-        archetype: eliteOrder[i % eliteOrder.length],
-        street: (cursor++ % 3) as 0 | 1 | 2
+  if (currentWave === 1) {
+    // Wave 1: 12 Rushers total, 1 every 1.5s alternating Streets 0 & 1
+    for (let i = 0; i < 12; i++) {
+      waveQueue.push({
+        delay: i === 0 ? 0 : 1.5,
+        units: [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }]
       });
     }
-
-    for (let i = 0; i < allUnits.length; i++) {
-      if (i % 2 === 0) subA.push(allUnits[i]);
-      else subB.push(allUnits[i]);
+    showWaveBanner('WAVE 1/4 · THE FIRST SWARM');
+  } else if (currentWave === 2) {
+    // Wave 2: 24 Rushers total, 2 simultaneously every 1.5s across Streets 0, 1 & 2
+    for (let i = 0; i < 12; i++) {
+      const sA = (i % 3) as 0 | 1 | 2;
+      const sB = ((i + 1) % 3) as 0 | 1 | 2;
+      waveQueue.push({
+        delay: i === 0 ? 0 : 1.5,
+        units: [
+          { archetype: 'rusher', street: sA },
+          { archetype: 'rusher', street: sB }
+        ]
+      });
     }
-    showWaveBanner(`WAVE ${waveNum} · ALL 3 STREETS ACTIVE`);
+    showWaveBanner('WAVE 2/4 · ESCALATED PRESSURE');
+  } else if (currentWave === 3) {
+    // Wave 3: 16 Rushers + 2 Riot Shields (Shields at t=0s and t=9.0s frontally; continuous 1.5s Rushers with 2-packs midway)
+    waveQueue.push({
+      delay: 0,
+      units: [
+        { archetype: 'shield', street: 0 },
+        { archetype: 'rusher', street: 1 }
+      ]
+    });
+    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
+    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
+    waveQueue.push({
+      delay: 1.5,
+      units: [
+        { archetype: 'rusher', street: 1 },
+        { archetype: 'rusher', street: 2 }
+      ]
+    });
+    waveQueue.push({
+      delay: 1.5,
+      units: [
+        { archetype: 'rusher', street: 0 },
+        { archetype: 'rusher', street: 1 }
+      ]
+    });
+    waveQueue.push({
+      delay: 1.5,
+      units: [
+        { archetype: 'rusher', street: 2 },
+        { archetype: 'rusher', street: 0 }
+      ]
+    });
+    waveQueue.push({
+      delay: 1.5,
+      units: [
+        { archetype: 'shield', street: 1 },
+        { archetype: 'rusher', street: 0 },
+        { archetype: 'rusher', street: 2 }
+      ]
+    });
+    waveQueue.push({
+      delay: 1.5,
+      units: [
+        { archetype: 'rusher', street: 1 },
+        { archetype: 'rusher', street: 2 }
+      ]
+    });
+    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
+    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 1 }] });
+    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
+    showWaveBanner('WAVE 3/4 · ENTER THE RIOT SHIELDS');
+  } else {
+    // Wave 4 (Final Wave): 3 Riot Shields + 1 Heavy, ZERO Rushers
+    waveQueue.push({
+      delay: 0,
+      units: [
+        { archetype: 'shield', street: 0 },
+        { archetype: 'shield', street: 1 },
+        { archetype: 'heavy', street: 2 }
+      ]
+    });
+    waveQueue.push({
+      delay: 4.0,
+      units: [{ archetype: 'shield', street: 0 }]
+    });
+    showWaveBanner('WAVE 4/4 · THE HEAVY SUPPRESSOR');
   }
 
-  pendingSubWaveUnits = subB;
-  subWaveTimer = 7.0;
-  subWaveBSpawned = subB.length === 0;
-  spawnUnitBatch(subA);
+  wavePendingSpawns = countWavePendingSpawns();
+  waveSpawnTimer = waveQueue.length > 0 ? waveQueue[0].delay : 0;
+  stepWaveSpawner(0);
 }
 
-function buildOrRebuildWorld(seed: number): void {
+function buildOrRebuildWorld(seed: number, startCombat = true): void {
   if (builtWorld) {
     pixelRenderer.scene.remove(builtWorld.group);
     builtWorld.dispose();
@@ -529,30 +679,43 @@ function buildOrRebuildWorld(seed: number): void {
     player.hp = playerMaxHp;
   }
 
+  currentWave = 1;
   betweenWaveTimer = 0;
   lastIntermissionSec = -1;
-  pendingSubWaveUnits = [];
-  subWaveTimer = 0;
-  subWaveBSpawned = true;
+  waveQueue = [];
+  waveSpawnTimer = 0;
+  wavePendingSpawns = 0;
+  sandboxWaveHold = false;
   hitMarkerTimer = 0;
   reticleGoldFlashTimer = 0;
   hitstopTimer = 0;
+  runTimeSeconds = 0;
+  runKills = 0;
+  runExecutions = 0;
+  wavesCleared = 0;
   pixelRenderer.snapFocus(player.x, player.z);
-  spawnWave(1);
+  if (startCombat) {
+    startWave(1);
+  } else {
+    waveBannerEl.classList.add('hidden');
+    waveBannerTimer = 0;
+  }
   damageVignetteOpacity = 0;
   lastVignetteOpacity = 0;
+  lastVignetteHpKey = -1;
+  syncVignetteTheme(1);
   damageVignetteEl.style.opacity = '0';
-  deathOverlayEl.classList.add('hidden');
-  if (gameState === 'DEAD') {
+  endScreenOverlayEl.classList.add('hidden');
+  if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     gameState = 'PLAYING';
   }
 }
 
-buildOrRebuildWorld(currentSeed);
+buildOrRebuildWorld(currentSeed, false);
 
-function regenerateMap(): void {
+function regenerateMap(startCombat = true): void {
   currentSeed = ((currentSeed * 1664525 + 1013904223) >>> 0) || 1337;
-  buildOrRebuildWorld(currentSeed);
+  buildOrRebuildWorld(currentSeed, startCombat);
 }
 
 const settingsUI = new SettingsUI(settings, {
@@ -561,17 +724,75 @@ const settingsUI = new SettingsUI(settings, {
       builtWorld.updateGrassDensity(settings.dirtGrassDensity);
     } else if (key === 'renderHeight') {
       pixelRenderer.setRenderHeight(settings.renderHeight);
+    } else if (key === 'rusherHp') {
+      enemyMgr.syncRusherHp(settings.rusherHp);
     } else if (needsRegen) {
-      buildOrRebuildWorld(currentSeed);
+      buildOrRebuildWorld(currentSeed, gameState === 'PLAYING' || gameState === 'PAUSED');
     }
   },
   onRegenerateMap: () => {
-    regenerateMap();
+    regenerateMap(gameState === 'PLAYING' || gameState === 'PAUSED');
   },
   onReset: () => {
     builtWorld.updateGrassDensity(settings.dirtGrassDensity);
     pixelRenderer.setRenderHeight(settings.renderHeight);
-    buildOrRebuildWorld(currentSeed);
+    buildOrRebuildWorld(currentSeed, gameState === 'PLAYING' || gameState === 'PAUSED');
+  },
+  onSandboxSpawn: (archetype, count) => {
+    const units: WaveUnitSpec[] = [];
+    for (let i = 0; i < count; i++) {
+      units.push({
+        archetype,
+        street: (sandboxStreetCursor++ % 3) as 0 | 1 | 2
+      });
+    }
+    betweenWaveTimer = 0;
+    lastIntermissionSec = -1;
+    spawnUnitBatch(units);
+    updateHudAndReticle();
+    exposeDebugState();
+  },
+  onSandboxNextWave: () => {
+    enemyMgr.clearAllLiving();
+    waveQueue = [];
+    waveSpawnTimer = 0;
+    wavePendingSpawns = 0;
+    betweenWaveTimer = 0;
+    lastIntermissionSec = -1;
+    const nextWave = currentWave >= 4 ? 1 : currentWave + 1;
+    wavesCleared = Math.max(0, nextWave - 1);
+    startWave(nextWave);
+    updateHudAndReticle();
+    exposeDebugState();
+  },
+  onSandboxClearAll: () => {
+    enemyMgr.clearAllLiving();
+    waveQueue = [];
+    waveSpawnTimer = 0;
+    wavePendingSpawns = 0;
+    betweenWaveTimer = 0;
+    lastIntermissionSec = -1;
+    sandboxWaveHold = true;
+    showWaveBanner('ARENA CLEARED · SANDBOX READY', 2.4);
+    updateHudAndReticle();
+    exposeDebugState();
+  },
+  onSandboxHeal: () => {
+    player.hp = playerMaxHp;
+    player.contestedHp = 0;
+    player.contestedDecayDelay = 0;
+    player.suppression = 0;
+    player.suppressionHoldTimer = 0;
+    damageVignetteOpacity = 0;
+    lastVignetteOpacity = -1;
+    lastVignetteHpKey = -1;
+    damageVignetteEl.style.opacity = '0';
+    endScreenOverlayEl.classList.add('hidden');
+    if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
+      gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
+    }
+    updateHudAndReticle();
+    exposeDebugState();
   }
 });
 
@@ -603,34 +824,115 @@ let debugStateAccum = 0.25;
 const barrelScreen = { x: 0, y: 0 };
 const finisherLungeOut = { x: 0, z: 0 };
 
-function syncGameState(): void {
-  if (gameState !== 'DEAD') {
-    gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
-  }
+function syncOverlayUi(): void {
+  const onMenu = gameState === 'MAIN_MENU';
+  const onEnd = gameState === 'GAME_OVER' || gameState === 'VICTORY';
+  mainMenuOverlayEl.classList.toggle('hidden', !onMenu);
+  endScreenOverlayEl.classList.toggle('hidden', !onEnd);
+  gameRootEl.classList.toggle('menu-open', onMenu || onEnd);
 }
 
-function enterDeadState(): void {
-  if (gameState === 'DEAD') return;
-  gameState = 'DEAD';
+function syncGameState(): void {
+  if (gameState === 'PLAYING' || gameState === 'PAUSED') {
+    gameState = settingsUI.isOpen ? 'PAUSED' : 'PLAYING';
+  }
+  syncOverlayUi();
+}
+
+function formatRunTime(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
+  if (gameState === result) return;
+  gameState = result;
   leftMouseDown = false;
   keys.clear();
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
   hideAllCallouts();
-  deathOverlayEl.classList.remove('hidden');
+  waveBannerEl.classList.add('hidden');
+  waveBannerTimer = 0;
+
+  if (result === 'VICTORY') {
+    wavesCleared = 4;
+    endScreenTitleEl.textContent = 'VICTORY // SQUARE SECURED';
+    endScreenTitleEl.classList.add('victory');
+    endScreenTitleEl.classList.remove('gameover');
+    endScreenSubtitleEl.textContent = 'ALL 4 WAVES NEUTRALIZED';
+  } else {
+    endScreenTitleEl.textContent = 'GAME OVER // DOWN';
+    endScreenTitleEl.classList.remove('victory');
+    endScreenTitleEl.classList.add('gameover');
+    endScreenSubtitleEl.textContent = `FELL ON WAVE ${Math.max(1, Math.min(4, currentWave))} OF 4`;
+  }
+
+  statTimeEl.textContent = formatRunTime(runTimeSeconds);
+  statKillsEl.textContent = String(runKills);
+  statExecutionsEl.textContent = String(runExecutions);
+  statWavesEl.textContent = `${Math.max(0, Math.min(4, wavesCleared))} / 4`;
+
+  syncOverlayUi();
+  updateHudAndReticle();
   debugStateAccum = 0;
   exposeDebugState();
 }
 
-function restartSession(): void {
+function startNewRun(): void {
   keys.clear();
   leftMouseDown = false;
-  buildOrRebuildWorld(currentSeed);
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  runTimeSeconds = 0;
+  runKills = 0;
+  runExecutions = 0;
+  wavesCleared = 0;
   gameState = 'PLAYING';
+  buildOrRebuildWorld(currentSeed, true);
+  syncOverlayUi();
+  updateHudAndReticle();
   debugStateAccum = 0;
   exposeDebugState();
 }
+
+function returnToMainMenu(): void {
+  keys.clear();
+  leftMouseDown = false;
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  runTimeSeconds = 0;
+  runKills = 0;
+  runExecutions = 0;
+  wavesCleared = 0;
+  gameState = 'MAIN_MENU';
+  buildOrRebuildWorld(currentSeed, false);
+  waveBannerEl.classList.add('hidden');
+  waveBannerTimer = 0;
+  syncOverlayUi();
+  updateHudAndReticle();
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+btnPlayGameEl.addEventListener('click', () => {
+  startNewRun();
+});
+
+btnRetryGameEl.addEventListener('click', () => {
+  startNewRun();
+});
+
+btnMainMenuEl.addEventListener('click', () => {
+  returnToMainMenu();
+});
+
+syncOverlayUi();
 
 function updateCursorDotPos(): void {
   barrelMarkerEl.style.left = `${mouseScreenX}px`;
@@ -673,10 +975,13 @@ window.addEventListener('wheel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   const code = e.code;
-  if (gameState === 'DEAD') {
+  if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
       e.preventDefault();
-      restartSession();
+      startNewRun();
+    } else if (code === 'Escape' && !e.repeat) {
+      e.preventDefault();
+      returnToMainMenu();
     }
     return;
   }
@@ -693,7 +998,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'KeyN') {
-    regenerateMap();
+    regenerateMap(gameState === 'PLAYING' || gameState === 'PAUSED');
     return;
   }
   syncGameState();
@@ -706,7 +1011,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if ((code === 'KeyF' || code === 'ShiftLeft') && !e.repeat) {
+  if ((code === 'KeyF' || code === 'ShiftLeft' || code === 'ShiftRight') && !e.repeat) {
     player.triggerShove(
       enemyMgr,
       builtWorld.spatialHash,
@@ -756,6 +1061,8 @@ window.addEventListener('keydown', (e) => {
       player.contestedHp = 0;
       player.contestedDecayDelay = 0;
       player.refillActiveMagazine(settings);
+      runExecutions++;
+      runKills++;
       if (res.isElite) {
         player.grantFinisherFragCharge();
       } else {
@@ -848,6 +1155,22 @@ function updateHudAndReticle(): void {
     coverBadgeEl.classList.add('hidden');
   }
 
+  // Suppression meter (directly above HP bar)
+  const supPct = Math.max(0, Math.min(100, player.suppression));
+  const supHigh = supPct >= 50;
+  suppressionFillEl.style.width = `${supPct.toFixed(1)}%`;
+  suppressionFillEl.classList.toggle('high', supHigh);
+  suppressionStatusEl.classList.toggle('high', supHigh);
+  if (supHigh) {
+    suppressionStatusEl.textContent = 'SUPPRESSED';
+  } else if (player.inCoverForSuppression || player.manualCrouch) {
+    suppressionStatusEl.textContent = supPct > 1 ? 'RECOVERING' : 'IN COVER';
+  } else if (supPct > 1) {
+    suppressionStatusEl.textContent = `${Math.round(supPct)}%`;
+  } else {
+    suppressionStatusEl.textContent = 'CLEAR';
+  }
+
   // Health bar, contested health & damage vignette
   const clampedHp = Math.max(0, Math.min(playerMaxHp, player.hp));
   const clampedContested = Math.max(0, Math.min(playerMaxHp - clampedHp, player.contestedHp));
@@ -863,9 +1186,20 @@ function updateHudAndReticle(): void {
   hpBarFillEl.classList.toggle('mid', hpMid);
   hpBarFillEl.classList.toggle('low', hpLow);
 
-  if (damageVignetteOpacity !== lastVignetteOpacity) {
-    lastVignetteOpacity = damageVignetteOpacity;
-    damageVignetteEl.style.opacity = damageVignetteOpacity.toFixed(3);
+  syncVignetteTheme(hpFrac);
+  let finalVignetteOpacity = Math.min(0.96, damageVignetteOpacity);
+  if (gameState === 'PLAYING' && hpFrac < 0.35) {
+    const lowIntensity = Math.min(1, (0.35 - hpFrac) / 0.35);
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0042);
+    const lowBase = Math.min(
+      0.68,
+      (0.22 + lowIntensity * 0.14 + pulse * 0.08) * settings.hitVignetteStrength
+    );
+    finalVignetteOpacity = Math.min(0.96, Math.max(finalVignetteOpacity, lowBase));
+  }
+  if (Math.abs(finalVignetteOpacity - lastVignetteOpacity) > 0.003) {
+    lastVignetteOpacity = finalVignetteOpacity;
+    damageVignetteEl.style.opacity = finalVignetteOpacity.toFixed(3);
   }
 
   // Dynamic reticle spread brackets + empowered Perfect Dodge glow + hit-markers
@@ -892,7 +1226,11 @@ function updateHudAndReticle(): void {
   // Unified spread reticle at projected barrel aim point + subtle cursor dot
   if (gameState === 'PLAYING') {
     const aimDist = Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z);
-    const bp = player.getBarrelPointAtDistance(aimDist);
+    const maxEffRange =
+      player.weapon === 'pistol'
+        ? Math.max(6.0, settings.shotgunEffectiveRange)
+        : Math.max(12.0, settings.rifleEffectiveRange);
+    const bp = player.getBarrelPointAtDistance(aimDist, maxEffRange);
     pixelRenderer.worldToScreen(bp.x, bp.y, bp.z, barrelScreen);
     reticleSvg.style.display = 'block';
     reticleSvg.style.left = `${barrelScreen.x}px`;
@@ -903,15 +1241,23 @@ function updateHudAndReticle(): void {
     barrelMarkerEl.style.display = 'none';
   }
 
-  // Sub-area name, wave & remaining hostiles
+  // Sub-area name, 4-wave indicator + pips & remaining hostiles
   const g = builtWorld.grid;
   const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
   const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
   const cIdx = gz * g.gridSize + gx;
   const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
   subareaLabelEl.textContent = SUBAREA_NAMES[subId];
-  waveLabelEl.textContent = `WAVE ${currentWave}`;
-  enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + pendingSubWaveUnits.length}`;
+  const displayWave = Math.max(1, Math.min(4, currentWave));
+  waveLabelEl.textContent = `WAVE ${displayWave}/4`;
+  for (let i = 0; i < wavePips.length; i++) {
+    const wNum = i + 1;
+    const isCleared = wNum <= wavesCleared || gameState === 'VICTORY';
+    const isActive = !isCleared && wNum === displayWave;
+    wavePips[i].classList.toggle('cleared', isCleared);
+    wavePips[i].classList.toggle('active', isActive);
+  }
+  enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + wavePendingSpawns}`;
 }
 
 function updateEnemyCallouts(): void {
@@ -985,7 +1331,7 @@ function updateEnemyCallouts(): void {
       const sx = Math.max(36, Math.min(vw - 36, Math.round(calloutScreen.x)));
       const sy = Math.max(24, Math.min(vh - 24, Math.round(calloutScreen.y - 8)));
       finisherPromptEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
-      const inRange = bestFinDistSq <= 3.2 * 3.2;
+      const inRange = bestFinDistSq <= 4.0 * 4.0;
       if (inRange !== finisherPromptInRange) {
         finisherPromptInRange = inRange;
         finisherPromptEl.classList.toggle('in-range', inRange);
@@ -1056,6 +1402,7 @@ function exposeDebugState(): void {
     seed: g.seed,
     fps: Math.round(currentFps),
     wave: currentWave,
+    wavePendingSpawns,
     betweenWaveTimer: Number(betweenWaveTimer.toFixed(1)),
     carsTotal: g.cars.length,
     carsHeadlightsOn: headlightsOnCount,
@@ -1067,11 +1414,18 @@ function exposeDebugState(): void {
       z: Number(player.z.toFixed(2)),
       hp: Math.round(player.hp),
       contestedHp: Math.round(player.contestedHp),
+      suppression: Math.round(player.suppression),
       weapon: player.weapon,
       ammo: player.ammo[player.weapon],
       dashCooldownTimer: Number(player.dashCooldownTimer.toFixed(2)),
       dashActive: player.dashTimer > 0,
       invulnerable: player.isInvulnerable()
+    },
+    run: {
+      timeSeconds: Number(runTimeSeconds.toFixed(1)),
+      kills: runKills,
+      executions: runExecutions,
+      wavesCleared
     },
     enemies: {
       total: list.length,
@@ -1091,7 +1445,20 @@ function exposeDebugState(): void {
     },
     settings: {
       arenaSize: settings.arenaSize,
-      dashCooldown: settings.dashCooldown
+      dashCooldown: settings.dashCooldown,
+      playerMoveSpeed: settings.playerMoveSpeed,
+      firingSpeedMul: settings.firingSpeedMul,
+      shotgunEffectiveRange: settings.shotgunEffectiveRange,
+      rifleEffectiveRange: settings.rifleEffectiveRange,
+      groundSpreadScale: settings.groundSpreadScale,
+      rusherSpeed: settings.rusherSpeed,
+      enemyProjectileSpeedMul: settings.enemyProjectileSpeedMul,
+      rifleFireInterval: settings.rifleFireInterval,
+      impactForceMul: settings.impactForceMul,
+      hitVignetteStrength: settings.hitVignetteStrength,
+      rusherHp: settings.rusherHp,
+      shieldHeatCapacity: settings.shieldHeatCapacity,
+      shieldRestDuration: settings.shieldRestDuration
     },
     fxActive: fx.getActiveCount(),
     gameState,
@@ -1113,23 +1480,42 @@ function applyPlayerDamage(
   const applied = prevHp - player.hp;
   player.contestedHp = Math.min(playerMaxHp - player.hp, player.contestedHp + applied);
   player.contestedDecayDelay = 2.6;
+  player.triggerHitFlinch(dirX, dirZ);
+
+  const hpFrac = playerMaxHp > 0 ? player.hp / playerMaxHp : 0;
+  syncVignetteTheme(hpFrac);
   damageVignetteOpacity = Math.min(
-    0.95,
-    damageVignetteOpacity + Math.max(0.38, Math.min(0.65, damage * 0.025))
+    0.96,
+    damageVignetteOpacity +
+      Math.max(0.42, Math.min(0.7, damage * 0.028)) * settings.hitVignetteStrength
   );
   pixelRenderer.addDirectionalKick(dirX, dirZ, kickStrength);
-  fx.spawnBloodSplatter(
-    player.x,
-    1.12 - player.crouchAmount * 0.28,
-    player.z,
-    dirX,
-    dirZ,
-    damage >= 24 ? 1.25 : 0.95
-  );
+
+  const impactY = 1.12 - player.crouchAmount * 0.28;
+  if (hpFrac > 0.45) {
+    fx.spawnChipBurst(player.x, impactY, player.z, -dirX, -dirZ, 8, 0xd4e2ec, 1.15);
+    fx.triggerPointLight(player.x, 1.15, player.z, 0xc8dce8, 3.2, 0.045);
+    if (hpFrac <= 0.65) {
+      fx.spawnBloodSplatter(player.x, impactY, player.z, dirX, dirZ, 0.6);
+    }
+  } else {
+    if (hpFrac > 0.2) {
+      fx.spawnChipBurst(player.x, impactY, player.z, -dirX, -dirZ, 4, 0xd4e2ec, 1.0);
+    }
+    fx.spawnBloodSplatter(
+      player.x,
+      impactY,
+      player.z,
+      dirX,
+      dirZ,
+      damage >= 24 ? 1.25 : 0.95
+    );
+  }
+
   if (player.hp <= 0) {
     player.contestedHp = 0;
     player.contestedDecayDelay = 0;
-    enterDeadState();
+    enterEndState('GAME_OVER');
   }
 }
 
@@ -1156,6 +1542,9 @@ function handleFragDetonation(cx: number, cz: number, _radius: number): void {
 
   if (res.killCount > 0) {
     player.recordKills(res.killCount);
+    if (gameState === 'PLAYING') {
+      runKills += res.killCount;
+    }
     triggerHitMarker('kill');
   } else if (res.hitCount > 0) {
     triggerHitMarker('normal');
@@ -1233,6 +1622,9 @@ function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: numb
   );
   if (expRes.killCount > 0) {
     player.recordKills(expRes.killCount);
+    if (gameState === 'PLAYING') {
+      runKills += expRes.killCount;
+    }
     triggerHitMarker('kill');
   } else if (expRes.hitCount > 0) {
     triggerHitMarker('normal');
@@ -1391,35 +1783,27 @@ function tick(now: number): void {
       hitstopTimer = Math.max(0, hitstopTimer - dt);
       pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
     } else {
-      // Sub-wave B spawns after 7.0s or when living enemies drop to <= 2
-      if (!subWaveBSpawned) {
-        subWaveTimer -= dt;
-        if (subWaveTimer <= 0 || enemyMgr.getLivingCount() <= 2) {
-          subWaveBSpawned = true;
-          subWaveTimer = 0;
-          if (pendingSubWaveUnits.length > 0) {
-            const batch = pendingSubWaveUnits;
-            pendingSubWaveUnits = [];
-            spawnUnitBatch(batch);
-            showWaveBanner(`WAVE ${currentWave} · REINFORCEMENTS INBOUND`, 2.4);
-          }
-        }
-      }
+      runTimeSeconds += dt;
+      stepWaveSpawner(dt);
 
-      // Wave banner fadeout & 12-second between-wave intermission countdown
-      if (subWaveBSpawned && enemyMgr.getLivingCount() === 0) {
-        if (betweenWaveTimer <= 0) {
-          betweenWaveTimer = 12.0;
-          lastIntermissionSec = 12;
+      // Wave banner fadeout, 3.5-second between-wave intermission, or Wave 4 Victory
+      if (!sandboxWaveHold && waveQueue.length === 0 && wavePendingSpawns === 0 && enemyMgr.getLivingCount() === 0) {
+        if (currentWave >= 4) {
+          wavesCleared = 4;
+          enterEndState('VICTORY');
+        } else if (betweenWaveTimer <= 0) {
+          wavesCleared = Math.max(wavesCleared, currentWave);
+          betweenWaveTimer = 3.5;
+          lastIntermissionSec = Math.ceil(betweenWaveTimer);
           waveBannerTimer = 0;
-          waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN 12s`;
+          waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
           waveBannerEl.classList.remove('hidden');
         } else {
           betweenWaveTimer -= dt;
           if (betweenWaveTimer <= 0) {
             betweenWaveTimer = 0;
             lastIntermissionSec = -1;
-            spawnWave(currentWave + 1);
+            startWave(currentWave + 1);
           } else {
             const secs = Math.max(1, Math.ceil(betweenWaveTimer));
             if (secs !== lastIntermissionSec) {
@@ -1436,66 +1820,74 @@ function tick(now: number): void {
         }
       }
 
-      // Project cursor onto aim plane every frame
-      pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+      if (gameState === 'PLAYING') {
+        // Project cursor onto aim plane every frame
+        pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
 
-      const { moveX, moveZ } = getMoveInput();
+        const { moveX, moveZ } = getMoveInput();
 
-      // Update player & weapons
-      player.update(
-        dt,
-        {
-          moveX,
-          moveZ,
-          firing: leftMouseDown,
-          aimWorldX: aimWorld.x,
-          aimWorldZ: aimWorld.z
-        },
-        settings,
-        builtWorld,
-        builtWorld.spatialHash,
-        enemyMgr,
-        fx,
-        pixelRenderer,
-        combatFeedback
-      );
+        // Update player & weapons
+        player.update(
+          dt,
+          {
+            moveX,
+            moveZ,
+            firing: leftMouseDown,
+            aimWorldX: aimWorld.x,
+            aimWorldZ: aimWorld.z
+          },
+          settings,
+          builtWorld,
+          builtWorld.spatialHash,
+          enemyMgr,
+          fx,
+          pixelRenderer,
+          combatFeedback
+        );
 
-      // Update smooth follow camera BEFORE enemy viewport visibility checks
-      pixelRenderer.updateFollow(
-        dt,
-        player.x,
-        player.z,
-        aimWorld.x,
-        aimWorld.z,
-        settings.cameraLookAhead
-      );
+        // Update smooth follow camera BEFORE enemy viewport visibility checks
+        pixelRenderer.updateFollow(
+          dt,
+          player.x,
+          player.z,
+          aimWorld.x,
+          aimWorld.z,
+          settings.cameraLookAhead
+        );
 
-      // Update enemies & tactical AI
-      enemyMgr.update(
-        dt,
-        player.x,
-        player.z,
-        player.crouchAmount > 0.5 && player.peekAmount < 0.25,
-        player.isInvulnerable(),
-        builtWorld,
-        builtWorld.spatialHash,
-        fx,
-        settings,
-        (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
-        (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28),
-        handlePerfectDodge,
-        (_isElite) => {
-          player.recordKills(1);
-        }
-      );
+        // Update enemies & tactical AI
+        enemyMgr.update(
+          dt,
+          player.x,
+          player.z,
+          player.crouchAmount > 0.5 && player.peekAmount < 0.25,
+          player.isInvulnerable(),
+          builtWorld,
+          builtWorld.spatialHash,
+          fx,
+          settings,
+          (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
+          (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28),
+          handlePerfectDodge,
+          (_isElite) => {
+            player.recordKills(1);
+            if (gameState === 'PLAYING') {
+              runKills++;
+            }
+          },
+          (amount) => {
+            player.addSuppression(amount);
+          }
+        );
 
-      // Update cars (wobble, smoking, fire, burnout & 100% explosions)
-      builtWorld.updateCars(dt, carUpdateCallbacks);
+        // Update cars (wobble, smoking, fire, burnout & 100% explosions)
+        builtWorld.updateCars(dt, carUpdateCallbacks);
 
-      // Update FX pools & handle Frag grenade detonations
-      fx.update(dt, handleFragDetonation);
+        // Update FX pools & handle Frag grenade detonations
+        fx.update(dt, handleFragDetonation);
+      }
     }
-  } else if (gameState === 'DEAD') {
+  } else if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     builtWorld.updateCars(dt, carUpdateCallbacks);
     fx.update(dt, handleFragDetonation);
   }

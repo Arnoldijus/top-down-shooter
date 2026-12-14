@@ -1019,14 +1019,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         carBeamMesh.setMatrixAt(cIdx1, hiddenMat);
       }
 
-      const carMaxHp =
-        car.archetype === 'hatchback'
-          ? 95
-          : car.archetype === 'sedan'
-            ? 115
-            : car.archetype === 'van'
-              ? 150
-              : 135;
+      const carMaxHp = 100;
 
       carStates.push({
         placement: car,
@@ -1045,7 +1038,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         fireDuration: 0,
         residualSmokeTimer: 0,
         willExplode: true,
-        explodeDelay: 10.0,
+        explodeDelay: 1.2,
         baseColorHex: car.colorHex,
         wobbleTimer: 0,
         wobbleDirX: 0,
@@ -3030,9 +3023,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       cs.state = 'burning';
       cs.smoking = true;
       cs.fireTimer = 0;
-      cs.fireDuration = 10.0;
+      cs.fireDuration = 1.2;
       cs.willExplode = true;
-      cs.explodeDelay = 10.0;
+      cs.explodeDelay = 1.2;
 
       if (!cs.headlightsBroken) {
         cs.headlightsBroken = true;
@@ -3228,7 +3221,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
             carGlassMesh.setMatrixAt(cs.glassIndices[0], hiddenMat);
             glassDirty = true;
 
-            callbacks.onCarExplode(cs.placement.x, cs.placement.z, 6.2, i);
+            callbacks.onCarExplode(cs.placement.x, cs.placement.z, 6.8, i);
           }
         } else {
           const burnFrac = Math.min(1, cs.fireTimer / Math.max(0.1, cs.fireDuration));

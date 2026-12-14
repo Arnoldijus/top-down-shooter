@@ -3,7 +3,7 @@ import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
 import { SpatialHash } from './spatialHash';
-import { CombatFeedback, GameSettings, HitMarkerKind, WEAPON_SPECS, WeaponId } from './types';
+import { ColliderBox, CombatFeedback, GameSettings, HitMarkerKind, WEAPON_SPECS, WeaponId } from './types';
 import { BuiltWorld } from './worldBuilder';
 
 function wrapAngle(a: number): number {
@@ -51,6 +51,10 @@ export class PlayerController {
   reloadLower = 0;
 
   fireCooldown = 0;
+  firingMoveTimer = 0;
+  suppression = 0;
+  suppressionHoldTimer = 0;
+  inCoverForSuppression = false;
   muzzleFlashTimer = 0;
   barrelSmokeTimer = 0;
   barrelSmokeAccum = 0;
@@ -83,6 +87,9 @@ export class PlayerController {
   momentumKills = 0;
   momentumDecayTimer = 0;
   momentumTimer = 0;
+  hitFlinchX = 0;
+  hitFlinchZ = 0;
+  hitFlinchTimer = 0;
 
   // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
   dashTimer = 0;
@@ -99,6 +106,8 @@ export class PlayerController {
   private readonly tmpEjectDir = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly knockbackOut = { x: 0, z: 0 };
+  private readonly moveOut = { x: 0, z: 0 };
+  private readonly coverQueryScratch: ColliderBox[] = [];
   private readonly pierceHits: EnemyRayHit[] = [];
 
   private readonly geos: THREE.BufferGeometry[] = [];
@@ -247,6 +256,11 @@ export class PlayerController {
     this.reloading = false;
     this.reloadTimer = 0;
     this.reloadLower = 0;
+    this.fireCooldown = 0;
+    this.firingMoveTimer = 0;
+    this.suppression = 0;
+    this.suppressionHoldTimer = 0;
+    this.inCoverForSuppression = false;
     this.muzzleFlashTimer = 0;
     this.barrelSmokeTimer = 0;
     this.recoilKickArm = 0;
@@ -261,6 +275,9 @@ export class PlayerController {
     this.momentumKills = 0;
     this.momentumDecayTimer = 0;
     this.momentumTimer = 0;
+    this.hitFlinchX = 0;
+    this.hitFlinchZ = 0;
+    this.hitFlinchTimer = 0;
     this.manualCrouch = false;
     this.inAutoCover = false;
     this.peekAmount = 0;
@@ -331,12 +348,32 @@ export class PlayerController {
     }
   }
 
+  addSuppression(amount: number): void {
+    if (amount <= 0) return;
+    this.suppression = Math.min(100, this.suppression + amount);
+    this.suppressionHoldTimer = 0.9;
+  }
+
+  triggerHitFlinch(dirX: number, dirZ: number): void {
+    const len = Math.hypot(dirX, dirZ);
+    this.hitFlinchX = len > 0.001 ? dirX / len : -Math.sin(this.torsoYaw);
+    this.hitFlinchZ = len > 0.001 ? dirZ / len : -Math.cos(this.torsoYaw);
+    this.hitFlinchTimer = 0.22;
+  }
+
   refillActiveMagazine(settings: GameSettings): void {
     const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
     this.ammo[this.weapon] = maxMag;
     this.reloading = false;
     this.reloadTimer = 0;
     this.reloadLower = 0;
+    this.fireCooldown = 0;
+    this.recoilKickArm = 0;
+    this.shoveAnimTimer = 0;
+    this.firingMoveTimer = 0;
+    this.dashTimer = 0;
+    this.vx = 0;
+    this.vz = 0;
   }
 
   applyKnockback(dirX: number, dirZ: number, strength: number, spatialHash: SpatialHash): void {
@@ -375,7 +412,27 @@ export class PlayerController {
     this.perfectDodgeTriggeredThisDash = false;
     this.dashCooldownTimer = Math.max(0.8, Math.min(30, settings.dashCooldown));
     this.dashDustAccum = 0;
+    this.suppression = 0;
+    this.suppressionHoldTimer = 0;
     this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
+
+    // Immediately cancel weapon recovery/lowering; preserve reload or finish >= 75%
+    this.recoilKickArm = 0;
+    this.shoveAnimTimer = 0;
+    this.fireCooldown = Math.min(this.fireCooldown, this.dashDuration);
+    if (this.reloading) {
+      const reloadProgress = 1 - this.reloadTimer / Math.max(0.01, this.reloadDuration);
+      if (reloadProgress >= 0.75) {
+        const maxMag = this.weapon === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+        this.ammo[this.weapon] = maxMag;
+        this.reloading = false;
+        this.reloadTimer = 0;
+        this.reloadLower = 0;
+        this.fireCooldown = 0;
+      }
+    } else {
+      this.reloadLower = 0;
+    }
 
     for (let i = 0; i < 4; i++) {
       fx.spawnSmoke(
@@ -406,6 +463,9 @@ export class PlayerController {
     if (this.shoveCooldownTimer > 0) return false;
     this.shoveCooldownTimer = 1.0;
     this.shoveAnimTimer = 0.24;
+    this.recoilKickArm = 0;
+    this.reloadLower = 0;
+    this.firingMoveTimer = 0;
 
     const aimDirX = Math.sin(this.torsoYaw);
     const aimDirZ = Math.cos(this.torsoYaw);
@@ -553,6 +613,12 @@ export class PlayerController {
     }
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
+    this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
+    if (input.firing) {
+      this.firingMoveTimer = 0.32;
+    } else {
+      this.firingMoveTimer = Math.max(0, this.firingMoveTimer - dt);
+    }
     if (this.contestedDecayDelay > 0) {
       this.contestedDecayDelay = Math.max(0, this.contestedDecayDelay - dt);
     } else if (this.contestedHp > 0) {
@@ -601,17 +667,16 @@ export class PlayerController {
       this.vz = this.dashDirZ * dashSpd;
       speed = dashSpd;
 
-      const moved = { x: this.x, z: this.z };
       spatialHash.resolveCircleMove(
         this.x,
         this.z,
         this.x + this.vx * dt,
         this.z + this.vz * dt,
         0.46,
-        moved
+        this.moveOut
       );
-      this.x = moved.x;
-      this.z = moved.z;
+      this.x = this.moveOut.x;
+      this.z = this.moveOut.z;
       this.walkPhase += dt * speed * 2.2;
       this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
 
@@ -638,27 +703,27 @@ export class PlayerController {
       const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
       const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
       const momentumMul = this.momentumTimer > 0 ? 1.15 : 1.0;
-      const maxSpd = 5.9 * crouchMul * weaponMul * momentumMul;
+      const firingMul = this.firingMoveTimer > 0 ? settings.firingSpeedMul : 1.0;
+      const maxSpd = settings.playerMoveSpeed * crouchMul * weaponMul * momentumMul * firingMul;
 
       const targetVx = nx * maxSpd;
       const targetVz = nz * maxSpd;
-      const accel = inLen > 0.01 ? 16.0 : 14.0;
+      const accel = inLen > 0.01 ? 32.0 : 28.0;
       this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
       this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
 
       speed = Math.hypot(this.vx, this.vz);
       if (speed > 0.02) {
-        const moved = { x: this.x, z: this.z };
         spatialHash.resolveCircleMove(
           this.x,
           this.z,
           this.x + this.vx * dt,
           this.z + this.vz * dt,
           0.46,
-          moved
+          this.moveOut
         );
-        this.x = moved.x;
-        this.z = moved.z;
+        this.x = this.moveOut.x;
+        this.z = this.moveOut.z;
         this.walkPhase += dt * speed * 2.8;
 
         const moveYaw = Math.atan2(this.vx, this.vz);
@@ -684,15 +749,45 @@ export class PlayerController {
       this.reloadLower += (0 - this.reloadLower) * Math.min(1, dt * 12);
     }
 
-    // 5. Crisp Aim Settle
+    // 4b. Suppression hold & cover-accelerated decay
+    const nearbyCover = spatialHash.queryRadius(this.x, this.z, 1.45, this.coverQueryScratch);
+    let nearCover = false;
+    for (let i = 0; i < nearbyCover.length; i++) {
+      const c = nearbyCover[i];
+      if (c.disabled || c.heightType === 'boundary') continue;
+      const dx = this.x - c.x;
+      const dz = this.z - c.z;
+      const lx = Math.abs(dx * c.cos + dz * c.sin) - c.halfW;
+      const lz = Math.abs(-dx * c.sin + dz * c.cos) - c.halfD;
+      const ox = Math.max(0, lx);
+      const oz = Math.max(0, lz);
+      if (ox * ox + oz * oz <= 1.45 * 1.45) {
+        nearCover = true;
+        break;
+      }
+    }
+    const inCoverOrCrouched = nearCover || this.manualCrouch;
+    this.inCoverForSuppression = inCoverOrCrouched;
+    if (this.suppressionHoldTimer > 0) {
+      const holdRate = inCoverOrCrouched ? 2.0 : 1.0;
+      this.suppressionHoldTimer = Math.max(0, this.suppressionHoldTimer - dt * holdRate);
+    } else if (this.suppression > 0) {
+      const decayRate = inCoverOrCrouched ? 55.0 : 18.0;
+      this.suppression = Math.max(0, this.suppression - decayRate * dt);
+    }
+
+    // 5. Crisp Aim Settle (+ Suppression spread bloom)
     this.bloomSpread = Math.max(0, this.bloomSpread - dt * 0.14 * settings.aimSettleSpeed);
     const crouchTighten = 1.0 - this.crouchAmount * 0.34;
-    const moveBloom = (speed / 5.9) * spec.moveSpreadFactor;
+    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor;
     const turnLagBloom =
       Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor;
+    const suppFrac = this.suppression / 100;
+    const suppSpread = suppFrac * 0.16;
+    const effectiveMaxSpread = spec.maxSpread + suppFrac * 0.14;
     const desiredSpread = Math.min(
-      spec.maxSpread,
-      spec.baseSpread * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread
+      effectiveMaxSpread,
+      spec.baseSpread * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread + suppSpread
     );
 
     const settleTau = 0.115 / Math.max(0.35, settings.aimSettleSpeed);
@@ -712,7 +807,7 @@ export class PlayerController {
         this.startReload(settings, fx);
       } else {
         const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
-        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, feedback);
+        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback);
       }
     }
 
@@ -822,6 +917,7 @@ export class PlayerController {
     fx: FxPoolManager,
     renderer: PixelRenderer,
     aimDist: number,
+    moveSpeed: number,
     feedback?: CombatFeedback
   ): void {
     const empowered = this.empoweredShotTimer > 0;
@@ -830,7 +926,8 @@ export class PlayerController {
     }
 
     this.ammo[this.weapon]--;
-    this.fireCooldown = spec.fireInterval;
+    this.fireCooldown = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
+    this.firingMoveTimer = 0.32;
     this.muzzleFlashTimer = 0.055;
     this.barrelSmokeTimer = 1.45;
     this.recoilKickArm = 1.0;
@@ -873,8 +970,16 @@ export class PlayerController {
     enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
 
     const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
-    const maxGroundRange = Math.min(28.0, spec.range);
-    const clampedAim = Math.max(3.5, Math.min(maxGroundRange, aimDist));
+    const maxEffectiveRange =
+      this.weapon === 'pistol'
+        ? Math.max(6.0, settings.shotgunEffectiveRange)
+        : Math.max(12.0, settings.rifleEffectiveRange);
+    const aimDirX = Math.sin(this.torsoYaw);
+    const aimDirZ = Math.cos(this.torsoYaw);
+    const clampedDist = Math.max(1.8, Math.min(maxEffectiveRange, aimDist));
+    const clampedX = this.x + aimDirX * clampedDist;
+    const clampedZ = this.z + aimDirZ * clampedDist;
+    const spreadScale = Math.max(0.4, settings.groundSpreadScale);
 
     let totalDealtDamage = 0;
     let totalKills = 0;
@@ -888,17 +993,30 @@ export class PlayerController {
     };
 
     if (this.weapon === 'pistol') {
-      // Slot 1: 6-pellet Shotgun blast across a 0.24 rad cone
+      // Slot 1: 6-pellet Shotgun with cursor-zone scatter & close-range shred/falloff
       const pelletCount = 6;
-      for (let p = 0; p < pelletCount; p++) {
-        const coneFrac = -0.5 + p / (pelletCount - 1);
-        const jitter = (Math.random() - 0.5) * (0.04 + this.currentSpread * 1.2);
-        const fireYaw = this.torsoYaw + coneFrac * 0.24 + jitter;
-        const dirX = Math.sin(fireYaw);
-        const dirZ = Math.cos(fireYaw);
+      const closeTerm = Math.min(clampedDist, 6.0) * 0.08;
+      const midTerm = Math.min(1.5, Math.max(0, clampedDist - 6.0)) * 0.2;
+      const farExcess = Math.max(0, clampedDist - 7.5);
+      const farTerm = farExcess * 0.48 + farExcess * farExcess * 0.055;
+      const baseR = 0.25 + closeTerm + midTerm + farTerm;
+      const spreadContrib = clampedDist * this.currentSpread * 1.5;
+      const scatterR = Math.min(clampedDist * 0.78, (baseR + spreadContrib) * spreadScale);
+      const sector = (Math.PI * 2) / pelletCount;
 
-        const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
-        const maxHighDist = highHit ? highHit.dist : spec.range;
+      for (let p = 0; p < pelletCount; p++) {
+        const theta = p * sector + (Math.random() - 0.5) * sector * 0.85;
+        const rad = scatterR * Math.sqrt(Math.random());
+        const landX = clampedX + Math.cos(theta) * rad;
+        const landZ = clampedZ + Math.sin(theta) * rad;
+        const toLandX = landX - this.x;
+        const toLandZ = landZ - this.z;
+        const toLandDist = Math.hypot(toLandX, toLandZ);
+        const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
+        const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
+
+        const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
+        const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
         const lowHit = spatialHash.raycast2D(
           this.x,
           this.z,
@@ -918,16 +1036,13 @@ export class PlayerController {
           lowHit
         );
         const worldHit = lowHit ?? highHit;
-        const spreadJitter =
-          (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
-        const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
 
         if (p === 0) {
           const resolvedEndDist = enemyHit
             ? enemyHit.dist
             : worldHit
               ? worldHit.dist
-              : groundDist;
+              : Math.min(maxEffectiveRange, toLandDist);
           enemies.notifyShotNearMiss(
             this.x,
             this.z,
@@ -945,6 +1060,15 @@ export class PlayerController {
           const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
           fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
 
+          const tFalloff = Math.max(
+            0,
+            Math.min(1, (enemyHit.dist - 5.5) / Math.max(0.5, maxEffectiveRange - 5.5))
+          );
+          const falloffMul = 1.0 - tFalloff * 0.65;
+          const hitDamage = spec.damage * falloffMul;
+          const hitArmorDamage = spec.armorDamage * falloffMul;
+          const hitKnockback = spec.knockback * falloffMul;
+
           const out = enemies.applyHit(
             enemyHit.enemy,
             enemyHit.hitX,
@@ -952,9 +1076,9 @@ export class PlayerController {
             enemyHit.hitZ,
             dirX,
             dirZ,
-            spec.damage,
-            spec.armorDamage,
-            spec.knockback,
+            hitDamage,
+            hitArmorDamage,
+            hitKnockback,
             settings,
             spatialHash,
             fx,
@@ -1029,22 +1153,66 @@ export class PlayerController {
             fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
           }
         } else {
-          const gx = this.x + dirX * groundDist;
-          const gz = this.z + dirZ * groundDist;
-          fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
+          let gx = landX;
+          let gz = landZ;
+          if (toLandDist > maxEffectiveRange) {
+            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+            const extMax = extHigh ? extHigh.dist : toLandDist;
+            const extLow = spatialHash.raycast2D(
+              this.x,
+              this.z,
+              dirX,
+              dirZ,
+              extMax,
+              -1,
+              false,
+              ignoreSet
+            );
+            const extHit = extLow ?? extHigh;
+            if (extHit) {
+              gx = extHit.x;
+              gz = extHit.z;
+            }
+          }
+          const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
+          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+          fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
           if (spatialHash.isWalkableCell(gx, gz)) {
             fx.spawnGroundImpact(gx, gz, dirX, dirZ);
           }
         }
       }
     } else {
-      // Slot 2: Heavy Rifle — pierces through up to 2 enemies (3 total)
-      const fireYaw = this.torsoYaw + (Math.random() - 0.5) * 2 * this.currentSpread;
-      const dirX = Math.sin(fireYaw);
-      const dirZ = Math.cos(fireYaw);
+      // Slot 2: Heavy Rifle — cursor-zone Gaussian scatter, optimal mid-range precision, pierces up to 2 enemies (3 total)
+      const moveFrac = Math.min(1.0, moveSpeed / Math.max(1.0, settings.playerMoveSpeed));
+      const optDistR = 0.08 + Math.min(clampedDist, 10.5) * 0.022;
+      const transDistR = Math.min(1.5, Math.max(0, clampedDist - 10.5)) * 0.24;
+      const longExcess = Math.max(0, clampedDist - 12.0);
+      const longDistR = longExcess * 0.26 + longExcess * longExcess * 0.014;
+      const distR = optDistR + transDistR + longDistR;
+      const spreadR = clampedDist * this.currentSpread * 2.1;
+      const movePenalty = moveFrac * moveFrac * (0.45 + clampedDist * 0.11);
+      const inOptimalRange = clampedDist <= 10.5;
+      const plantedTighten = inOptimalRange ? 0.62 + 0.38 * moveFrac : 0.85 + 0.15 * moveFrac;
+      const crouchTighten = this.crouchAmount > 0.5 ? 0.78 : 1.0;
+      const rawR = ((distR + spreadR) * plantedTighten + movePenalty) * crouchTighten * spreadScale;
+      const scatterR = Math.min(clampedDist * 0.78, rawR);
 
-      const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, spec.range, -1, true);
-      const maxHighDist = highHit ? highHit.dist : spec.range;
+      const u1 = Math.max(1e-6, Math.random());
+      const u2 = Math.random();
+      const gaussMag = Math.min(1.0, Math.sqrt(-2.0 * Math.log(u1)) * 0.45);
+      const theta = u2 * Math.PI * 2;
+      const landX = clampedX + Math.cos(theta) * gaussMag * scatterR;
+      const landZ = clampedZ + Math.sin(theta) * gaussMag * scatterR;
+      const toLandX = landX - this.x;
+      const toLandZ = landZ - this.z;
+      const toLandDist = Math.hypot(toLandX, toLandZ);
+      const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
+      const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
+
+      const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
+      const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
       const lowHit = spatialHash.raycast2D(
         this.x,
         this.z,
@@ -1056,6 +1224,7 @@ export class PlayerController {
         ignoreSet
       );
 
+      const maxPierceHits = 1;
       const hitCount = enemies.raycastEnemiesPiercing(
         this.x,
         this.z,
@@ -1063,20 +1232,17 @@ export class PlayerController {
         dirZ,
         maxHighDist,
         lowHit,
-        3,
+        maxPierceHits,
         this.pierceHits
       );
       const worldHit = lowHit ?? highHit;
-      const spreadJitter =
-        (Math.random() - 0.5) * 2 * (0.85 + clampedAim * this.currentSpread * 2.8);
-      const groundDist = Math.max(3.5, Math.min(maxGroundRange, clampedAim + spreadJitter));
 
       const resolvedEndDist =
         hitCount > 0
           ? this.pierceHits[hitCount - 1].dist
           : worldHit
             ? worldHit.dist
-            : groundDist;
+            : Math.min(maxEffectiveRange, toLandDist);
       enemies.notifyShotNearMiss(
         this.x,
         this.z,
@@ -1096,6 +1262,15 @@ export class PlayerController {
         lastHitX = eh.hitX;
         lastHitY = eh.hitY;
         lastHitZ = eh.hitZ;
+
+        const tFalloff = Math.max(
+          0,
+          Math.min(1, (eh.dist - 11.0) / Math.max(0.5, maxEffectiveRange - 11.0))
+        );
+        const falloffMul = 1.0 - tFalloff * 0.45;
+        const hitDamage = spec.damage * falloffMul;
+        const hitArmorDamage = spec.armorDamage * falloffMul;
+
         const out = enemies.applyHit(
           eh.enemy,
           eh.hitX,
@@ -1103,8 +1278,8 @@ export class PlayerController {
           eh.hitZ,
           dirX,
           dirZ,
-          spec.damage,
-          spec.armorDamage,
+          hitDamage,
+          hitArmorDamage,
           spec.knockback,
           settings,
           spatialHash,
@@ -1128,7 +1303,7 @@ export class PlayerController {
         }
       }
 
-      if (stoppedOnShield || hitCount >= 3) {
+      if (stoppedOnShield || hitCount >= maxPierceHits) {
         const dot = (lastHitX - mx) * dirX + (lastHitZ - mz) * dirZ;
         const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
         const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
@@ -1184,9 +1359,56 @@ export class PlayerController {
           fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
         }
       } else {
-        const gx = this.x + dirX * groundDist;
-        const gz = this.z + dirZ * groundDist;
-        fx.spawnTracer(mx, my, mz, gx, 0.04, gz);
+        let gx = landX;
+        let gz = landZ;
+        if (hitCount > 0) {
+          const lastHitDist = this.pierceHits[hitCount - 1].dist;
+          if (toLandDist < lastHitDist + 0.5) {
+            const pastDist = Math.min(maxEffectiveRange, lastHitDist + 2.8);
+            gx = this.x + dirX * pastDist;
+            gz = this.z + dirZ * pastDist;
+          } else if (toLandDist > maxEffectiveRange) {
+            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+            const extMax = extHigh ? extHigh.dist : toLandDist;
+            const extLow = spatialHash.raycast2D(
+              this.x,
+              this.z,
+              dirX,
+              dirZ,
+              extMax,
+              -1,
+              false,
+              ignoreSet
+            );
+            const extHit = extLow ?? extHigh;
+            if (extHit) {
+              gx = extHit.x;
+              gz = extHit.z;
+            }
+          }
+        } else if (toLandDist > maxEffectiveRange) {
+          const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+          const extMax = extHigh ? extHigh.dist : toLandDist;
+          const extLow = spatialHash.raycast2D(
+            this.x,
+            this.z,
+            dirX,
+            dirZ,
+            extMax,
+            -1,
+            false,
+            ignoreSet
+          );
+          const extHit = extLow ?? extHigh;
+          if (extHit) {
+            gx = extHit.x;
+            gz = extHit.z;
+          }
+        }
+        const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
+        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+        fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
         if (spatialHash.isWalkableCell(gx, gz)) {
           fx.spawnGroundImpact(gx, gz, dirX, dirZ);
         }
@@ -1219,22 +1441,30 @@ export class PlayerController {
     this.leftLeg.rotation.x = stride - effectiveCrouch * 0.42;
     this.rightLeg.rotation.x = -stride - effectiveCrouch * 0.42;
 
-    // Grounded slight body lean during Dash (zero tumbling/somersault)
+    // Grounded slight body lean during Dash + sharp torso impact flinch
     const relDashAngle = wrapAngle(Math.atan2(this.dashDirX, this.dashDirZ) - this.torsoYaw);
     const dashLeanFwd = dashFrac > 0 ? Math.cos(relDashAngle) * 0.28 * dashFrac : 0;
     const dashLeanSide = dashFrac > 0 ? -Math.sin(relDashAngle) * 0.24 * dashFrac : 0;
 
-    this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3 - dashFrac * 0.08;
-    this.torsoGroup.rotation.x = effectiveCrouch * 0.24 + this.reloadLower * 0.16 + dashLeanFwd;
-    this.torsoGroup.rotation.z = dashLeanSide;
+    const hitFrac = this.hitFlinchTimer > 0 ? this.hitFlinchTimer / 0.22 : 0;
+    const hitEase = hitFrac * hitFrac;
+    const relHitAngle =
+      hitFrac > 0 ? wrapAngle(Math.atan2(this.hitFlinchX, this.hitFlinchZ) - this.torsoYaw) : 0;
+    const hitLeanFwd = hitEase > 0 ? Math.cos(relHitAngle) * 0.36 * hitEase : 0;
+    const hitLeanSide = hitEase > 0 ? -Math.sin(relHitAngle) * 0.34 * hitEase : 0;
+
+    this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3 - dashFrac * 0.08 - hitEase * 0.05;
+    this.torsoGroup.rotation.x =
+      effectiveCrouch * 0.24 + this.reloadLower * 0.16 + dashLeanFwd + hitLeanFwd;
+    this.torsoGroup.rotation.z = dashLeanSide + hitLeanSide;
 
     this.updateWeaponArmAndFlash();
   }
 
-  getBarrelPointAtDistance(dist: number): { x: number; y: number; z: number } {
+  getBarrelPointAtDistance(dist: number, maxRange = 35): { x: number; y: number; z: number } {
     const spec = WEAPON_SPECS[this.weapon];
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
-    const d = Math.max(3, Math.min(35, dist));
+    const d = Math.max(1.8, Math.min(maxRange, dist));
     return {
       x: this.x + Math.sin(this.torsoYaw) * d,
       y: spec.muzzleHeight - effectiveCrouch * 0.32,

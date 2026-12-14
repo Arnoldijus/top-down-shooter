@@ -4,6 +4,7 @@ import { RaycastHit, SpatialHash } from './spatialHash';
 import type { BuiltWorld } from './worldBuilder';
 import {
   ColliderBox,
+  DEFAULT_SETTINGS,
   EnemyAIState,
   EnemyArchetype,
   EnemyCanopyTarget,
@@ -178,6 +179,7 @@ interface EnemyProjectile {
   damage: number;
   scale: number;
   isHeavy: boolean;
+  suppressedPlayer: boolean;
   shooterId: number;
   life: number;
   maxLife: number;
@@ -205,7 +207,7 @@ function wrapAngle(a: number): number {
 }
 
 function isEliteArchetype(archetype: EnemyArchetype): boolean {
-  return archetype === 'shield' || archetype === 'heavy' || archetype === 'grenadier';
+  return archetype === 'shield' || archetype === 'heavy';
 }
 
 interface ArmorPlates {
@@ -217,6 +219,7 @@ interface ArmorPlates {
   chestHp: number;
   leftHp: number;
   rightHp: number;
+  capacityApplied: number;
 }
 
 export interface EnemyUnit {
@@ -259,7 +262,14 @@ export interface EnemyUnit {
   meleeLungeHitDone: boolean;
   heavyLockedAimYaw: number;
   heavyAimLocked: boolean;
-  shieldStress: number;
+  shieldHeat: number;
+  shieldHitDelay: number;
+  shieldOverheated: boolean;
+  shieldRestTimer: number;
+  shieldRecoil: number;
+  shieldHeatFrac: number;
+  shieldSmokeAccum: number;
+  rusherFlankOffset: number;
   grenadeCooldown: number;
 
   // Tactical AI & Ambient state
@@ -349,6 +359,7 @@ export interface EnemyUnit {
   laserMesh: THREE.Mesh | null;
   laserMat: THREE.MeshBasicMaterial | null;
   shieldGroup: THREE.Group | null;
+  shieldMat: THREE.MeshLambertMaterial | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
   armor: ArmorPlates | null;
@@ -412,9 +423,14 @@ export class EnemyManager {
   private readonly frostColor = new THREE.Color(0x9be3f7);
   private readonly finishableEmissive = new THREE.Color(0xb84a14);
   private readonly corpseColor = new THREE.Color(0x25292d);
+  private readonly shieldHeatCold = new THREE.Color(0x000000);
+  private readonly shieldHeatMid = new THREE.Color(0x7a1c08);
+  private readonly shieldHeatHot = new THREE.Color(0xff4e14);
+  private readonly shieldEmissiveScratch = new THREE.Color();
   private readonly queryScratch: ColliderBox[] = [];
   private readonly squadScratch: EnemyUnit[] = [];
   private readonly pierceScratch: EnemyRayHit[] = [];
+  private readonly speedScratch = { sprint: 0, tactical: 0 };
   private readonly enemyOwnLowIds = new Set<number>();
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
@@ -524,6 +540,7 @@ export class EnemyManager {
         damage: 11,
         scale: 1,
         isHeavy: false,
+        suppressedPlayer: false,
         shooterId: -1,
         life: 0,
         maxLife: 2.2,
@@ -591,24 +608,38 @@ export class EnemyManager {
     }
   }
 
-  private getTelegraphDuration(archetype: EnemyArchetype, squadRole: SquadRole = 'support'): number {
-    if (archetype === 'rusher') return 0.16 + Math.random() * 0.06;
-    if (archetype === 'heavy') return 0.70;
-    if (archetype === 'shield') return 0.20;
-    if (archetype === 'grenadier') return 0.30;
-    if (squadRole === 'flanker') return 0.17 + Math.random() * 0.05;
-    return 0.34 + Math.random() * 0.06;
+  private getTelegraphDuration(
+    archetype: EnemyArchetype,
+    _squadRole: SquadRole = 'support',
+    settings?: GameSettings
+  ): number {
+    if (archetype === 'rusher') return 0.32;
+    if (archetype === 'heavy') {
+      return Math.max(0.15, settings?.heavyAimTime ?? DEFAULT_SETTINGS.heavyAimTime);
+    }
+    if (archetype === 'shield') return 0.36;
+    if (archetype === 'grenadier') return 0.42;
+    return 0.45 + Math.random() * 0.06;
   }
 
-  private getMoveSpeeds(e: EnemyUnit): { sprint: number; tactical: number } {
-    if (e.archetype === 'rusher') return { sprint: 4.7, tactical: 3.8 };
-    if (e.archetype === 'heavy') return { sprint: 3.0, tactical: 2.8 };
-    if (e.archetype === 'shield') return { sprint: 2.3, tactical: 2.3 };
-    if (e.archetype === 'grenadier') return { sprint: 3.4, tactical: 2.6 };
-    if (e.squadRole === 'flanker' || e.weapon === 'pistol') {
-      return { sprint: 4.4, tactical: 3.6 };
+  private getMoveSpeeds(e: EnemyUnit, settings: GameSettings): { sprint: number; tactical: number } {
+    if (e.archetype === 'rusher') {
+      this.speedScratch.sprint = settings.rusherSpeed;
+      this.speedScratch.tactical = settings.rusherSpeed * 0.85;
+    } else if (e.archetype === 'heavy') {
+      this.speedScratch.sprint = 2.2;
+      this.speedScratch.tactical = 2.2;
+    } else if (e.archetype === 'shield') {
+      this.speedScratch.sprint = 1.95;
+      this.speedScratch.tactical = 1.95;
+    } else if (e.archetype === 'grenadier') {
+      this.speedScratch.sprint = 2.6;
+      this.speedScratch.tactical = 2.1;
+    } else {
+      this.speedScratch.sprint = 3.1;
+      this.speedScratch.tactical = 2.4;
     }
-    return { sprint: 3.6, tactical: 3.4 };
+    return this.speedScratch;
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -621,9 +652,14 @@ export class EnemyManager {
     return m;
   }
 
-  spawnWaveUnit(sp: EnemySpawn, targetPlayerX: number, targetPlayerZ: number): EnemyUnit {
+  spawnWaveUnit(
+    sp: EnemySpawn,
+    targetPlayerX: number,
+    targetPlayerZ: number,
+    settings?: GameSettings
+  ): EnemyUnit {
     const id = this.enemies.length;
-    const unit = this.createEnemy(id, sp);
+    const unit = this.createEnemy(id, sp, settings);
     if (sp.startAlerted) {
       unit.alerted = true;
       unit.aiState = 'advance_cover';
@@ -642,7 +678,7 @@ export class EnemyManager {
     return unit;
   }
 
-  private createEnemy(id: number, sp: EnemySpawn): EnemyUnit {
+  private createEnemy(id: number, sp: EnemySpawn, settings?: GameSettings): EnemyUnit {
     const root = new THREE.Group();
     root.position.set(sp.x, 0, sp.z);
     root.rotation.y = sp.yaw;
@@ -737,7 +773,9 @@ export class EnemyManager {
     const gunMesh = new THREE.Mesh(this.gunGeo, gunMat);
     gunMesh.position.set(0.06, -0.1, 0.44);
     if (sp.archetype === 'rusher') {
-      gunMesh.scale.set(0.7, 0.7, 0.55);
+      gunMesh.scale.set(0.38, 0.42, 0.95);
+      gunMesh.position.set(0.06, -0.08, 0.46);
+      gunMesh.rotation.x = -0.35;
     } else if (sp.archetype === 'grenadier') {
       gunMesh.scale.set(1.65, 1.55, 0.85);
     } else {
@@ -791,10 +829,12 @@ export class EnemyManager {
     }
 
     let shieldGroup: THREE.Group | null = null;
+    let shieldMat: THREE.MeshLambertMaterial | null = null;
     if (sp.archetype === 'shield') {
       shieldGroup = new THREE.Group();
       shieldGroup.position.set(0, 0.42, 0.44);
-      const shieldBody = new THREE.Mesh(this.shieldGeo, makeMat(0x22272d));
+      shieldMat = new THREE.MeshLambertMaterial({ color: 0x22272d });
+      const shieldBody = new THREE.Mesh(this.shieldGeo, shieldMat);
       const shieldSlit = new THREE.Mesh(this.shieldSlitGeo, makeMat(0xa4b8c4));
       shieldSlit.position.set(0, 0.36, 0);
       shieldGroup.add(shieldBody, shieldSlit);
@@ -820,15 +860,21 @@ export class EnemyManager {
       helmet.position.set(0, 0.96, 0);
       torsoGroup.add(helmet);
 
+      const armorCap = Math.max(40, settings?.heavyArmorCapacity ?? DEFAULT_SETTINGS.heavyArmorCapacity);
+      const chestHp = Math.round(armorCap * 0.4);
+      const helmetHp = Math.round(armorCap * 0.24);
+      const leftHp = Math.round(armorCap * 0.18);
+      const rightHp = Math.max(1, armorCap - chestHp - helmetHp - leftHp);
       armor = {
         helmet,
         chest,
         leftShoulder,
         rightShoulder,
-        helmetHp: 45,
-        chestHp: 70,
-        leftHp: 35,
-        rightHp: 35
+        helmetHp,
+        chestHp,
+        leftHp,
+        rightHp,
+        capacityApplied: armorCap
       };
     }
 
@@ -850,14 +896,14 @@ export class EnemyManager {
 
     const baseHp =
       sp.archetype === 'heavy'
-        ? 145
+        ? 165
         : sp.archetype === 'shield'
           ? 115
           : sp.archetype === 'grenadier'
             ? 92
             : sp.archetype === 'rusher'
-              ? 34
-              : 42;
+              ? Math.max(1, Math.round(settings?.rusherHp ?? DEFAULT_SETTINGS.rusherHp))
+              : 58;
     const baseCourage =
       (sp.archetype === 'heavy' || sp.archetype === 'shield'
         ? 1.25
@@ -867,13 +913,15 @@ export class EnemyManager {
       ((id % 5) - 2) * 0.06;
     const maxAmmo =
       sp.archetype === 'heavy'
-        ? 12
+        ? 15
         : sp.archetype === 'shield'
           ? 8
           : sp.weapon === 'rifle'
             ? 10
             : 6;
-    const aimTelegraphDuration = this.getTelegraphDuration(sp.archetype);
+    const aimTelegraphDuration = this.getTelegraphDuration(sp.archetype, 'support', settings);
+    const flankSign = id % 2 === 0 ? 1 : -1;
+    const rusherFlankOffset = flankSign * (2.2 + ((id * 1.37) % 1) * 2.6);
 
     return {
       id,
@@ -913,7 +961,14 @@ export class EnemyManager {
       meleeLungeHitDone: false,
       heavyLockedAimYaw: sp.yaw,
       heavyAimLocked: false,
-      shieldStress: 0,
+      shieldHeat: 0,
+      shieldHitDelay: 0,
+      shieldOverheated: false,
+      shieldRestTimer: 0,
+      shieldRecoil: 0,
+      shieldHeatFrac: 0,
+      shieldSmokeAccum: 0,
+      rusherFlankOffset,
       grenadeCooldown: 1.4 + (id % 3) * 0.6,
       alerted: false,
       aiState: 'ambient_pause',
@@ -936,9 +991,9 @@ export class EnemyManager {
       coverIsHigh: false,
       lastKnownPlayerX: sp.x,
       lastKnownPlayerZ: sp.z,
-      flankSign: id % 2 === 0 ? 1 : -1,
+      flankSign,
       avoidTimer: 0,
-      avoidSign: id % 2 === 0 ? 1 : -1,
+      avoidSign: flankSign,
       stuckAccum: 0,
       squadRole: 'support',
       offScreenTimer: 0,
@@ -988,6 +1043,7 @@ export class EnemyManager {
       laserMesh,
       laserMat,
       shieldGroup,
+      shieldMat,
       iceOverlay,
       shadowMesh,
       armor,
@@ -1266,7 +1322,7 @@ export class EnemyManager {
       if (!e.alerted) {
         this.alertEnemy(e, ox, oz);
       }
-      if (e.archetype === 'rusher' || e.archetype === 'shield' || e.finishable) continue;
+      if (e.archetype === 'rusher' || e.archetype === 'shield' || e.archetype === 'heavy' || e.finishable) continue;
       const wasSuppressed = e.suppression > 0.25;
       const effCourage = e.baseCourage * courageSetting;
       const spike = 1.1 + Math.random() * 0.4;
@@ -1276,7 +1332,7 @@ export class EnemyManager {
       e.heavyAimLocked = false;
       e.aimGlintActive = false;
       e.burstLeft = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
 
       if (allowCover && e.archetype !== 'grenadier') {
@@ -1312,7 +1368,7 @@ export class EnemyManager {
         if (!e.alerted) {
           this.alertEnemy(e, ax, az);
         }
-        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && !e.finishable) {
+        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy' && !e.finishable) {
           const effCourage = e.baseCourage * courageSetting;
           e.morale = Math.max(0.05, e.morale - 0.24 / effCourage);
           e.suppression = Math.min(1.6, e.suppression + 0.3 / Math.max(0.5, effCourage));
@@ -1335,6 +1391,16 @@ export class EnemyManager {
     e.finishable = false;
     e.finishableTimer = 0;
     e.shieldStaggerTimer = 0;
+    e.shieldHeat = 0;
+    e.shieldHitDelay = 0;
+    e.shieldOverheated = false;
+    e.shieldRestTimer = 0;
+    e.shieldRecoil = 0;
+    e.shieldHeatFrac = 0;
+    e.shieldSmokeAccum = 0;
+    if (e.shieldMat) {
+      e.shieldMat.emissive.setHex(0x000000);
+    }
     e.meleeWindupTimer = 0;
     e.meleeLungeTimer = 0;
     e.meleeLungeHitDone = false;
@@ -1369,7 +1435,7 @@ export class EnemyManager {
     settings: GameSettings
   ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
     let best: EnemyUnit | null = null;
-    let bestDistSq = 3.2 * 3.2;
+    let bestDistSq = 4.0 * 4.0;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.alive || !e.finishable) continue;
@@ -1416,6 +1482,31 @@ export class EnemyManager {
     return { executed: true, targetX, targetZ, isElite: elite };
   }
 
+  private triggerShieldOverheat(
+    e: EnemyUnit,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    outDirX: number,
+    outDirZ: number,
+    settings: GameSettings,
+    fx: FxPoolManager
+  ): void {
+    e.shieldHeat = settings.shieldHeatCapacity;
+    e.shieldHeatFrac = 1.0;
+    e.shieldOverheated = true;
+    e.shieldRestTimer = settings.shieldRestDuration;
+    e.shieldSmokeAccum = 0;
+    e.finishable = true;
+    e.finishableTimer = settings.shieldRestDuration;
+    e.staggerTimer = Math.max(e.staggerTimer, 0.55);
+    e.flinchHunch = 0.85;
+    e.aimGlintActive = false;
+    e.aimGlintMesh.visible = false;
+    fx.spawnShardBurst(hitX, hitY, hitZ, outDirX, outDirZ, 10, 0xff9b4a, 1.2);
+    fx.spawnSmoke(e.x, 1.25, e.z, 0, 1.1, 0, 0.34, 0xbec6cc, 0.75, 1.2);
+  }
+
   applyHit(
     e: EnemyUnit,
     hitX: number,
@@ -1438,36 +1529,43 @@ export class EnemyManager {
 
     this.alertEnemy(e, hitX - dirX * 4, hitZ - dirZ * 4);
     this.alertNearby(e.x, e.z, 15, hitX - dirX * 4, hitZ - dirZ * 4);
-    e.hitFlashTimer = 0.09;
+    e.vx *= 0.08;
+    e.vz *= 0.08;
+    e.hitFlashTimer = 0.11;
 
     const empowered = Boolean(options?.empowered);
     const effDamageIn = empowered ? damage * 2 : damage;
     const effArmorDmgIn = empowered ? armorDamage * 2 : armorDamage;
+    const impactScale = settings.impactForceMul;
+    const flinchScale = settings.hitFlinchForce * impactScale;
 
     const isFrozen = e.freezeTimer > 0;
-    const bypassShield = isFrozen || e.finishable || e.shieldStaggerTimer > 0 || empowered;
+    const bypassShield =
+      isFrozen || e.shieldOverheated || e.finishable || e.shieldStaggerTimer > 0 || empowered;
     if (e.archetype === 'shield' && !bypassShield) {
       const dot = dirX * Math.sin(e.yaw) + dirZ * Math.cos(e.yaw);
       if (dot < -0.35) {
-        fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 9, 0xffe08a, 1.25);
-        e.shieldStress += effDamageIn;
-        e.shoulderKick = 0.35;
-        let broke = false;
-        if (e.shieldStress >= 135) {
-          e.shieldStress = 0;
-          e.finishable = true;
-          e.finishableTimer = 4.5;
-          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
-          e.staggerTimer = Math.max(e.staggerTimer, 0.45);
-          e.flinchHunch = 0.75;
-          broke = true;
-          fx.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, 10, 0xa4b8c4, 1.15);
+        fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 11, 0xffd884, 1.45);
+        fx.triggerPointLight(hitX, hitY, hitZ, 0xffba5c, 4.4, 0.055);
+        e.shieldRecoil = 1.0;
+        e.shieldHitDelay = 1.2;
+        e.shoulderKick = Math.min(1.4, 0.45 * impactScale);
+        e.shieldHeat += effDamageIn;
+        let overheatedNow = false;
+        if (e.shieldHeat >= settings.shieldHeatCapacity) {
+          this.triggerShieldOverheat(e, hitX, hitY, hitZ, -dirX, -dirZ, settings, fx);
+          overheatedNow = true;
         }
-        return { effectiveDamage: 0, killed: false, shielded: true, armorBroke: broke, isElite: true };
+        return {
+          effectiveDamage: 0,
+          killed: false,
+          shielded: true,
+          armorBroke: overheatedNow,
+          isElite: true
+        };
       }
     }
 
-    const flinchScale = settings.hitFlinchForce;
     const effCourage = e.baseCourage * Math.max(0.25, settings.enemyCourage);
 
     // Facing +Z: anatomical right is local -X = (-cos(yaw), sin(yaw))
@@ -1529,10 +1627,13 @@ export class EnemyManager {
       }
     }
 
+    const hasRemainingArmor = e.armor
+      ? e.armor.chestHp > 0 || e.armor.leftHp > 0 || e.armor.rightHp > 0 || e.armor.helmetHp > 0
+      : false;
     const effectiveDamage = isFrozen
       ? effDamageIn * 2.15
       : plateHit
-        ? effDamageIn * 0.58
+        ? effDamageIn * (e.archetype === 'heavy' ? 0.25 : 0.58)
         : effDamageIn;
     e.hp -= effectiveDamage;
 
@@ -1543,9 +1644,9 @@ export class EnemyManager {
       e.meleeCooldown = Math.max(e.meleeCooldown, 0.65);
     }
 
-    // Morale & Suppression timer spike (1.1 - 1.6s) for cover-using ranged units
+    // Morale & Suppression timer spike (1.1 - 1.6s) for cover-using ranged units (Heavy is immune)
     const wasSuppressed = e.suppression > 0.25;
-    if (e.archetype !== 'rusher' && e.archetype !== 'shield') {
+    if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy') {
       const hitSpike = plateBroke
         ? 1.35 + Math.random() * 0.25
         : plateHit
@@ -1562,7 +1663,8 @@ export class EnemyManager {
       fx.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 9, 0xa8ecff, 1.05);
     }
     if (plateHit) {
-      fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 7, 0xffd17a, 1.1);
+      fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 11, 0xffd884, 1.45);
+      fx.triggerPointLight(hitX, hitY, hitZ, 0xffba5c, 4.4, 0.055);
       fx.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 4, 0x6f787d, 0.8);
     } else {
       fx.spawnBloodSplatter(hitX, hitY, hitZ, dirX, dirZ, e.hp <= 0 ? 1.45 : 1.0);
@@ -1574,7 +1676,7 @@ export class EnemyManager {
 
       const deathSlide =
         !elite && (options?.shotgunOrBlast || knockback >= 1.0)
-          ? 1.6 + Math.random() * 0.8
+          ? (1.6 + Math.random() * 0.8) * Math.min(1.6, impactScale)
           : 0.45 * flinchScale;
       this.slideBody(e, dirX, dirZ, deathSlide, spatialHash);
 
@@ -1589,7 +1691,11 @@ export class EnemyManager {
     }
 
     // ONLY Elites can enter the [E] finishable state
-    if (elite && (chestBroke || empowered || (!e.finishable && e.hp <= e.maxHp * 0.32))) {
+    const canFinish =
+      e.archetype === 'heavy'
+        ? (!hasRemainingArmor && (plateBroke || empowered)) || (!e.finishable && e.hp <= e.maxHp * 0.35)
+        : chestBroke || empowered || (!e.finishable && e.hp <= e.maxHp * 0.32);
+    if (elite && canFinish) {
       e.finishable = true;
       e.finishableTimer = 4.5;
       e.meleeWindupTimer = 0;
@@ -1602,39 +1708,53 @@ export class EnemyManager {
 
     if (empowered && elite && e.archetype === 'shield') {
       e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+      e.shieldRecoil = 1.0;
       plateBroke = true;
     }
 
     if (plateHit) {
-      const pushDist = knockback * 0.48 * flinchScale;
+      const pushDist = knockback * (e.archetype === 'heavy' ? 0.22 : 0.48) * flinchScale;
       this.slideBody(e, dirX, dirZ, pushDist, spatialHash);
 
-      e.staggerTimer = Math.max(e.staggerTimer, empowered ? 0.65 : 0.24);
-      e.shoulderKick = 1.0;
-      e.flinchTwist = twistSign * 0.48 * Math.min(1.6, flinchScale);
-      e.flinchHunch = 0.24 * Math.min(1.5, flinchScale);
-      e.fireCooldown = Math.max(e.fireCooldown, 0.3);
+      e.staggerTimer = Math.max(
+        e.staggerTimer,
+        e.archetype === 'heavy' ? (empowered ? 0.25 : 0.12) : empowered ? 0.65 : 0.24
+      );
+      e.shoulderKick = Math.min(1.6, 1.0 * impactScale);
+      e.flinchTwist = twistSign * 0.52 * Math.min(2.0, flinchScale);
+      e.flinchHunch = 0.28 * Math.min(1.8, flinchScale);
+      if (e.archetype === 'heavy') {
+        if (plateBroke) {
+          e.fireCooldown = Math.max(e.fireCooldown, 0.14);
+        }
+      } else {
+        e.fireCooldown = Math.max(e.fireCooldown, 0.3);
+      }
     } else {
-      const stumbleSpeed = knockback * 5.2 * flinchScale;
+      const stumbleSpeed = knockback * (e.archetype === 'heavy' ? 2.6 : 5.2) * flinchScale;
       e.stumbleVelX = dirX * stumbleSpeed;
       e.stumbleVelZ = dirZ * stumbleSpeed;
-      e.staggerTimer = Math.max(e.staggerTimer, empowered && elite ? 0.75 : 0.34);
-      e.flinchHunch = 0.95 * Math.min(1.5, flinchScale);
-      e.flinchTwist = twistSign * 0.82 * Math.min(1.5, flinchScale);
-      e.shoulderKick = 0.65;
-      e.fireCooldown = Math.max(e.fireCooldown, 0.4);
+      e.staggerTimer = Math.max(
+        e.staggerTimer,
+        e.archetype === 'heavy' ? (empowered ? 0.35 : 0.18) : empowered && elite ? 0.75 : 0.34
+      );
+      e.flinchHunch = 0.95 * Math.min(1.8, flinchScale);
+      e.flinchTwist = twistSign * 0.85 * Math.min(2.0, flinchScale);
+      e.shoulderKick = Math.min(1.5, 0.75 * impactScale);
+      e.fireCooldown = Math.max(e.fireCooldown, e.archetype === 'heavy' ? 0.14 : 0.4);
     }
 
     if (
       e.archetype !== 'rusher' &&
       e.archetype !== 'shield' &&
+      e.archetype !== 'heavy' &&
       !e.finishable
     ) {
       e.hasAimLock = false;
       e.heavyAimLocked = false;
       e.aimGlintActive = false;
       e.burstLeft = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
       if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
@@ -1704,7 +1824,9 @@ export class EnemyManager {
       hitCount++;
       const elite = isEliteArchetype(e.archetype);
       this.alertEnemy(e, px, pz);
-      e.hitFlashTimer = 0.1;
+      e.vx *= 0.08;
+      e.vz *= 0.08;
+      e.hitFlashTimer = 0.11;
 
       if (e.archetype === 'rusher') {
         e.meleeLungeTimer = 0;
@@ -1713,15 +1835,17 @@ export class EnemyManager {
       }
 
       if (e.archetype === 'shield') {
-        e.shieldStress += 95;
-        e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+        e.shieldHitDelay = 1.2;
+        e.shieldRecoil = 1.0;
+        e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 0.85);
         brokeArmorOrShield = true;
-        fx.spawnChipBurst(e.x, 1.15, e.z, nx, nz, 10, 0xffe08a, 1.25);
-        if (e.shieldStress >= 135) {
-          e.shieldStress = 0;
-          e.finishable = true;
-          e.finishableTimer = 4.5;
-          fx.spawnShardBurst(e.x, 1.15, e.z, nx, nz, 10, 0xa4b8c4, 1.15);
+        fx.spawnChipBurst(e.x, 1.15, e.z, nx, nz, 11, 0xffd884, 1.45);
+        fx.triggerPointLight(e.x, 1.15, e.z, 0xffba5c, 4.4, 0.055);
+        if (!e.shieldOverheated) {
+          e.shieldHeat += 65;
+          if (e.shieldHeat >= settings.shieldHeatCapacity) {
+            this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+          }
         }
       }
 
@@ -1739,14 +1863,15 @@ export class EnemyManager {
         this.slideBody(e, nx, nz, elite ? 0.65 : 1.65 + Math.random() * 0.45, spatialHash);
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
-        e.stumbleVelX = nx * 7.5;
-        e.stumbleVelZ = nz * 7.5;
+        const impactScale = settings.impactForceMul;
+        e.stumbleVelX = nx * 7.5 * Math.min(1.5, impactScale);
+        e.stumbleVelZ = nz * 7.5 * Math.min(1.5, impactScale);
         e.staggerTimer = Math.max(e.staggerTimer, 0.55);
         e.flinchHunch = 1.1;
         e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.65;
         e.shoulderKick = 0.85;
         this.slideBody(e, nx, nz, 0.42, spatialHash);
-        if (elite && !e.finishable && e.hp <= e.maxHp * 0.32) {
+        if (elite && e.archetype !== 'shield' && !e.finishable && e.hp <= e.maxHp * 0.32) {
           e.finishable = true;
           e.finishableTimer = 4.5;
           e.aimGlintActive = false;
@@ -1853,7 +1978,8 @@ export class EnemyManager {
         }
       }
 
-      const dmg = (hasIntactArmor ? 0.8 : 1.0) * 115 * falloff * coverMul;
+      const armorExplMul = e.archetype === 'heavy' ? 0.45 : 0.8;
+      const dmg = (hasIntactArmor ? armorExplMul : 1.0) * 115 * falloff * coverMul;
       e.hp -= dmg;
       dealtDamage += dmg;
       this.alertEnemy(e, cx, cz);
@@ -1876,17 +2002,21 @@ export class EnemyManager {
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
         if (e.archetype === 'shield') {
-          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
+          if (!e.shieldOverheated) {
+            this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+          }
+          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.0);
           anyArmorBroke = true;
         }
+        const hasRemainingArmor = e.armor
+          ? e.armor.chestHp > 0 || e.armor.leftHp > 0 || e.armor.rightHp > 0 || e.armor.helmetHp > 0
+          : false;
+        const canFinishExpl =
+          e.archetype === 'heavy'
+            ? (!hasRemainingArmor && (anyArmorBroke || fromFrag)) || (!e.finishable && e.hp <= e.maxHp * 0.35)
+            : fromFrag || chestBroke || (!e.finishable && e.hp <= e.maxHp * 0.32);
         // ONLY Elites become finishable
-        if (
-          elite &&
-          (fromFrag ||
-            chestBroke ||
-            e.archetype === 'shield' ||
-            (!e.finishable && e.hp <= e.maxHp * 0.32))
-        ) {
+        if (elite && e.archetype !== 'shield' && canFinishExpl) {
           e.finishable = true;
           e.finishableTimer = 4.5;
           e.meleeWindupTimer = 0;
@@ -1897,14 +2027,23 @@ export class EnemyManager {
           if (e.laserMesh) e.laserMesh.visible = false;
         }
         const effCourage = e.baseCourage * effCourageScale;
-        const kbSpeed = 8.5 * falloff * coverMul * flinchScale;
+        const impactScale = settings.impactForceMul;
+        const kbSpeed = 8.5 * falloff * coverMul * flinchScale * impactScale;
         e.stumbleVelX = nx * kbSpeed;
         e.stumbleVelZ = nz * kbSpeed;
         e.staggerTimer = Math.max(e.staggerTimer, 0.52);
         e.flinchHunch = 1.25 * flinchScale;
         e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.75 * flinchScale;
         e.shoulderKick = 0.8;
-        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && !e.finishable) {
+        if (e.archetype === 'heavy' && !e.finishable) {
+          e.hasAimLock = false;
+          e.heavyAimLocked = false;
+          e.aimGlintActive = false;
+          e.burstLeft = 0;
+          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+          e.aimTelegraphTimer = e.aimTelegraphDuration;
+          e.fireCooldown = Math.max(e.fireCooldown, e.aimTelegraphDuration + 0.12);
+        } else if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy' && !e.finishable) {
           e.suppression = 1.6;
           e.morale = Math.max(0.05, e.morale - 0.35 / effCourage);
           e.hasAimLock = false;
@@ -1912,7 +2051,7 @@ export class EnemyManager {
           e.aimGlintActive = false;
           e.burstLeft = 0;
           e.fireCooldown = Math.max(e.fireCooldown, 0.55);
-          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
           e.aimTelegraphTimer = e.aimTelegraphDuration;
           e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
           if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
@@ -2349,7 +2488,8 @@ export class EnemyManager {
     dirX: number,
     dirZ: number,
     aimAng: number,
-    spatialHash: SpatialHash
+    spatialHash: SpatialHash,
+    settings: GameSettings
   ): void {
     let slot: EnemyProjectile | null = null;
     let oldestSlot = this.projectiles[0];
@@ -2372,13 +2512,16 @@ export class EnemyManager {
     slot.dirX = dirX;
     slot.dirZ = dirZ;
     slot.yaw = aimAng;
-    slot.speed = e.archetype === 'heavy' ? 29.0 : e.archetype === 'shield' ? 15.0 : 16.5;
+    const baseProjSpeed =
+      e.archetype === 'heavy' ? 21.0 : e.archetype === 'shield' ? 11.5 : 12.5;
+    slot.speed = baseProjSpeed * Math.max(0.25, settings.enemyProjectileSpeedMul);
     slot.damage = e.archetype === 'heavy' ? 15 : 11;
     slot.scale = e.archetype === 'heavy' ? 1.3 : 1.0;
     slot.isHeavy = e.archetype === 'heavy';
+    slot.suppressedPlayer = false;
     slot.shooterId = e.id;
     slot.life = 0;
-    slot.maxLife = 2.2;
+    slot.maxLife = Math.min(5.0, 32.0 / Math.max(4.0, slot.speed));
     slot.ignoreLowIds.clear();
     spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, slot.ignoreLowIds);
   }
@@ -2401,7 +2544,7 @@ export class EnemyManager {
       this.shotsFiredOffScreen++;
       return;
     }
-    if (e.reloading || e.suppression > 0.05 || e.ammo <= 0) {
+    if (e.reloading || (e.archetype !== 'heavy' && e.suppression > 0.05) || e.ammo <= 0) {
       return;
     }
 
@@ -2457,7 +2600,7 @@ export class EnemyManager {
       spawnZ = e.z + sz * 0.25;
     }
 
-    this.spawnEnemyProjectile(e, spawnX, my, spawnZ, sx, sz, aimAng, spatialHash);
+    this.spawnEnemyProjectile(e, spawnX, my, spawnZ, sx, sz, aimAng, spatialHash, settings);
 
     fx.spawnSmoke(
       mx,
@@ -2483,7 +2626,7 @@ export class EnemyManager {
 
     e.isOpeningShot = false;
 
-    // Magazine empty -> seek cover / crouch and reload for 1.5s
+    // Magazine empty -> seek cover / crouch and reload (Heavy/Shield stay aggressive)
     if (e.ammo <= 0) {
       e.reloading = true;
       e.reloadTimer = e.reloadDuration;
@@ -2492,10 +2635,10 @@ export class EnemyManager {
       e.aimGlintActive = false;
       e.heavyAimLocked = false;
       e.telegraphLean = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       this.tryTriggerCallout(e, 'reload');
-      if (e.archetype === 'shield' || noCoverHunt) {
+      if (e.archetype === 'shield' || e.archetype === 'heavy' || noCoverHunt) {
         e.aiState = 'advance_cover';
         e.coverColliderId = -1;
         e.hasOpenBoundPoint = false;
@@ -2517,7 +2660,7 @@ export class EnemyManager {
     if (e.archetype === 'shield') {
       e.burstLeft = 0;
       e.fireCooldown = 0.85 + Math.random() * 0.35;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.hasAimLock = false;
       e.aimGlintActive = false;
@@ -2527,25 +2670,21 @@ export class EnemyManager {
 
     if (e.archetype === 'heavy') {
       if (e.burstLeft <= 0) {
-        e.burstLeft = 2;
+        e.burstLeft = 4;
       } else {
         e.burstLeft--;
       }
 
       if (e.burstLeft > 0) {
-        e.fireCooldown = 0.095;
+        e.fireCooldown = 0.11;
       } else {
-        e.fireCooldown = 0.65 + Math.random() * 0.35;
-        e.heavyAimLocked = false;
-        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
         e.aimTelegraphTimer = e.aimTelegraphDuration;
+        e.fireCooldown = e.aimTelegraphDuration + 0.35;
+        e.heavyAimLocked = false;
         e.hasAimLock = false;
         e.aimGlintActive = false;
         e.telegraphLean = 0;
-        if (!noCoverHunt && e.coverColliderId >= 0) {
-          e.aiState = 'cover_duck';
-          e.stateTimer = 0.48 + Math.random() * 0.28;
-        }
       }
       return;
     }
@@ -2562,7 +2701,7 @@ export class EnemyManager {
     } else {
       // Crisp between-burst pause (0.55 - 0.95s)
       e.fireCooldown = 0.55 + Math.random() * 0.4;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.hasAimLock = false;
       e.aimGlintActive = false;
@@ -2613,7 +2752,8 @@ export class EnemyManager {
     settings: GameSettings,
     onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
     onPerfectDodge?: () => void,
-    onFriendlyFireKill?: (isElite: boolean) => void
+    onFriendlyFireKill?: (isElite: boolean) => void,
+    onPlayerSuppressed?: (amount: number) => void
   ): void {
     let activeCount = 0;
 
@@ -2698,6 +2838,10 @@ export class EnemyManager {
       // Evaluate closest entity hit along segment
       if (playerHitT <= travelDist && (!ffTarget || playerHitT <= ffDist)) {
         if (!playerInvulnerable) {
+          if (!p.suppressedPlayer) {
+            p.suppressedPlayer = true;
+            if (onPlayerSuppressed) onPlayerSuppressed(p.isHeavy ? 34 : 14);
+          }
           onPlayerHit(p.damage, p.dirX, p.dirZ);
           p.active = false;
           continue;
@@ -2741,6 +2885,17 @@ export class EnemyManager {
 
         p.active = false;
         continue;
+      }
+
+      // Apply suppression once when hostile projectile whizzes within 1.6u of the player
+      if (!p.suppressedPlayer && !playerInvulnerable && onPlayerSuppressed) {
+        const clampedT = Math.max(0, Math.min(travelDist, proj));
+        const dx = p.x + p.dirX * clampedT - playerX;
+        const dz = p.z + p.dirZ * clampedT - playerZ;
+        if (dx * dx + dz * dz <= 1.6 * 1.6) {
+          p.suppressedPlayer = true;
+          onPlayerSuppressed(p.isHeavy ? 34 : 14);
+        }
       }
 
       if (coverHit) {
@@ -2942,9 +3097,12 @@ export class EnemyManager {
             o.flinchHunch = 1.05;
             if (isEliteArchetype(o.archetype)) {
               if (o.archetype === 'shield') {
-                o.shieldStaggerTimer = Math.max(o.shieldStaggerTimer, 1.3);
-              }
-              if (!o.finishable && (o.hp <= o.maxHp * 0.32 || o.archetype === 'shield')) {
+                if (!o.shieldOverheated) {
+                  this.triggerShieldOverheat(o, o.x, 1.15, o.z, enx, enz, settings, fx);
+                } else {
+                  o.shieldStaggerTimer = Math.max(o.shieldStaggerTimer, 1.0);
+                }
+              } else if (!o.finishable && o.hp <= o.maxHp * 0.32) {
                 o.finishable = true;
                 o.finishableTimer = 4.5;
                 o.aimGlintActive = false;
@@ -3018,7 +3176,8 @@ export class EnemyManager {
     isWorldOnScreen: (wx: number, wy: number, wz: number) => boolean,
     onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
     onPerfectDodge?: () => void,
-    onFriendlyFireKill?: (isElite: boolean) => void
+    onFriendlyFireKill?: (isElite: boolean) => void,
+    onPlayerSuppressed?: (amount: number) => void
   ): void {
     this.elapsedTime += dt;
     const moveOut = { x: 0, z: 0 };
@@ -3085,6 +3244,10 @@ export class EnemyManager {
             mat.color.setHex(e.baseColors[m]).lerp(this.corpseColor, e.corpseFade);
             mat.emissive.setHex(0x000000);
           }
+          if (e.shieldMat) {
+            e.shieldMat.color.setHex(0x22272d).lerp(this.corpseColor, e.corpseFade);
+            e.shieldMat.emissive.setHex(0x000000);
+          }
         }
         if (!e.collapsing) {
           const settleT = Math.max(0, Math.min(1, (e.corpseFade - 0.176) / 0.824));
@@ -3113,7 +3276,7 @@ export class EnemyManager {
         const mat = e.bodyMats[m];
         mat.color.setHex(e.baseColors[m]);
         if (e.hitFlashTimer > 0) {
-          mat.emissive.setHex(0x664433);
+          mat.emissive.setHex(0x885c42);
         } else if (e.finishable) {
           if (e.freezeTimer > 0) {
             mat.color.lerp(this.frostColor, 0.55);
@@ -3132,6 +3295,75 @@ export class EnemyManager {
       e.flinchTwist *= Math.max(0, 1 - dt * 8.5);
       e.flinchHunch *= Math.max(0, 1 - dt * 7.2);
       e.shoulderKick *= Math.max(0, 1 - dt * 10.0);
+
+      if (e.archetype === 'shield') {
+        e.shieldRecoil *= Math.max(0, 1 - dt * 14.0);
+        if (e.shieldOverheated) {
+          e.shieldRestTimer = Math.max(0, e.shieldRestTimer - dt);
+          e.shieldHeatFrac = Math.max(
+            0,
+            e.shieldRestTimer / Math.max(0.1, settings.shieldRestDuration)
+          );
+          if (e.shieldRestTimer > 0) {
+            e.finishable = true;
+            e.shieldSmokeAccum += dt;
+            if (e.shieldSmokeAccum >= 0.16 && e.freezeTimer <= 0) {
+              e.shieldSmokeAccum = 0;
+              const sx = e.x - Math.cos(e.yaw) * 0.36;
+              const sz = e.z + Math.sin(e.yaw) * 0.36;
+              fx.spawnSmoke(
+                sx + (Math.random() - 0.5) * 0.14,
+                1.28,
+                sz + (Math.random() - 0.5) * 0.14,
+                (Math.random() - 0.5) * 0.35,
+                0.85 + Math.random() * 0.35,
+                (Math.random() - 0.5) * 0.35,
+                0.22,
+                0xb5bec4,
+                0.62,
+                1.1
+              );
+            }
+          } else {
+            e.shieldOverheated = false;
+            e.shieldHeat = 0;
+            e.shieldHeatFrac = 0;
+            e.finishable = false;
+            e.finishableTimer = 0;
+            e.shieldStaggerTimer = 0;
+          }
+        } else {
+          if (e.shieldHitDelay > 0) {
+            e.shieldHitDelay = Math.max(0, e.shieldHitDelay - dt);
+          } else if (e.shieldHeat > 0) {
+            e.shieldHeat = Math.max(0, e.shieldHeat - 28.0 * dt);
+          }
+          e.shieldHeatFrac = Math.min(1.0, e.shieldHeat / Math.max(1, settings.shieldHeatCapacity));
+        }
+
+        if (e.shieldMat) {
+          if (e.freezeTimer > 0) {
+            e.shieldMat.color.setHex(0x22272d).lerp(this.frostColor, 0.55);
+            e.shieldMat.emissive.setHex(0x163847);
+          } else {
+            e.shieldMat.color.setHex(0x22272d);
+            const hf = e.shieldHeatFrac;
+            if (hf <= 0.005) {
+              e.shieldMat.emissive.setHex(0x000000);
+            } else if (hf < 0.5) {
+              this.shieldEmissiveScratch
+                .copy(this.shieldHeatCold)
+                .lerp(this.shieldHeatMid, hf * 2.0);
+              e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+            } else {
+              this.shieldEmissiveScratch
+                .copy(this.shieldHeatMid)
+                .lerp(this.shieldHeatHot, (hf - 0.5) * 2.0);
+              e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+            }
+          }
+        }
+      }
 
       if (Math.hypot(e.stumbleVelX, e.stumbleVelZ) > 0.05) {
         spatialHash.resolveCircleMove(
@@ -3207,7 +3439,7 @@ export class EnemyManager {
 
       const effShootRange =
         e.archetype === 'heavy'
-          ? 15.2
+          ? 16.0
           : e.archetype === 'shield'
             ? 11.0
             : e.archetype === 'grenadier'
@@ -3215,7 +3447,8 @@ export class EnemyManager {
               : e.archetype === 'rusher'
                 ? 12.0
                 : 14.8;
-      e.onScreen = distP <= 16.5 && isWorldOnScreen(e.x, 1.1, e.z);
+      e.onScreen =
+        distP <= (e.archetype === 'heavy' ? 18.0 : 16.5) && isWorldOnScreen(e.x, 1.1, e.z);
       e.aiThinkTimer -= dt;
       e.stateTimer -= dt;
 
@@ -3414,7 +3647,7 @@ export class EnemyManager {
             moveSpeed = 0;
             e.planted = true;
             e.sprinting = false;
-            e.meleeWindupTimer = 0.25;
+            e.meleeWindupTimer = 0.32;
             e.meleeLungeDirX = dirPX;
             e.meleeLungeDirZ = dirPZ;
             const desiredYaw = Math.atan2(dirPX, dirPZ);
@@ -3423,9 +3656,20 @@ export class EnemyManager {
             e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
             e.planted = false;
             e.sprinting = true;
-            const baseAng = Math.atan2(dirPX, dirPZ);
+            let goalX = playerX;
+            let goalZ = playerZ;
+            if (distP > 5.5) {
+              const flankFade = Math.min(1.0, (distP - 5.5) / 3.0);
+              const lat = e.rusherFlankOffset * flankFade;
+              goalX = playerX + (-dirPZ) * lat;
+              goalZ = playerZ + dirPX * lat;
+            }
+            const gdx = goalX - e.x;
+            const gdz = goalZ - e.z;
+            const gDist = Math.hypot(gdx, gdz) || 0.001;
+            const baseAng = Math.atan2(gdx / gDist, gdz / gDist);
             const weaveScale = distP > 3.2 ? 1.0 : Math.max(0, (distP - 2.0) / 1.2);
-            const weaveAng = Math.sin(this.elapsedTime * 3.8 + e.id * 1.7) * 0.32 * weaveScale;
+            const weaveAng = Math.sin(this.elapsedTime * 3.8 + e.id * 1.7) * 0.18 * weaveScale;
             let chaseDirX = Math.sin(baseAng + weaveAng);
             let chaseDirZ = Math.cos(baseAng + weaveAng);
 
@@ -3437,7 +3681,7 @@ export class EnemyManager {
               chaseDirZ = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
             }
 
-            const rusherSpd = 4.7;
+            const rusherSpd = settings.rusherSpeed;
             let targetVx = chaseDirX * rusherSpd;
             let targetVz = chaseDirZ * rusherSpd;
 
@@ -3540,7 +3784,7 @@ export class EnemyManager {
           const maxTurn = 2.6 * dt;
           e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
 
-          const shieldSpd = 2.3;
+          const shieldSpd = 1.95 * (1.0 - 0.55 * e.shieldHeatFrac);
           let targetVx = 0;
           let targetVz = 0;
           if (distP > 2.35) {
@@ -3668,7 +3912,7 @@ export class EnemyManager {
           e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 10.5));
           e.crouchAmount += ((suppressed ? 0.45 : 0.08) - e.crouchAmount) * Math.min(1, dt * 10);
 
-          const speeds = this.getMoveSpeeds(e);
+          const speeds = this.getMoveSpeeds(e, settings);
           let targetVx = 0;
           let targetVz = 0;
           e.planted = false;
@@ -3759,9 +4003,33 @@ export class EnemyManager {
           continue;
         }
 
-        // ALERTED COMBAT AI (Trooper & Heavy — Aggressive Hunter)
+        // ALERTED COMBAT AI (Trooper & Heavy — Relentless Gunner vs Cover Shooter)
         let showHeavyLaser = false;
-        e.suppression = Math.max(0, e.suppression - dt);
+        const isHeavy = e.archetype === 'heavy';
+        if (isHeavy) {
+          e.suppression = 0;
+          if (e.armor && Math.abs(e.armor.capacityApplied - settings.heavyArmorCapacity) > 0.5) {
+            const nextCap = Math.max(40, settings.heavyArmorCapacity);
+            const scale = nextCap / Math.max(1, e.armor.capacityApplied);
+            if (e.armor.chestHp > 0) e.armor.chestHp = Math.max(1, e.armor.chestHp * scale);
+            if (e.armor.leftHp > 0) e.armor.leftHp = Math.max(1, e.armor.leftHp * scale);
+            if (e.armor.rightHp > 0) e.armor.rightHp = Math.max(1, e.armor.rightHp * scale);
+            if (e.armor.helmetHp > 0) e.armor.helmetHp = Math.max(1, e.armor.helmetHp * scale);
+            e.armor.capacityApplied = nextCap;
+          }
+          const desiredAim = this.getTelegraphDuration('heavy', e.squadRole, settings);
+          if (Math.abs(e.aimTelegraphDuration - desiredAim) > 0.005) {
+            const frac =
+              e.aimTelegraphDuration > 0.01 ? e.aimTelegraphTimer / e.aimTelegraphDuration : 1;
+            e.aimTelegraphDuration = desiredAim;
+            e.aimTelegraphTimer = Math.max(0, Math.min(desiredAim, frac * desiredAim));
+            if (e.fireCooldown > desiredAim + 0.45) {
+              e.fireCooldown = desiredAim + 0.35;
+            }
+          }
+        } else {
+          e.suppression = Math.max(0, e.suppression - dt);
+        }
         e.morale = Math.min(1.0, e.morale + dt * 0.07 * effCourage);
         e.repositionTimer -= dt;
         e.fireCooldown = Math.max(0, e.fireCooldown - dt);
@@ -3829,8 +4097,12 @@ export class EnemyManager {
           }
         }
 
-        // Disable cover-seeking/ducking when <= 3 enemies remain, or push if stalled behind cover
-        if (noCoverHunt) {
+        const heavyActiveBurst = isHeavy && e.heavyAimLocked && e.burstLeft > 0;
+        const ignoreCover = noCoverHunt || isHeavy;
+        const chaseDistLimit = isHeavy ? 14.5 : 11.5;
+
+        // Disable cover-seeking/ducking when <= 3 enemies remain or for Heavy gunner
+        if (ignoreCover) {
           e.coverColliderId = -1;
           e.coverIsHigh = false;
         }
@@ -3838,7 +4110,8 @@ export class EnemyManager {
         const forceAdvanceLos = e.lostLosTimer > 1.5;
         const outsideLeash = distP > 16.0 || e.offScreenTimer > 0.25 || forceAdvanceLos;
         if (
-          (outsideLeash || (noCoverHunt && (!e.onScreen || !hasClearLos || distP > 11.5))) &&
+          !heavyActiveBurst &&
+          (outsideLeash || (ignoreCover && (!e.onScreen || !hasClearLos || distP > chaseDistLimit))) &&
           e.aiState !== 'advance_cover'
         ) {
           e.aiState = 'advance_cover';
@@ -3851,10 +4124,10 @@ export class EnemyManager {
           e.heavyAimLocked = false;
           e.telegraphLean = 0;
           e.burstLeft = 0;
-          if (forceAdvanceLos || noCoverHunt) {
+          if (forceAdvanceLos || ignoreCover) {
             e.coverColliderId = -1;
           }
-        } else if (!noCoverHunt && !outsideLeash && e.coverColliderId >= 0) {
+        } else if (!ignoreCover && !outsideLeash && e.coverColliderId >= 0) {
           if (this.isCoverFlanked(e, playerX, playerZ, distP, spatialHash)) {
             e.coverColliderId = -1;
             e.hasOpenBoundPoint = false;
@@ -3868,25 +4141,39 @@ export class EnemyManager {
           }
         }
 
-        const suppressed = e.suppression > 0.05;
+        const suppressed = !isHeavy && e.suppression > 0.05;
+
+        if (
+          isHeavy &&
+          e.aiState === 'advance_cover' &&
+          e.onScreen &&
+          hasClearLos &&
+          distP <= chaseDistLimit &&
+          !e.reloading
+        ) {
+          e.aiThinkTimer = 0;
+        }
 
         // Throttled Tactical Decision / Cover Query (~0.15..0.27s)
         if (e.aiThinkTimer <= 0) {
           e.aiThinkTimer = 0.15 + Math.random() * 0.12;
 
-          if (noCoverHunt) {
+          if (ignoreCover) {
             e.coverColliderId = -1;
             if (e.onScreen && hasClearLos && distP <= effShootRange && !e.reloading && !suppressed) {
               if (e.aiState !== 'cover_peek') {
                 e.aiState = 'cover_peek';
                 e.stateTimer = 2.4;
-                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                 e.aimTelegraphTimer = e.aimTelegraphDuration;
+                if (isHeavy) {
+                  e.fireCooldown = Math.min(e.fireCooldown, e.aimTelegraphDuration);
+                }
                 e.hasAimLock = false;
                 e.aimGlintActive = false;
                 e.heavyAimLocked = false;
               }
-            } else {
+            } else if (!heavyActiveBurst) {
               e.aiState = 'advance_cover';
               e.hasOpenBoundPoint = false;
               e.stateTimer = 1.2;
@@ -3965,7 +4252,7 @@ export class EnemyManager {
               } else if (!found) {
                 if (e.onScreen && hasClearLos && distP >= 7.0 && distP <= 14.0) {
                   e.aiState = 'cover_peek';
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -3999,7 +4286,7 @@ export class EnemyManager {
                 } else if (e.onScreen && hasClearLos) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4012,7 +4299,7 @@ export class EnemyManager {
               } else if (e.onScreen && hasClearLos) {
                 e.aiState = 'cover_peek';
                 e.stateTimer = e.squadRole === 'suppressor' ? 2.4 : 2.1;
-                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                 e.aimTelegraphTimer = e.aimTelegraphDuration;
                 e.hasAimLock = false;
                 e.aimGlintActive = false;
@@ -4112,7 +4399,7 @@ export class EnemyManager {
         }
 
         // State Execution & Bound-and-Plant Locomotion
-        const speeds = this.getMoveSpeeds(e);
+        const speeds = this.getMoveSpeeds(e, settings);
         let targetVx = 0;
         let targetVz = 0;
         e.planted = false;
@@ -4127,13 +4414,13 @@ export class EnemyManager {
           e.telegraphLean += (0 - e.telegraphLean) * Math.min(1, dt * 10);
           e.aimRaiseAmount += (0.2 - e.aimRaiseAmount) * Math.min(1, dt * 8);
 
-          if (!noCoverHunt && !outsideLeash && (e.reloading || suppressed) && e.coverColliderId < 0) {
+          if (!ignoreCover && !outsideLeash && (e.reloading || suppressed) && e.coverColliderId < 0) {
             e.crouchAmount += (0.84 - e.crouchAmount) * Math.min(1, dt * 10);
             e.planted = true;
           } else {
             e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 9);
 
-            if (noCoverHunt) {
+            if (ignoreCover) {
               e.sprinting = true;
               const spd = speeds.sprint;
               let dx = dirPX;
@@ -4160,7 +4447,7 @@ export class EnemyManager {
                 } else if (e.onScreen && hasClearLos && !outsideLeash) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4201,7 +4488,7 @@ export class EnemyManager {
                 if (!outsideLeash && e.onScreen && hasClearLos) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4259,96 +4546,97 @@ export class EnemyManager {
                 : 1.0;
           e.crouchAmount += (targetCrouch - e.crouchAmount) * Math.min(1, dt * 11.0);
           e.aimRaiseAmount += (0.1 - e.aimRaiseAmount) * Math.min(1, dt * 9);
-        } else if (e.aiState === 'cover_peek') {
-          if (e.reloading || suppressed) {
-            e.hasAimLock = false;
-            e.aimGlintActive = false;
-            e.heavyAimLocked = false;
-            e.telegraphLean = 0;
-            if (noCoverHunt) {
-              e.aiState = 'advance_cover';
-              e.coverColliderId = -1;
-            } else {
-              e.aiState = e.coverColliderId >= 0 ? 'cover_duck' : 'seek_cover';
-            }
-            e.stateTimer = e.reloading ? e.reloadTimer + 0.08 : Math.max(0.55, e.suppression);
-          } else {
-            const targetX = e.coverColliderId >= 0 ? e.peekSpotX : e.x;
-            const targetZ = e.coverColliderId >= 0 ? e.peekSpotZ : e.z;
-            const tx = targetX - e.x;
-            const tz = targetZ - e.z;
-            const tDist = Math.hypot(tx, tz);
-            const inPreShotWindow =
-              e.aimTelegraphTimer > 0 && e.aimTelegraphTimer < e.aimTelegraphDuration - 0.01;
-            const steppingToPeek =
-              e.coverColliderId >= 0 && tDist > 0.32 && !e.hasAimLock && !inPreShotWindow;
-
-            if (steppingToPeek) {
-              targetVx = (tx / tDist) * speeds.tactical;
-              targetVz = (tz / tDist) * speeds.tactical;
-            } else {
-              e.planted = true;
-            }
-
-            const desiredYaw =
-              e.archetype === 'heavy' && e.heavyAimLocked
-                ? e.heavyLockedAimYaw
-                : Math.atan2(dirPX, dirPZ);
-            e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 12.5));
-            e.crouchAmount += (0.1 - e.crouchAmount) * Math.min(1, dt * 12);
-
-            if (e.onScreen && hasClearLos && !steppingToPeek) {
-              if (e.fireCooldown > e.aimTelegraphDuration) {
-                e.aimRaiseAmount += (0.68 - e.aimRaiseAmount) * Math.min(1, dt * 12);
-                e.telegraphLean += (0.35 - e.telegraphLean) * Math.min(1, dt * 12);
-                e.aimGlintActive = false;
+          } else if (e.aiState === 'cover_peek') {
+            if (e.reloading || suppressed) {
+              e.hasAimLock = false;
+              e.aimGlintActive = false;
+              e.heavyAimLocked = false;
+              e.telegraphLean = 0;
+              if (ignoreCover) {
+                e.aiState = 'advance_cover';
+                e.coverColliderId = -1;
               } else {
-                e.aimRaiseAmount += (1.0 - e.aimRaiseAmount) * Math.min(1, dt * 18);
-                e.telegraphLean += (1.0 - e.telegraphLean) * Math.min(1, dt * 18);
-                if (e.aimTelegraphTimer > 0) {
-                  if (e.archetype === 'heavy' && e.aimTelegraphTimer > 0.20) {
-                    e.heavyLockedAimYaw = Math.atan2(dirPX, dirPZ);
-                    e.heavyAimLocked = false;
-                  }
-                  e.aimTelegraphTimer = Math.max(0, e.aimTelegraphTimer - dt);
-                  if (e.archetype === 'heavy' && e.aimTelegraphTimer <= 0.20 && !e.heavyAimLocked) {
-                    e.heavyAimLocked = true;
-                  }
-                  const glintWindow = Math.min(0.11, e.aimTelegraphDuration * 0.55);
-                  if (e.aimTelegraphTimer > 0 && e.aimTelegraphTimer <= glintWindow && e.muzzleFlashTimer <= 0) {
-                    e.aimGlintActive = true;
-                    e.aimGlintPhase = 1 - e.aimTelegraphTimer / glintWindow;
+                e.aiState = e.coverColliderId >= 0 ? 'cover_duck' : 'seek_cover';
+              }
+              e.stateTimer = e.reloading ? e.reloadTimer + 0.08 : Math.max(0.55, e.suppression);
+            } else {
+              const targetX = e.coverColliderId >= 0 ? e.peekSpotX : e.x;
+              const targetZ = e.coverColliderId >= 0 ? e.peekSpotZ : e.z;
+              const tx = targetX - e.x;
+              const tz = targetZ - e.z;
+              const tDist = Math.hypot(tx, tz);
+              const inPreShotWindow =
+                e.aimTelegraphTimer > 0 && e.aimTelegraphTimer < e.aimTelegraphDuration - 0.01;
+              const steppingToPeek =
+                e.coverColliderId >= 0 && tDist > 0.32 && !e.hasAimLock && !inPreShotWindow;
+
+              if (steppingToPeek) {
+                targetVx = (tx / tDist) * speeds.tactical;
+                targetVz = (tz / tDist) * speeds.tactical;
+              } else {
+                e.planted = true;
+              }
+
+              const desiredYaw =
+                e.archetype === 'heavy' && e.heavyAimLocked
+                  ? e.heavyLockedAimYaw
+                  : Math.atan2(dirPX, dirPZ);
+              e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 12.5));
+              e.crouchAmount += (0.1 - e.crouchAmount) * Math.min(1, dt * 12);
+
+              if (e.onScreen && hasClearLos && !steppingToPeek) {
+                if (e.fireCooldown > e.aimTelegraphDuration) {
+                  e.aimRaiseAmount += (0.68 - e.aimRaiseAmount) * Math.min(1, dt * 12);
+                  e.telegraphLean += (0.35 - e.telegraphLean) * Math.min(1, dt * 12);
+                  e.aimGlintActive = false;
+                } else {
+                  e.aimRaiseAmount += (1.0 - e.aimRaiseAmount) * Math.min(1, dt * 18);
+                  e.telegraphLean += (1.0 - e.telegraphLean) * Math.min(1, dt * 18);
+                  if (e.aimTelegraphTimer > 0) {
+                    const heavyLockWindow = Math.min(0.20, e.aimTelegraphDuration * 0.42);
+                    if (e.archetype === 'heavy' && e.aimTelegraphTimer > heavyLockWindow) {
+                      e.heavyLockedAimYaw = Math.atan2(dirPX, dirPZ);
+                      e.heavyAimLocked = false;
+                    }
+                    e.aimTelegraphTimer = Math.max(0, e.aimTelegraphTimer - dt);
+                    if (e.archetype === 'heavy' && e.aimTelegraphTimer <= heavyLockWindow && !e.heavyAimLocked) {
+                      e.heavyAimLocked = true;
+                    }
+                    const glintWindow = Math.min(0.18, e.aimTelegraphDuration * 0.45);
+                    if (e.aimTelegraphTimer > 0 && e.aimTelegraphTimer <= glintWindow && e.muzzleFlashTimer <= 0) {
+                      e.aimGlintActive = true;
+                      e.aimGlintPhase = 1 - e.aimTelegraphTimer / glintWindow;
+                    } else {
+                      e.aimGlintActive = false;
+                    }
+                    if (e.aimTelegraphTimer > 0 && e.archetype === 'heavy' && e.muzzleFlashTimer <= 0) {
+                      showHeavyLaser = true;
+                    }
+                    if (e.aimTelegraphTimer <= 0) {
+                      e.hasAimLock = true;
+                      e.aimGlintActive = false;
+                    }
                   } else {
                     e.aimGlintActive = false;
                   }
-                  if (e.aimTelegraphTimer > 0 && e.archetype === 'heavy' && e.muzzleFlashTimer <= 0) {
-                    showHeavyLaser = true;
-                  }
-                  if (e.aimTelegraphTimer <= 0) {
-                    e.hasAimLock = true;
-                    e.aimGlintActive = false;
-                  }
-                } else {
-                  e.aimGlintActive = false;
                 }
-              }
-            } else if (e.archetype === 'heavy' && e.heavyAimLocked && e.burstLeft > 0) {
-              // Keep locked burst orientation while firing
-              e.aimRaiseAmount = 1.0;
-              e.telegraphLean = 1.0;
-            } else {
-              e.aimGlintActive = false;
-              e.heavyAimLocked = false;
-              e.telegraphLean += ((steppingToPeek ? 0.25 : 0) - e.telegraphLean) * Math.min(1, dt * 10);
-              e.aimRaiseAmount += ((steppingToPeek ? 0.55 : 0.3) - e.aimRaiseAmount) * Math.min(1, dt * 8);
-              if (e.lostLosTimer > 0.3) {
-                e.hasAimLock = false;
-                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
-                e.aimTelegraphTimer = e.aimTelegraphDuration;
+              } else if (e.archetype === 'heavy' && e.heavyAimLocked && e.burstLeft > 0) {
+                // Keep locked burst orientation while firing
+                e.aimRaiseAmount = 1.0;
+                e.telegraphLean = 1.0;
+              } else {
+                e.aimGlintActive = false;
+                e.heavyAimLocked = false;
+                e.telegraphLean += ((steppingToPeek ? 0.25 : 0) - e.telegraphLean) * Math.min(1, dt * 10);
+                e.aimRaiseAmount += ((steppingToPeek ? 0.55 : 0.3) - e.aimRaiseAmount) * Math.min(1, dt * 8);
+                if (e.lostLosTimer > 0.3) {
+                  e.hasAimLock = false;
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphTimer = e.aimTelegraphDuration;
+                }
               }
             }
           }
-        }
 
         // Separation push & acceleration ONLY while moving (planted enemies stay completely still)
         if (!e.planted && Math.hypot(targetVx, targetVz) > 0.05) {
@@ -4509,7 +4797,8 @@ export class EnemyManager {
       settings,
       onPlayerHit,
       onPerfectDodge,
-      onFriendlyFireKill
+      onFriendlyFireKill,
+      onPlayerSuppressed
     );
     this.stepGrenades(
       dt,
@@ -4531,12 +4820,24 @@ export class EnemyManager {
     e.root.rotation.y = e.yaw;
 
     if (e.shieldGroup) {
-      if ((e.finishable || e.shieldStaggerTimer > 0) && e.alive) {
-        e.shieldGroup.rotation.y = 1.15;
-        e.shieldGroup.position.set(0.38, 0.42, 0.26);
+      if ((e.shieldOverheated || e.finishable) && e.alive) {
+        e.shieldGroup.rotation.set(0.14, -1.25, 0);
+        e.shieldGroup.position.set(-0.42, 0.36, 0.24);
+      } else if (e.shieldStaggerTimer > 0 && e.alive) {
+        e.shieldGroup.rotation.set(0.08, -0.95, 0);
+        e.shieldGroup.position.set(-0.34, 0.4, 0.28);
       } else {
-        e.shieldGroup.rotation.y = 0;
-        e.shieldGroup.position.set(0, 0.42, 0.44);
+        const wobbleAmp = e.shieldHeatFrac * 0.085;
+        const wobbleZ =
+          wobbleAmp > 0.002 ? Math.sin(this.elapsedTime * 28.0 + e.id) * wobbleAmp : 0;
+        const wobbleY =
+          wobbleAmp > 0.002 ? Math.cos(this.elapsedTime * 19.0 + e.id) * wobbleAmp * 0.55 : 0;
+        e.shieldGroup.rotation.set(-e.shieldRecoil * 0.28, wobbleY, wobbleZ);
+        e.shieldGroup.position.set(
+          0,
+          0.42 - e.shieldRecoil * 0.03,
+          0.44 - e.shieldRecoil * 0.18
+        );
       }
     }
 
@@ -4595,7 +4896,7 @@ export class EnemyManager {
       e.alive &&
       e.freezeTimer <= 0
     ) {
-      const windupFrac = 1 - Math.min(1, e.meleeWindupTimer / 0.25);
+      const windupFrac = 1 - Math.min(1, e.meleeWindupTimer / 0.32);
       e.torsoGroup.rotation.x = 0.28 * windupFrac + e.flinchHunch * 0.52;
       e.torsoGroup.rotation.y = e.flinchTwist - 0.38 * windupFrac;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
@@ -4702,12 +5003,38 @@ export class EnemyManager {
     return n;
   }
 
+  syncRusherHp(targetHp: number): void {
+    const nextMax = Math.max(1, Math.round(targetHp));
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive || e.archetype !== 'rusher') continue;
+      const frac = e.maxHp > 0 ? e.hp / e.maxHp : 1;
+      e.maxHp = nextMax;
+      e.hp = Math.max(1, Math.min(nextMax, frac * nextMax));
+    }
+  }
+
+  clearAllLiving(): void {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.alive) {
+        e.hp = 0;
+        this.finalizeEnemyDeath(e);
+      }
+      e.collapsing = false;
+      e.corpseFade = 1;
+      e.root.visible = false;
+    }
+    this.clearCallouts();
+  }
+
   dispose(): void {
     this.projMesh.dispose();
     for (const g of this.sharedGeos) g.dispose();
     for (const m of this.sharedMats) m.dispose();
     for (const e of this.enemies) {
       for (const m of e.bodyMats) m.dispose();
+      if (e.shieldMat) e.shieldMat.dispose();
       if (e.laserMat) e.laserMat.dispose();
     }
   }

@@ -40,7 +40,13 @@
       <div id="hud-subarea">
         <span id="subarea-label">VILNIUS TOWN HALL</span>
         <span class="sep">|</span>
-        <span id="wave-label">WAVE 1</span>
+        <span id="wave-label">WAVE 1/4</span>
+        <div id="wave-pips" class="wave-pips" aria-label="Wave progress">
+          <span class="wave-pip active"></span>
+          <span class="wave-pip"></span>
+          <span class="wave-pip"></span>
+          <span class="wave-pip"></span>
+        </div>
         <span class="sep">|</span>
         <span id="enemy-remaining">HOSTILES: 0</span>
       </div>
@@ -83,6 +89,15 @@
             <span class="cryo-pip ready"></span>
           </div>
         </div>
+        <div id="suppression-row" class="suppression-row">
+          <div class="suppression-header">
+            <span class="suppression-label">SUPPRESSION</span>
+            <span id="suppression-status" class="suppression-status">CLEAR</span>
+          </div>
+          <div class="suppression-track">
+            <div id="suppression-bar-fill" class="suppression-fill"></div>
+          </div>
+        </div>
         <div class="hp-row">
           <div class="hp-header">
             <span class="hp-label">HP</span>
@@ -118,9 +133,50 @@
         <div id="barrel-marker" title="Cursor Position"></div>
       </div>
 
-      <!-- Minimal death overlay -->
-      <div id="death-overlay" class="hidden" role="status" aria-live="assertive">
-        <div class="death-banner">DOWN // PRESS R OR SPACE TO RESTART</div>
+      <!-- Main Menu overlay (renders over live square) -->
+      <div id="main-menu-overlay" class="overlay-screen" role="dialog" aria-label="Main Menu">
+        <div class="menu-card">
+          <div class="menu-eyebrow">SECTOR 01 · ROTUŠĖS AIKŠTĖ</div>
+          <h1 class="menu-title">VILNIUS TOWN HALL</h1>
+          <div class="menu-subtitle">TACTICAL 4-WAVE SURVIVAL</div>
+          <div class="menu-controls">
+            WASD Move · Mouse Aim/Fire · Space Dash/Perfect Dodge · F/Shift Shove · RMB/G Frag · E Execute Elite · 1/2 Weapons · C Crouch · J Tuning
+          </div>
+          <div class="overlay-actions">
+            <button id="btn-play-game" type="button" class="overlay-btn primary">PLAY GAME</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Victory / Game Over overlay with run statistics -->
+      <div id="end-screen-overlay" class="overlay-screen hidden" role="dialog" aria-live="assertive">
+        <div class="menu-card end-card">
+          <h2 id="end-screen-title" class="end-title victory">VICTORY // SQUARE SECURED</h2>
+          <div id="end-screen-subtitle" class="menu-subtitle">ALL 4 WAVES NEUTRALIZED</div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-label">TIME</div>
+              <div id="stat-time" class="stat-value">00:00</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">KILLS</div>
+              <div id="stat-kills" class="stat-value">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">EXECUTIONS</div>
+              <div id="stat-executions" class="stat-value">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">WAVES SURVIVED</div>
+              <div id="stat-waves" class="stat-value">0 / 4</div>
+            </div>
+          </div>
+          <div class="overlay-actions">
+            <button id="btn-retry-game" type="button" class="overlay-btn primary">RETRY</button>
+            <button id="btn-main-menu" type="button" class="overlay-btn subtle">MAIN MENU</button>
+          </div>
+          <div class="overlay-hint">PRESS R OR SPACE TO RETRY</div>
+        </div>
       </div>
 
       <!-- Tabbed J-Key Engine Settings Panel -->

@@ -218,27 +218,57 @@ export interface GameSettings {
   showBarrelLead: boolean;
   enemyAccuracy: number;
   enemyCourage: number;
+  playerMoveSpeed: number;
+  firingSpeedMul: number;
+  shotgunEffectiveRange: number;
+  rifleEffectiveRange: number;
+  groundSpreadScale: number;
+  rusherSpeed: number;
+  enemyProjectileSpeedMul: number;
+  rifleFireInterval: number;
+  impactForceMul: number;
+  hitVignetteStrength: number;
+  rusherHp: number;
+  shieldHeatCapacity: number;
+  shieldRestDuration: number;
+  heavyAimTime: number;
+  heavyArmorCapacity: number;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
   arenaSize: 100,
   dashCooldown: 1.8,
-  cameraLookAhead: 2.8,
-  pistolTurnSpeed: 22.0,
-  rifleTurnSpeed: 18.0,
-  hitFlinchForce: 1.0,
-  cameraKickback: 1.0,
-  aimSettleSpeed: 1.0,
+  cameraLookAhead: 1.4,
+  pistolTurnSpeed: 22,
+  rifleTurnSpeed: 18,
+  hitFlinchForce: 1,
+  cameraKickback: 0.4,
+  aimSettleSpeed: 1,
   pistolMagSize: 6,
-  rifleMagSize: 24,
+  rifleMagSize: 30,
   reloadTime: 1.4,
-  dirtGrassDensity: 1.0,
-  treeHeightScale: 1.0,
-  canopyFadeOpacity: 0.25,
-  renderHeight: 360,
+  dirtGrassDensity: 1.65,
+  treeHeightScale: 1.4,
+  canopyFadeOpacity: 0.3,
+  renderHeight: 480,
   showBarrelLead: true,
-  enemyAccuracy: 1.0,
-  enemyCourage: 1.0
+  enemyAccuracy: 1.8,
+  enemyCourage: 1.4,
+  playerMoveSpeed: 5,
+  firingSpeedMul: 0.7,
+  shotgunEffectiveRange: 9,
+  rifleEffectiveRange: 15.5,
+  groundSpreadScale: 2.2,
+  rusherSpeed: 5,
+  enemyProjectileSpeedMul: 1.6,
+  rifleFireInterval: 0.31,
+  impactForceMul: 1,
+  hitVignetteStrength: 1,
+  rusherHp: 55,
+  shieldHeatCapacity: 360,
+  shieldRestDuration: 4,
+  heavyAimTime: 0.5,
+  heavyArmorCapacity: 320
 };
 
 export interface WeaponSpec {
@@ -273,7 +303,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     turnSpreadFactor: 0.015,
     recoilBloom: 0.035,
     kickStrength: 0.42,
-    knockback: 1.15,
+    knockback: 2.4,
     range: 18,
     muzzleOffsetForward: 0.68,
     muzzleOffsetRight: 0.18,
@@ -282,7 +312,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
   rifle: {
     id: 'rifle',
     label: 'HEAVY RIFLE',
-    fireInterval: 0.16,
+    fireInterval: 0.24,
     damage: 32,
     armorDamage: 34,
     baseSpread: 0.008,
@@ -290,7 +320,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     moveSpreadFactor: 0.012,
     turnSpreadFactor: 0.015,
     recoilBloom: 0.018,
-    kickStrength: 0.32,
+    kickStrength: 0.44,
     knockback: 0.64,
     range: 52,
     muzzleOffsetForward: 0.94,
