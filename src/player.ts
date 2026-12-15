@@ -142,11 +142,11 @@ export class PlayerController {
   dashDuration = 0.22;
   dashCooldownTimer = 0;
   dashIframeTimer = 0;
+  private dashBufferTimer = 0;
+  private autoReloadTimer = 0;
   private dashDirX = 0;
   private dashDirZ = 1;
   private dashDustAccum = 0;
-  private dashBufferTimer = 0;
-  private autoReloadTimer = 0;
 
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
@@ -200,6 +200,7 @@ export class PlayerController {
     this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     this.shadowMesh.position.y = 0.025;
     this.root.add(this.shadowMesh);
+
     const ringGeo = addGeo(new THREE.RingGeometry(0.56, 0.68, 20));
     ringGeo.rotateX(-Math.PI * 0.5);
     const ringMat = addMat(
@@ -495,6 +496,8 @@ export class PlayerController {
     this.dashTimer = 0;
     this.dashCooldownTimer = 0;
     this.dashIframeTimer = 0;
+    this.dashBufferTimer = 0;
+    this.autoReloadTimer = 0;
     this.ownLowCoverIds.clear();
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
@@ -964,7 +967,12 @@ export class PlayerController {
    * Brief ~0.25s i-frame window, crisp foot dust puff.
    */
   triggerDash(moveX: number, moveZ: number, settings: GameSettings, fx: FxPoolManager): boolean {
-    if (this.dashCooldownTimer > 0 || this.dashTimer > 0) return false;
+    if (this.dashCooldownTimer > 0 || this.dashTimer > 0) {
+      this.dashBufferTimer = 0.16;
+      return false;
+    }
+    this.dashBufferTimer = 0;
+    sfx.playDash();
     const len = Math.hypot(moveX, moveZ);
     if (len > 0.01) {
       this.dashDirX = moveX / len;
@@ -1027,6 +1035,7 @@ export class PlayerController {
     feedback?: CombatFeedback
   ): boolean {
     if (this.shoveCooldownTimer > 0) return false;
+    sfx.playShove();
     this.shoveCooldownTimer = 1.0;
     this.shoveAnimTimer = 0.24;
     this.recoilKickArm = 0;
@@ -1116,6 +1125,7 @@ export class PlayerController {
     this.burstDelayTimer = 0;
     this.reloadDuration = this.getEffectiveReloadTime(this.weapon, settings);
     this.reloadTimer = this.reloadDuration;
+    sfx.playReload();
     this.readActiveWeaponAnchors();
     fx.spawnDroppedMagazine(
       this.tmpEjectPos.x,
@@ -1205,6 +1215,18 @@ export class PlayerController {
     }
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
+    if (this.dashBufferTimer > 0) {
+      this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
+      if (this.dashCooldownTimer <= 0 && this.dashTimer <= 0) {
+        this.triggerDash(input.moveX, input.moveZ, settings, fx);
+      }
+    }
+    if (this.autoReloadTimer > 0) {
+      this.autoReloadTimer = Math.max(0, this.autoReloadTimer - dt);
+      if (this.autoReloadTimer <= 0 && !this.reloading && this.ammo[this.weapon] <= 0 && !isSafeHub) {
+        this.startReload(settings, fx);
+      }
+    }
     this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
     if (wantsFiring) {
       this.firingMoveTimer = 0.32;
@@ -1381,9 +1403,8 @@ export class PlayerController {
     const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor * spreadMod;
     const turnLagBloom =
       Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor * spreadMod;
-    const suppFrac = this.suppression / 100;
-    const suppSpread = suppFrac * 0.16;
-    const effectiveMaxSpread = spec.maxSpread * spreadMod + suppFrac * 0.14;
+    const suppSpread = 0;
+    const effectiveMaxSpread = spec.maxSpread * spreadMod;
     const desiredSpread = Math.min(
       effectiveMaxSpread,
       spec.baseSpread * spreadMod * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread + suppSpread
@@ -1432,6 +1453,12 @@ export class PlayerController {
             this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, true);
           }
         }
+      }
+
+      if (wantsFiring && this.reloading && this.ammo[this.weapon] > 0) {
+        this.reloading = false;
+        this.reloadTimer = 0;
+        this.reloadLower = 0;
       }
 
       if (
@@ -1600,7 +1627,7 @@ export class PlayerController {
     fx: FxPoolManager,
     renderer: PixelRenderer,
     aimDist: number,
-    moveSpeed: number,
+    _moveSpeed: number,
     feedback?: CombatFeedback,
     isBurstFollowup = false
   ): void {
@@ -1613,6 +1640,11 @@ export class PlayerController {
     const prog = this.weaponProg[this.weapon];
 
     this.ammo[this.weapon]--;
+    if (this.weapon === 'pistol') sfx.playShotgun(empowered);
+    else sfx.playRifle(empowered);
+    if (this.ammo[this.weapon] <= 0) {
+      this.autoReloadTimer = 0.12;
+    }
     const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
     this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
     this.firingMoveTimer = 0.32;
@@ -1698,13 +1730,9 @@ export class PlayerController {
     if (this.weapon === 'pistol') {
       // Slot 1: 6-pellet Shotgun with cursor-zone scatter & close-range shred/falloff
       const pelletCount = 6;
-      const closeTerm = Math.min(clampedDist, 6.0) * 0.08;
-      const midTerm = Math.min(1.5, Math.max(0, clampedDist - 6.0)) * 0.2;
-      const farExcess = Math.max(0, clampedDist - 7.5);
-      const farTerm = farExcess * 0.48 + farExcess * farExcess * 0.055;
-      const baseR = (0.25 + closeTerm + midTerm + farTerm) * mods.spreadMul;
-      const spreadContrib = clampedDist * this.currentSpread * 1.5;
-      const scatterR = Math.min(clampedDist * 0.78, (baseR + spreadContrib) * spreadScale);
+      const baseR = (0.16 + clampedDist * 0.09) * mods.spreadMul;
+      const spreadContrib = clampedDist * this.currentSpread * 0.75;
+      const scatterR = Math.min(clampedDist * 0.35, (baseR + spreadContrib) * spreadScale);
       const sector = (Math.PI * 2) / pelletCount;
 
       for (let p = 0; p < pelletCount; p++) {
@@ -1887,20 +1915,11 @@ export class PlayerController {
         }
       }
     } else {
-      // Slot 2: Heavy Rifle — cursor-zone Gaussian scatter, optimal mid-range precision, pierces up to 2 enemies (3 total)
-      const moveFrac = Math.min(1.0, moveSpeed / Math.max(1.0, settings.playerMoveSpeed));
-      const optDistR = 0.08 + Math.min(clampedDist, 10.5) * 0.022;
-      const transDistR = Math.min(1.5, Math.max(0, clampedDist - 10.5)) * 0.24;
-      const longExcess = Math.max(0, clampedDist - 12.0);
-      const longDistR = longExcess * 0.26 + longExcess * longExcess * 0.014;
-      const distR = (optDistR + transDistR + longDistR) * mods.spreadMul;
-      const spreadR = clampedDist * this.currentSpread * 2.1;
-      const movePenalty = moveFrac * moveFrac * (0.45 + clampedDist * 0.11) * mods.spreadMul;
-      const inOptimalRange = clampedDist <= 10.5;
-      const plantedTighten = inOptimalRange ? 0.62 + 0.38 * moveFrac : 0.85 + 0.15 * moveFrac;
-      const crouchTighten = this.crouchAmount > 0.5 ? 0.78 : 1.0;
-      const rawR = ((distR + spreadR) * plantedTighten + movePenalty) * crouchTighten * spreadScale;
-      const scatterR = Math.min(clampedDist * 0.78, rawR);
+      // Slot 2: Heavy Rifle — crisp cursor-zone precision, pierces up to 2 enemies (3 when empowered)
+      const distR = (0.04 + clampedDist * 0.018) * mods.spreadMul;
+      const spreadR = clampedDist * this.currentSpread * 0.75;
+      const crouchTighten = this.crouchAmount > 0.5 ? 0.65 : 1.0;
+      const scatterR = Math.min(clampedDist * 0.18, (distR + spreadR) * crouchTighten * spreadScale);
 
       const u1 = Math.max(1e-6, Math.random());
       const u2 = Math.random();
@@ -1927,7 +1946,7 @@ export class PlayerController {
         ignoreSet
       );
 
-      const maxPierceHits = 1;
+      const maxPierceHits = empowered ? 3 : 2;
       const hitCount = enemies.raycastEnemiesPiercing(
         this.x,
         this.z,

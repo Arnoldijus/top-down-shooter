@@ -177,9 +177,9 @@ export class PixelRenderer {
 
       this.hemiLight.color.setHex(skyHex);
       this.hemiLight.groundColor.setHex(groundHex);
-      this.hemiLight.intensity = 0.56;
+      this.hemiLight.intensity = 1.05;
       this.dirLight.color.setHex(dirHex);
-      this.dirLight.intensity = 0.42;
+      this.dirLight.intensity = 0.85;
       this.dirLight.position.set(18, 36, 14);
     } else {
       switch (atmosphere) {
@@ -194,13 +194,13 @@ export class PixelRenderer {
           this.dirLight.position.set(28, 22, 18);
           break;
         case 'night_rain':
-          bgHex = 0x111a26;
-          fogDensity = 0.0135;
-          this.hemiLight.color.setHex(0x4c688a);
-          this.hemiLight.groundColor.setHex(0x1c2530);
-          this.hemiLight.intensity = 0.82;
-          this.dirLight.color.setHex(0x7fa4cc);
-          this.dirLight.intensity = 0.72;
+          bgHex = 0x1a2636;
+          fogDensity = 0.011;
+          this.hemiLight.color.setHex(0x6d8eb5);
+          this.hemiLight.groundColor.setHex(0x2a3644);
+          this.hemiLight.intensity = 1.2;
+          this.dirLight.color.setHex(0xa2c4eb);
+          this.dirLight.intensity = 1.02;
           this.dirLight.position.set(-14, 30, 16);
           break;
         case 'snow':

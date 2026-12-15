@@ -7,7 +7,9 @@ export class SoundEngine {
     if (this.muted) return;
     try {
       if (!this.ctx) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return;
         this.ctx = new AudioCtx();
         this.noiseBuffer = this.createNoiseBuffer(this.ctx);
@@ -40,7 +42,6 @@ export class SoundEngine {
     if (!ctx || !this.noiseBuffer) return;
     const t = ctx.currentTime;
 
-    // Žemas smūgis (kick)
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'triangle';
@@ -52,7 +53,6 @@ export class SoundEngine {
     osc.start(t);
     osc.stop(t + 0.2);
 
-    // Šūvio sprogimas (triukšmas)
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter();
@@ -73,7 +73,6 @@ export class SoundEngine {
     if (!ctx || !this.noiseBuffer) return;
     const t = ctx.currentTime;
 
-    // Aštrus šautuvo kalimas
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sawtooth';
@@ -106,21 +105,18 @@ export class SoundEngine {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     if (kind === 'shield') {
-      // Metalinis atšokimas nuo skydo
       osc.type = 'square';
       osc.frequency.setValueAtTime(1350 + Math.random() * 250, t);
       osc.frequency.exponentialRampToValueAtTime(620, t + 0.06);
       gain.gain.setValueAtTime(0.11, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
     } else if (kind === 'kill') {
-      // Ryškus nužudymo patvirtinimas
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(520, t);
       osc.frequency.exponentialRampToValueAtTime(860, t + 0.075);
       gain.gain.setValueAtTime(0.18, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
     } else {
-      // Sausas smūgis į kūną
       osc.type = 'sine';
       osc.frequency.setValueAtTime(240 + Math.random() * 40, t);
       osc.frequency.exponentialRampToValueAtTime(95, t + 0.045);

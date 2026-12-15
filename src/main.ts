@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sfx } from './audio';
 import { EnemyManager, EnemyUnit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
@@ -352,6 +353,7 @@ function syncVignetteTheme(hpFrac: number): void {
 }
 
 function triggerHitMarker(kind: HitMarkerKind): void {
+  sfx.playHit(kind);
   if (
     hitMarkerTimer > 0.045 &&
     (hitMarkerKind === 'kill' || (hitMarkerKind === 'normal' && kind === 'shield'))
@@ -2148,7 +2150,6 @@ let fpsAccum = 0;
 let fpsFrames = 0;
 let currentFps = 60;
 let debugStateAccum = 0.25;
-const barrelScreen = { x: 0, y: 0 };
 const finisherLungeOut = { x: 0, z: 0 };
 
 function syncOverlayUi(): void {
@@ -2497,6 +2498,7 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerdown', (e) => {
+  sfx.unlock();
   syncGameState();
   if (gameState !== 'PLAYING') return;
   if (currentLocation === 'HUB' || executionState.active) return;
@@ -2543,6 +2545,7 @@ function findNearestHubAnchorInRange(): HubInteractAnchor | null {
 }
 
 window.addEventListener('keydown', (e) => {
+  sfx.unlock();
   const code = e.code;
   if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
@@ -2859,16 +2862,12 @@ function updateHudAndReticle(): void {
     retHitMarkerEl.classList.add('hidden');
   }
 
-  // Unified spread reticle at projected barrel aim point + subtle cursor dot (Square combat only)
+  // Direct low-latency reticle locked to mouse cursor (Square combat only)
   if (gameState === 'PLAYING' && currentLocation === 'SQUARE') {
-    const aimDist = Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z);
-    const maxEffRange = player.getEffectiveRange(player.weapon, settings);
-    const bp = player.getBarrelPointAtDistance(aimDist, maxEffRange);
-    pixelRenderer.worldToScreen(bp.x, bp.y, bp.z, barrelScreen);
     reticleSvg.style.display = 'block';
-    reticleSvg.style.left = `${barrelScreen.x}px`;
-    reticleSvg.style.top = `${barrelScreen.y}px`;
-    barrelMarkerEl.style.display = 'block';
+    reticleSvg.style.left = `${mouseScreenX}px`;
+    reticleSvg.style.top = `${mouseScreenY}px`;
+    barrelMarkerEl.style.display = 'none';
   } else {
     reticleSvg.style.display = 'none';
     barrelMarkerEl.style.display = 'none';
@@ -3406,6 +3405,7 @@ function applyPlayerDamage(
   kickStrength: number
 ): void {
   if (gameState !== 'PLAYING' || player.isInvulnerable() || damage <= 0) return;
+  sfx.playPlayerHit();
   const prevHp = player.hp;
   player.hp = Math.max(0, player.hp - damage);
   const applied = prevHp - player.hp;
@@ -3459,6 +3459,7 @@ function handlePerfectDodge(): void {
 }
 
 function handleFragDetonation(cx: number, cz: number, _radius: number): void {
+  sfx.playExplosion();
   enemyMgr.alertNearby(cx, cz, 26, cx, cz);
   const res = enemyMgr.applyExplosionDamage(
     cx,
@@ -3529,6 +3530,7 @@ function handleFragDetonation(cx: number, cz: number, _radius: number): void {
 }
 
 function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
+  sfx.playExplosion();
   fx.spawnCarExplosion(cx, cz, radius);
   enemyMgr.alertNearby(cx, cz, 28, cx, cz);
 

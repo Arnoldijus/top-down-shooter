@@ -2178,7 +2178,7 @@ export class FxPoolManager {
 
   setWeatherAtmosphere(atmosphere: AtmosphereId, isHub: boolean): void {
     this.weatherAtmosphere = atmosphere;
-    if (isHub || atmosphere === 'overcast' || atmosphere === 'monochrome') {
+    if (isHub || atmosphere === 'overcast' || atmosphere === 'monochrome' || atmosphere === 'heavy_fog') {
       this.weatherActive = false;
       this.weatherActiveCount = 0;
       this.weatherMesh.visible = false;
