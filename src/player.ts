@@ -145,6 +145,8 @@ export class PlayerController {
   private dashDirX = 0;
   private dashDirZ = 1;
   private dashDustAccum = 0;
+  private dashBufferTimer = 0;
+  private autoReloadTimer = 0;
 
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
@@ -198,6 +200,19 @@ export class PlayerController {
     this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     this.shadowMesh.position.y = 0.025;
     this.root.add(this.shadowMesh);
+    const ringGeo = addGeo(new THREE.RingGeometry(0.56, 0.68, 20));
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const ringMat = addMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x86e0f0,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      })
+    );
+    const playerRing = new THREE.Mesh(ringGeo, ringMat);
+    playerRing.position.y = 0.032;
+    this.root.add(playerRing);
 
     const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x38414b }));
     const bootMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1d2025 }));
