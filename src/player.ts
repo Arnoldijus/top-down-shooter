@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sfx } from './audio';
 import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
