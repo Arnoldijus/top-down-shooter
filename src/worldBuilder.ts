@@ -5,6 +5,7 @@ import { StructureHitFxPayload, StructureMaterialKind } from './particles';
 import {
   CarPlacement,
   ColliderBox,
+  desaturateHex,
   EnemyCanopyTarget,
   GameSettings,
   HubCalloutView,
@@ -344,6 +345,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   const dummy = new THREE.Object3D();
   const tempColor = new THREE.Color();
+  const isMono = grid.atmosphere === 'monochrome';
+  const toneHex = (hex: number, contrast = 1.16): number =>
+    isMono ? desaturateHex(hex, contrast) : hex;
 
   // 2. Walls, Town Hall Facade, Columns, Steps, Fountain, Benches & Streetlamps
   const wallGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
@@ -380,7 +384,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
     wallMesh.setMatrixAt(0, dummy.matrix);
-    wallMesh.setColorAt(0, tempColor.setHex(0x626769));
+    wallMesh.setColorAt(0, tempColor.setHex(toneHex(0x626769)));
   } else {
     for (let i = 0; i < boxWallSegs.length; i++) {
       const w = boxWallSegs[i];
@@ -389,7 +393,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(w.w, w.h, w.d);
       dummy.updateMatrix();
       wallMesh.setMatrixAt(i, dummy.matrix);
-      wallMesh.setColorAt(i, tempColor.setHex(w.colorHex));
+      wallMesh.setColorAt(i, tempColor.setHex(toneHex(w.colorHex)));
 
       if (w.occluder) {
         const oid = occluderStates.length;
@@ -418,7 +422,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
     colMesh.setMatrixAt(0, dummy.matrix);
-    colMesh.setColorAt(0, tempColor.setHex(0xd8dce0));
+    colMesh.setColorAt(0, tempColor.setHex(toneHex(0xd8dce0)));
   } else {
     for (let i = 0; i < colSegs.length; i++) {
       const c = colSegs[i];
@@ -427,7 +431,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(c.w, c.h, c.d);
       dummy.updateMatrix();
       colMesh.setMatrixAt(i, dummy.matrix);
-      colMesh.setColorAt(i, tempColor.setHex(c.colorHex));
+      colMesh.setColorAt(i, tempColor.setHex(toneHex(c.colorHex)));
 
       if (c.occluder) {
         const oid = occluderStates.length;
@@ -453,13 +457,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   for (const f of fountainSegs) {
     const r = f.w * 0.5;
     const basinGeo = trackGeo(new THREE.CylinderGeometry(r, r * 1.04, f.h, 12));
-    const basinMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: f.colorHex }));
+    const basinMat = trackMat(
+      new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(f.colorHex) })
+    );
     const basinMesh = new THREE.Mesh(basinGeo, basinMat);
     basinMesh.position.set(f.x, f.h * 0.5, f.z);
     group.add(basinMesh);
 
     const waterGeo = trackGeo(new THREE.CylinderGeometry(r * 0.84, r * 0.84, 0.08, 12));
-    const waterMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x3b5866 }));
+    const waterMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x3b5866) }));
     const waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.position.set(f.x, f.h - 0.12, f.z);
     group.add(waterMesh);
@@ -502,7 +508,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(b.w, 0.14, b.d * 0.72);
       dummy.updateMatrix();
       benchMesh.setMatrixAt(bi, dummy.matrix);
-      benchMesh.setColorAt(bi, tempColor.setHex(b.colorHex));
+      benchMesh.setColorAt(bi, tempColor.setHex(toneHex(b.colorHex)));
       bi++;
 
       const baseIdx = bi;
@@ -512,7 +518,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(b.w * 0.82, 0.38, b.d * 0.55);
       dummy.updateMatrix();
       benchMesh.setMatrixAt(bi, dummy.matrix);
-      benchMesh.setColorAt(bi, tempColor.setHex(0x8a8f94));
+      benchMesh.setColorAt(bi, tempColor.setHex(toneHex(0x8a8f94)));
       bi++;
 
       benchStates.push({
@@ -554,7 +560,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   if (lampSegs.length > 0) {
     const poleGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.13, 1, 6));
-    const poleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2a3036 }));
+    const poleMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x2a3036) }));
     const poleMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampSegs.length);
     poleMesh.frustumCulled = false;
 
@@ -579,11 +585,24 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     lampGlowTex = new THREE.CanvasTexture(glowCanvas);
     const glowGeo = trackGeo(new THREE.PlaneGeometry(7.2, 7.2));
     glowGeo.rotateX(-Math.PI * 0.5);
+    const glowOpacity = isHub
+      ? 0.85
+      : grid.atmosphere === 'night_rain'
+        ? 0.95
+        : grid.atmosphere === 'heavy_fog'
+          ? 0.86
+          : 0.72;
+    const glowScale = !isHub && grid.atmosphere === 'night_rain'
+      ? 1.35
+      : !isHub && grid.atmosphere === 'heavy_fog'
+        ? 1.18
+        : 1.0;
     const glowMat = trackMat(
       new THREE.MeshBasicMaterial({
         map: lampGlowTex,
+        color: isMono ? 0xdadada : 0xffffff,
         transparent: true,
-        opacity: isHub ? 0.85 : 0.72,
+        opacity: glowOpacity,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       })
@@ -592,17 +611,28 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     lampGlowMesh.frustumCulled = false;
     lampGlowMeshRef = lampGlowMesh;
 
-    // Pick at most 2 central lamps to receive a real non-shadow PointLight
+    // Pick at most 2 central lamps (or HUB litLampIndices) to receive a real non-shadow PointLight
     const rankedLampIndices = lampSegs
       .map((lp, idx) => ({ idx, distSq: lp.x * lp.x + lp.z * lp.z }))
       .sort((a, b) => a.distSq - b.distSq);
+    const hubLitSet =
+      isHub && grid.hubMeta?.litLampIndices && grid.hubMeta.litLampIndices.length > 0
+        ? new Set<number>(grid.hubMeta.litLampIndices.slice(0, 2))
+        : null;
     const pointLightLampSet = new Set<number>();
-    for (let k = 0; k < Math.min(2, rankedLampIndices.length); k++) {
-      pointLightLampSet.add(rankedLampIndices[k].idx);
+    if (hubLitSet) {
+      for (const idx of hubLitSet) {
+        if (idx >= 0 && idx < lampSegs.length) pointLightLampSet.add(idx);
+      }
+    } else {
+      for (let k = 0; k < Math.min(2, rankedLampIndices.length); k++) {
+        pointLightLampSet.add(rankedLampIndices[k].idx);
+      }
     }
 
     for (let i = 0; i < lampSegs.length; i++) {
       const lp = lampSegs[i];
+      const isLampLit = hubLitSet ? hubLitSet.has(i) : true;
       dummy.position.set(lp.x, lp.h * 0.5, lp.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, lp.h, 1);
@@ -613,18 +643,33 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       bulbMesh.setMatrixAt(i, dummy.matrix);
-      bulbMesh.setColorAt(i, tempColor.setHex(isHub ? 0xffe09c : 0xf6df9f));
+      bulbMesh.setColorAt(
+        i,
+        tempColor.setHex(isLampLit ? toneHex(isHub ? 0xffe09c : 0xf6df9f) : 0x1b1f25)
+      );
 
-      dummy.position.set(lp.x, 0.032, lp.z);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      lampGlowMesh.setMatrixAt(i, dummy.matrix);
+      if (isLampLit) {
+        dummy.position.set(lp.x, 0.032, lp.z);
+        dummy.scale.set(glowScale, 1, glowScale);
+        dummy.updateMatrix();
+        lampGlowMesh.setMatrixAt(i, dummy.matrix);
+      } else {
+        dummy.position.set(0, -100, 0);
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        lampGlowMesh.setMatrixAt(i, dummy.matrix);
+      }
 
       let ptLight: THREE.PointLight | null = null;
-      if (pointLightLampSet.has(i)) {
+      if (isLampLit && pointLightLampSet.has(i)) {
         ptLight = isHub
-          ? new THREE.PointLight(0xffbd64, 2.75, 16.5, 1.45)
-          : new THREE.PointLight(0xffcf82, 1.35, 11.5, 2.0);
+          ? new THREE.PointLight(toneHex(0xffbd64), 2.75, 16.5, 1.45)
+          : new THREE.PointLight(
+              toneHex(grid.atmosphere === 'night_rain' ? 0xffd58e : 0xffcf82),
+              grid.atmosphere === 'night_rain' ? 1.7 : 1.35,
+              grid.atmosphere === 'night_rain' ? 13.5 : 11.5,
+              2.0
+            );
         ptLight.castShadow = false;
         ptLight.position.set(lp.x, lp.h + 0.05, lp.z);
         group.add(ptLight);
@@ -634,8 +679,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         x: lp.x,
         z: lp.z,
         h: lp.h,
-        hp: 24,
-        lit: true,
+        hp: isLampLit ? 24 : 0,
+        lit: isLampLit,
         poleIdx: i,
         bulbIdx: i,
         pointLight: ptLight,
@@ -678,7 +723,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const mat = trackMat(
       new THREE.MeshLambertMaterial({
         map: texSet.concrete,
-        color: 0xd0d4d8,
+        color: toneHex(0xd0d4d8),
         transparent: true,
         opacity: 0.3,
         depthWrite: false
@@ -708,7 +753,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       os.mesh.setMatrixAt(os.instanceIndex, dummy.matrix);
 
       const proxy = occluderProxies[os.proxySlot];
-      proxy.mat.color.setHex(os.seg.colorHex);
+      proxy.mat.color.setHex(toneHex(os.seg.colorHex));
       proxy.mat.opacity = os.fadeOpacity;
       const active = os.isColumn ? proxy.colMesh : proxy.boxMesh;
       const inactive = os.isColumn ? proxy.boxMesh : proxy.colMesh;
@@ -756,7 +801,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(p.w, p.h, p.d);
       dummy.updateMatrix();
       mesh.setMatrixAt(idx, dummy.matrix);
-      mesh.setColorAt(idx, tempColor.setHex(p.colorHex));
+      mesh.setColorAt(idx, tempColor.setHex(toneHex(p.colorHex)));
       indices.push(idx);
       idx++;
 
@@ -767,7 +812,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(p.w * 0.72, topH, p.d * 0.72);
         dummy.updateMatrix();
         mesh.setMatrixAt(idx, dummy.matrix);
-        mesh.setColorAt(idx, tempColor.setHex(p.colorHex).offsetHSL(0, 0, -0.04));
+        mesh.setColorAt(idx, tempColor.setHex(toneHex(p.colorHex)).offsetHSL(0, 0, -0.04));
         indices.push(idx);
         idx++;
       }
@@ -816,7 +861,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(1, d.h, 1);
       dummy.updateMatrix();
       drumMesh.setMatrixAt(di, dummy.matrix);
-      drumMesh.setColorAt(di, tempColor.setHex(d.colorHex));
+      drumMesh.setColorAt(di, tempColor.setHex(toneHex(d.colorHex)));
       indices.push(di);
       di++;
       if (d.stackedTop) {
@@ -825,7 +870,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(0.92, d.h * 0.88, 0.92);
         dummy.updateMatrix();
         drumMesh.setMatrixAt(di, dummy.matrix);
-        drumMesh.setColorAt(di, tempColor.setHex(d.colorHex).offsetHSL(0.02, 0, -0.05));
+        drumMesh.setColorAt(di, tempColor.setHex(toneHex(d.colorHex)).offsetHSL(0.02, 0, -0.05));
         indices.push(di);
         di++;
       }
@@ -859,7 +904,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(b.w, b.h, b.d);
       dummy.updateMatrix();
       jerseyMesh.setMatrixAt(i, dummy.matrix);
-      jerseyMesh.setColorAt(i, tempColor.setHex(b.colorHex));
+      jerseyMesh.setColorAt(i, tempColor.setHex(toneHex(b.colorHex)));
       propStates[b.id] = {
         placement: b,
         hp: 9999,
@@ -879,13 +924,13 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   // 4. Vehicles (~80% headlights OFF; ~20% ON with soft alpha-gradient cones)
   const wheelGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10));
   wheelGeo.rotateX(Math.PI * 0.5);
-  const wheelMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1d2023 }));
+  const wheelMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x1d2023) }));
 
   const chassisMat = trackMat(
     new THREE.MeshLambertMaterial({ map: texSet.carPaint, color: 0xffffff })
   );
   const glassMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
-  const headlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff0be }));
+  const headlightMat = trackMat(new THREE.MeshBasicMaterial({ color: toneHex(0xfff0be) }));
 
   const beamGeo = trackGeo(new THREE.BufferGeometry());
   beamGeo.setAttribute(
@@ -901,9 +946,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const beamMat = trackMat(
     new THREE.MeshBasicMaterial({
       map: texSet.headlightBeam,
-      color: 0xf4e8be,
+      color: toneHex(0xf4e8be),
       transparent: true,
-      opacity: 0.22,
+      opacity: grid.atmosphere === 'night_rain' ? 0.36 : grid.atmosphere === 'heavy_fog' ? 0.3 : 0.22,
       depthWrite: false,
       side: THREE.DoubleSide
     })
@@ -985,10 +1030,10 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       carChassisMesh.setMatrixAt(cIdx0, mHull0);
       carChassisMesh.setMatrixAt(cIdx1, mHull1);
-      carChassisMesh.setColorAt(cIdx0, tempColor.setHex(car.colorHex));
-      carChassisMesh.setColorAt(cIdx1, tempColor.setHex(car.colorHex).offsetHSL(0, 0, 0.02));
+      carChassisMesh.setColorAt(cIdx0, tempColor.setHex(toneHex(car.colorHex)));
+      carChassisMesh.setColorAt(cIdx1, tempColor.setHex(toneHex(car.colorHex)).offsetHSL(0, 0, 0.02));
       carGlassMesh.setMatrixAt(i, mGlass);
-      carGlassMesh.setColorAt(i, tempColor.setHex(0x283540));
+      carGlassMesh.setColorAt(i, tempColor.setHex(toneHex(0x283540)));
 
       const wheelOffsets = [
         [car.halfL * 0.62, 0.32, car.halfW - 0.05],
@@ -1044,7 +1089,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         residualSmokeTimer: 0,
         willExplode: true,
         explodeDelay: 1.2,
-        baseColorHex: car.colorHex,
+        baseColorHex: toneHex(car.colorHex),
         wobbleTimer: 0,
         wobbleDirX: 0,
         wobbleDirZ: 0,
@@ -1209,15 +1254,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   if (totalTrunks === 0) {
     treeTrunkMesh.setMatrixAt(0, hiddenMat);
-    treeTrunkMesh.setColorAt(0, tempColor.setHex(0x4c4036));
+    treeTrunkMesh.setColorAt(0, tempColor.setHex(toneHex(0x4c4036)));
   }
   if (totalBroadCanopies === 0) {
     broadCanopyMesh.setMatrixAt(0, hiddenMat);
-    broadCanopyMesh.setColorAt(0, tempColor.setHex(0x3d4d37));
+    broadCanopyMesh.setColorAt(0, tempColor.setHex(toneHex(0x3d4d37)));
   }
   if (totalConiferCanopies === 0) {
     coniferCanopyMesh.setMatrixAt(0, hiddenMat);
-    coniferCanopyMesh.setColorAt(0, tempColor.setHex(0x35463a));
+    coniferCanopyMesh.setColorAt(0, tempColor.setHex(toneHex(0x35463a)));
   }
 
   let trunkCursor = 0;
@@ -1232,7 +1277,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
     for (let j = 0; j < item.trunks.length; j++) {
       trunkMeshIndices.push(trunkCursor);
-      treeTrunkMesh.setColorAt(trunkCursor, tempColor.setHex(t.barkColor));
+      treeTrunkMesh.setColorAt(trunkCursor, tempColor.setHex(toneHex(t.barkColor)));
       trunkCursor++;
     }
     for (let j = 0; j < item.canopies.length; j++) {
@@ -1240,14 +1285,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         canopyMeshIndices.push(coniferCursor);
         coniferCanopyMesh.setColorAt(
           coniferCursor,
-          tempColor.setHex(t.canopyColor).offsetHSL(0, 0, j * 0.015)
+          tempColor.setHex(toneHex(t.canopyColor)).offsetHSL(0, 0, j * 0.015)
         );
         coniferCursor++;
       } else {
         canopyMeshIndices.push(broadCursor);
         broadCanopyMesh.setColorAt(
           broadCursor,
-          tempColor.setHex(t.canopyColor).offsetHSL(0, 0, (j % 2 === 0 ? 1 : -1) * 0.02)
+          tempColor.setHex(toneHex(t.canopyColor)).offsetHSL(0, 0, (j % 2 === 0 ? 1 : -1) * 0.02)
         );
         broadCursor++;
       }
@@ -1283,7 +1328,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const bMat = trackMat(
       new THREE.MeshLambertMaterial({
         map: texSet.foliage,
-        color: 0x4b5b3e,
+        color: toneHex(0x4b5b3e),
         transparent: true,
         opacity: 0.25,
         depthWrite: false
@@ -1292,7 +1337,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const cMat = trackMat(
       new THREE.MeshLambertMaterial({
         map: texSet.foliage,
-        color: 0x35463a,
+        color: toneHex(0x35463a),
         transparent: true,
         opacity: 0.25,
         depthWrite: false
@@ -1361,7 +1406,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const proxy = canopyProxies[ts.proxySlot];
       proxy.group.visible = true;
       const mat = ts.canopyKind === 'conifer' ? proxy.coniferMat : proxy.broadMat;
-      mat.color.setHex(t.canopyColor);
+      mat.color.setHex(toneHex(t.canopyColor));
       mat.opacity = ts.fadeOpacity;
       for (let k = 0; k < 4; k++) {
         const bm = proxy.broadParts[k];
@@ -1406,7 +1451,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   if (grid.grass.length === 0) {
     grassMesh.setMatrixAt(0, hiddenMat);
-    grassMesh.setColorAt(0, tempColor.setHex(0x4b5c3e));
+    grassMesh.setColorAt(0, tempColor.setHex(toneHex(0x4b5c3e)));
   } else {
     for (let i = 0; i < grid.grass.length; i++) {
       const g = grid.grass[i];
@@ -1415,7 +1460,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(g.scale, g.scale, g.scale);
       dummy.updateMatrix();
       grassMesh.setMatrixAt(i, dummy.matrix);
-      grassMesh.setColorAt(i, tempColor.setHex(g.colorHex));
+      grassMesh.setColorAt(i, tempColor.setHex(toneHex(g.colorHex)));
     }
   }
   grassMesh.instanceMatrix.needsUpdate = true;
@@ -1650,7 +1695,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const tempAxis = new THREE.Vector3();
 
   // 6. Destructible Square Fixtures & Unified Structure Collider Registry
-  let rngState = 133791;
+  let rngState = ((grid.seed ^ 0x9e3779b9) >>> 0) || 133791;
   const nextRand = (): number => {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 4294967296;
@@ -1743,7 +1788,16 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     | 'elec_box'
     | 'window'
     | 'plaster'
-    | 'concrete';
+    | 'concrete'
+    | 'cone'
+    | 'caution_post'
+    | 'barricade'
+    | 'cafe_table'
+    | 'cafe_chair'
+    | 'umbrella'
+    | 'bottle_cluster'
+    | 'trash_bag'
+    | 'roadwork_pit';
 
   interface StructureBinding {
     kind: FixtureKind;
@@ -1763,7 +1817,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const b = benchStates[bi];
       if (Math.hypot(c.x - b.x, c.z - b.z) < 0.45) {
         b.colliderIds.push(c.id);
-        structureByColliderId.set(c.id, { kind: 'bench', index: bi, colorHex: b.colorHex });
+        structureByColliderId.set(c.id, { kind: 'bench', index: bi, colorHex: toneHex(b.colorHex) });
         bound = true;
         break;
       }
@@ -1784,7 +1838,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     for (let ci = 0; ci < colSegs.length; ci++) {
       const colSeg = colSegs[ci];
       if (Math.hypot(c.x - colSeg.x, c.z - colSeg.z) < 0.58) {
-        structureByColliderId.set(c.id, { kind: 'plaster', index: ci, colorHex: colSeg.colorHex });
+        structureByColliderId.set(c.id, {
+          kind: 'plaster',
+          index: ci,
+          colorHex: toneHex(colSeg.colorHex)
+        });
         bound = true;
         break;
       }
@@ -1802,7 +1860,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       }
     }
     if (isFountain) {
-      structureByColliderId.set(c.id, { kind: 'concrete', index: -1, colorHex: fColor });
+      structureByColliderId.set(c.id, {
+        kind: 'concrete',
+        index: -1,
+        colorHex: toneHex(fColor)
+      });
       continue;
     }
 
@@ -1823,9 +1885,17 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
 
     if (c.topY >= 2.2) {
-      structureByColliderId.set(c.id, { kind: 'plaster', index: -1, colorHex: matchedWallColor });
+      structureByColliderId.set(c.id, {
+        kind: 'plaster',
+        index: -1,
+        colorHex: toneHex(matchedWallColor)
+      });
     } else {
-      structureByColliderId.set(c.id, { kind: 'concrete', index: -1, colorHex: matchedWallColor });
+      structureByColliderId.set(c.id, {
+        kind: 'concrete',
+        index: -1,
+        colorHex: toneHex(matchedWallColor)
+      });
     }
   }
 
@@ -1835,7 +1905,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const col = addFixtureCollider(b.x, b.z, b.w * 0.5, b.d * 0.5, b.yaw, 'low', 0.58);
       if (col) {
         b.colliderIds.push(col.id);
-        structureByColliderId.set(col.id, { kind: 'bench', index: bi, colorHex: b.colorHex });
+        structureByColliderId.set(col.id, { kind: 'bench', index: bi, colorHex: toneHex(b.colorHex) });
       }
     }
   }
@@ -1898,21 +1968,21 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(2.1, 0.34, 0.68);
         dummy.updateMatrix();
         sbMesh.setMatrixAt(i0, dummy.matrix);
-        sbMesh.setColorAt(i0, tempColor.setHex(0xb39f79));
+        sbMesh.setColorAt(i0, tempColor.setHex(toneHex(0xb39f79)));
 
         dummy.position.set(sb.x, 0.49, sb.z);
         dummy.rotation.set(0, -sb.yaw + 0.04, 0);
         dummy.scale.set(1.88, 0.32, 0.6);
         dummy.updateMatrix();
         sbMesh.setMatrixAt(i1, dummy.matrix);
-        sbMesh.setColorAt(i1, tempColor.setHex(0xa8946f));
+        sbMesh.setColorAt(i1, tempColor.setHex(toneHex(0xa8946f)));
 
         dummy.position.set(sb.x, 0.78, sb.z);
         dummy.rotation.set(0, -sb.yaw - 0.04, 0);
         dummy.scale.set(1.56, 0.28, 0.52);
         dummy.updateMatrix();
         sbMesh.setMatrixAt(i2, dummy.matrix);
-        sbMesh.setColorAt(i2, tempColor.setHex(0xbca882));
+        sbMesh.setColorAt(i2, tempColor.setHex(toneHex(0xbca882)));
 
         const stateIdx = sandbagStates.length;
         sandbagStates.push({
@@ -1993,14 +2063,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(1.48, 0.52, 0.96);
         dummy.updateMatrix();
         pBoxMesh.setMatrixAt(i, dummy.matrix);
-        pBoxMesh.setColorAt(i, tempColor.setHex(0x9ea3a7));
+        pBoxMesh.setColorAt(i, tempColor.setHex(toneHex(0x9ea3a7)));
 
         dummy.position.set(pl.x, 0.52, pl.z);
         dummy.rotation.set(0, -pl.yaw, 0);
         dummy.scale.set(1.26, 0.14, 0.74);
         dummy.updateMatrix();
         pSoilMesh.setMatrixAt(i, dummy.matrix);
-        pSoilMesh.setColorAt(i, tempColor.setHex(0x3a2a1e));
+        pSoilMesh.setColorAt(i, tempColor.setHex(toneHex(0x3a2a1e)));
 
         const cosY = Math.cos(pl.yaw);
         const sinY = Math.sin(pl.yaw);
@@ -2019,7 +2089,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           dummy.scale.set(sc * 1.12, sc * 0.88, sc * 1.05);
           dummy.updateMatrix();
           pFolMesh.setMatrixAt(fIndices[k], dummy.matrix);
-          pFolMesh.setColorAt(fIndices[k], tempColor.setHex(hex));
+          pFolMesh.setColorAt(fIndices[k], tempColor.setHex(toneHex(hex)));
         }
 
         const pIdx = planterStates.length;
@@ -2036,7 +2106,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           foliageIndices: fIndices
         });
         if (pl.col) {
-          structureByColliderId.set(pl.col.id, { kind: 'planter', index: pIdx, colorHex: 0x9ea3a7 });
+          structureByColliderId.set(pl.col.id, {
+            kind: 'planter',
+            index: pIdx,
+            colorHex: toneHex(0x9ea3a7)
+          });
         }
       }
       pBoxMesh.instanceMatrix.needsUpdate = true;
@@ -2086,14 +2160,41 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         ];
       }
     }
-    const validBins: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
+    const validBins: {
+      x: number;
+      z: number;
+      yaw: number;
+      colorHex: number;
+      col: ColliderBox | null;
+    }[] = [];
     for (let i = 0; i < binAnchors.length; i++) {
       const [ax, az, ayaw] = binAnchors[i];
       const spot = findOpenSpot(ax, az, 0.72, 0.55);
       if (!spot) continue;
       const col = addFixtureCollider(spot.x, spot.z, 0.36, 0.36, 0, 'low', 0.94);
       placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.55 });
-      validBins.push({ x: spot.x, z: spot.z, yaw: ayaw, col });
+      validBins.push({
+        x: spot.x,
+        z: spot.z,
+        yaw: ayaw,
+        colorHex: i % 2 === 0 ? 0x344248 : 0x3d484d,
+        col
+      });
+    }
+    for (const sc of grid.streetClutter) {
+      if (sc.kind !== 'trash_bin') continue;
+      if (!spatialHash.isWalkableCell(sc.x, sc.z) || spatialHash.isPointBlocked(sc.x, sc.z, 0.42)) {
+        continue;
+      }
+      const col = addFixtureCollider(sc.x, sc.z, 0.36, 0.36, 0, 'low', 0.94);
+      placedFixtureSpots.push({ x: sc.x, z: sc.z, r: 0.55 });
+      validBins.push({
+        x: sc.x,
+        z: sc.z,
+        yaw: sc.yaw,
+        colorHex: sc.colorHex,
+        col
+      });
     }
     if (validBins.length > 0) {
       const binBodyGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.29, 0.86, 10));
@@ -2116,9 +2217,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         bodyMesh.setMatrixAt(i, dummy.matrix);
-        bodyMesh.setColorAt(i, tempColor.setHex(i % 2 === 0 ? 0x344248 : 0x3d484d));
+        bodyMesh.setColorAt(i, tempColor.setHex(toneHex(vb.colorHex)));
         lidMesh.setMatrixAt(i, dummy.matrix);
-        lidMesh.setColorAt(i, tempColor.setHex(0x283035));
+        lidMesh.setColorAt(i, tempColor.setHex(toneHex(0x283035)));
 
         const tbIdx = trashBinStates.length;
         trashBinStates.push({
@@ -2231,7 +2332,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(rScale, h, rScale);
         dummy.updateMatrix();
         poleMesh.setMatrixAt(i, dummy.matrix);
-        poleMesh.setColorAt(i, tempColor.setHex(vs.hasPlate ? 0x5c646c : 0x3b4148));
+        poleMesh.setColorAt(i, tempColor.setHex(toneHex(vs.hasPlate ? 0x5c646c : 0x3b4148)));
 
         let plateIdx = -1;
         if (vs.hasPlate && plateMesh) {
@@ -2239,7 +2340,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           plateMesh.setMatrixAt(plateIdx, dummy.matrix);
-          plateMesh.setColorAt(plateIdx, tempColor.setHex(vs.plateColor));
+          plateMesh.setColorAt(plateIdx, tempColor.setHex(toneHex(vs.plateColor)));
         }
 
         const stIdx = signStates.length;
@@ -2252,7 +2353,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           hp: 45,
           hasPlate: vs.hasPlate,
           plateKnockedOff: !vs.hasPlate,
-          plateColor: vs.plateColor,
+          plateColor: toneHex(vs.plateColor),
           poleIdx: i,
           plateIdx,
           bendAngle: 0,
@@ -2264,7 +2365,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           structureByColliderId.set(vs.col.id, {
             kind: 'sign',
             index: stIdx,
-            colorHex: vs.plateColor
+            colorHex: toneHex(vs.plateColor)
           });
         }
       }
@@ -2355,7 +2456,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(0.28, 0.58, 0.42);
         dummy.updateMatrix();
         eBoxMesh.setMatrixAt(i, dummy.matrix);
-        eBoxMesh.setColorAt(i, tempColor.setHex(0x5a636c));
+        eBoxMesh.setColorAt(i, tempColor.setHex(toneHex(0x5a636c)));
 
         const ledX = cb.x + Math.cos(cb.yaw) * 0.15;
         const ledZ = cb.z + Math.sin(cb.yaw) * 0.15;
@@ -2364,7 +2465,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(0.03, 0.08, 0.08);
         dummy.updateMatrix();
         eLedMesh.setMatrixAt(i, dummy.matrix);
-        eLedMesh.setColorAt(i, tempColor.setHex(0x58e27c));
+        eLedMesh.setColorAt(i, tempColor.setHex(toneHex(0x58e27c)));
 
         const ebIdx = elecBoxStates.length;
         elecBoxStates.push({
@@ -2475,14 +2576,14 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         dummy.scale.set(1.56, 1.72, 0.1);
         dummy.updateMatrix();
         backMesh.setMatrixAt(i, dummy.matrix);
-        backMesh.setColorAt(i, tempColor.setHex(0x18222a));
+        backMesh.setColorAt(i, tempColor.setHex(toneHex(0x18222a)));
 
         dummy.position.set(wp.x, 1.48, wp.z);
         dummy.rotation.set(0, -wp.yaw, 0);
         dummy.scale.set(1.38, 1.54, 0.07);
         dummy.updateMatrix();
         wGlassMesh.setMatrixAt(i, dummy.matrix);
-        wGlassMesh.setColorAt(i, tempColor.setHex(0x7ea2b6));
+        wGlassMesh.setColorAt(i, tempColor.setHex(toneHex(0x7ea2b6)));
 
         const wsIdx = windowStates.length;
         windowStates.push({
@@ -2504,6 +2605,842 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       wGlassMesh.instanceMatrix.needsUpdate = true;
       if (wGlassMesh.instanceColor) wGlassMesh.instanceColor.needsUpdate = true;
       group.add(backMesh, wGlassMesh);
+    }
+  }
+
+  // 6g. Procedural Roadwork / Repair Zones (pits, cones, caution tape posts, barricades, slabs, shovels)
+  let cautionTapeTex: THREE.CanvasTexture | null = null;
+  interface ConeRuntimeState {
+    x: number;
+    z: number;
+    hp: number;
+    destroyed: boolean;
+    idx: number;
+    tiltAngle: number;
+    targetTilt: number;
+    tiltDirX: number;
+    tiltDirZ: number;
+    colliderId: number;
+  }
+  const coneStates: ConeRuntimeState[] = [];
+  let coneBodyMeshRef: THREE.InstancedMesh | null = null;
+  let coneBandMeshRef: THREE.InstancedMesh | null = null;
+
+  interface PostRuntimeState {
+    x: number;
+    z: number;
+    hp: number;
+    destroyed: boolean;
+    idx: number;
+    tiltAngle: number;
+    targetTilt: number;
+    tiltDirX: number;
+    tiltDirZ: number;
+    colliderId: number;
+    ribbonIndices: number[];
+  }
+  const postStates: PostRuntimeState[] = [];
+  let postMeshRef: THREE.InstancedMesh | null = null;
+
+  interface TapeRibbonState {
+    tapeIdx: number;
+    snapped: boolean;
+  }
+  const tapeStates: TapeRibbonState[] = [];
+  let tapeMeshRef: THREE.InstancedMesh | null = null;
+
+  interface BarricadeRuntimeState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    destroyed: boolean;
+    railIdx: number;
+    legIdx0: number;
+    legIdx1: number;
+    colliderId: number;
+  }
+  const barricadeStates: BarricadeRuntimeState[] = [];
+  let barricadeMeshRef: THREE.InstancedMesh | null = null;
+
+  if (!isHub && grid.roadworkZones.length > 0) {
+    // Pit spoil rims + low impassable-walk / shoot-over colliders
+    let totalRims = 0;
+    const pitSpecs: { x: number; z: number; yaw: number; pw: number; pd: number }[] = [];
+    const coneSpecs: { x: number; z: number }[] = [];
+    const postSpecs: { x: number; z: number }[] = [];
+    const ribbonPairs: { aIdx: number; bIdx: number; ax: number; az: number; bx: number; bz: number }[] = [];
+    const barricadeSpecs: { x: number; z: number; yaw: number }[] = [];
+    const slabSpecs: { x: number; z: number; yaw: number }[] = [];
+    const shovelSpecs: { x: number; z: number; yaw: number }[] = [];
+
+    for (let zi = 0; zi < grid.roadworkZones.length; zi++) {
+      const zone = grid.roadworkZones[zi];
+      if (zone.pitW > 0 && zone.pitD > 0) {
+        pitSpecs.push({ x: zone.x, z: zone.z, yaw: zone.yaw, pw: zone.pitW, pd: zone.pitD });
+        totalRims += 4;
+      }
+      for (const c of zone.cones) coneSpecs.push(c);
+      const zonePostStart = postSpecs.length;
+      for (const p of zone.posts) postSpecs.push(p);
+      const zonePostCount = zone.posts.length;
+      if (zonePostCount >= 2) {
+        for (let pi = 0; pi < zonePostCount - 1; pi++) {
+          const pa = zone.posts[pi];
+          const pb = zone.posts[pi + 1];
+          if (Math.hypot(pb.x - pa.x, pb.z - pa.z) <= 6.2) {
+            ribbonPairs.push({
+              aIdx: zonePostStart + pi,
+              bIdx: zonePostStart + pi + 1,
+              ax: pa.x,
+              az: pa.z,
+              bx: pb.x,
+              bz: pb.z
+            });
+          }
+        }
+        if (zonePostCount >= 3) {
+          const pa = zone.posts[zonePostCount - 1];
+          const pb = zone.posts[0];
+          if (Math.hypot(pb.x - pa.x, pb.z - pa.z) <= 6.2) {
+            ribbonPairs.push({
+              aIdx: zonePostStart + zonePostCount - 1,
+              bIdx: zonePostStart,
+              ax: pa.x,
+              az: pa.z,
+              bx: pb.x,
+              bz: pb.z
+            });
+          }
+        }
+      }
+      for (const b of zone.barricades) barricadeSpecs.push(b);
+      for (const sl of zone.slabs) slabSpecs.push(sl);
+      for (const sh of zone.shovels) shovelSpecs.push(sh);
+    }
+
+    if (pitSpecs.length > 0 && totalRims > 0) {
+      const rimMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff }));
+      const rimMesh = new THREE.InstancedMesh(wallGeo, rimMat, totalRims);
+      rimMesh.frustumCulled = false;
+      let ri = 0;
+      for (let pi = 0; pi < pitSpecs.length; pi++) {
+        const pit = pitSpecs[pi];
+        const col = addFixtureCollider(pit.x, pit.z, pit.pw * 0.48, pit.pd * 0.48, pit.yaw, 'low', 0.24);
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'roadwork_pit',
+            index: pi,
+            colorHex: toneHex(0x5c5244)
+          });
+        }
+        const cosY = Math.cos(pit.yaw);
+        const sinY = Math.sin(pit.yaw);
+        const rims: [number, number, number, number, number][] = [
+          [0, pit.pd * 0.52, pit.pw + 0.18, 0.16, 0.11],
+          [0, -pit.pd * 0.52, pit.pw + 0.18, 0.16, 0.09],
+          [pit.pw * 0.52, 0, 0.16, pit.pd, 0.10],
+          [-pit.pw * 0.52, 0, 0.16, pit.pd, 0.12]
+        ];
+        for (let k = 0; k < rims.length; k++) {
+          const [lx, lz, rw, rd, rh] = rims[k];
+          const wx = pit.x + lx * cosY - lz * sinY;
+          const wz = pit.z + lx * sinY + lz * cosY;
+          dummy.position.set(wx, rh * 0.5, wz);
+          dummy.rotation.set(0, -pit.yaw, 0);
+          dummy.scale.set(rw, rh, rd);
+          dummy.updateMatrix();
+          rimMesh.setMatrixAt(ri, dummy.matrix);
+          rimMesh.setColorAt(ri, tempColor.setHex(toneHex(k % 2 === 0 ? 0x4f473c : 0x5c5244)));
+          ri++;
+        }
+      }
+      rimMesh.instanceMatrix.needsUpdate = true;
+      if (rimMesh.instanceColor) rimMesh.instanceColor.needsUpdate = true;
+      group.add(rimMesh);
+    }
+
+    if (coneSpecs.length > 0) {
+      const coneBodyGeo = trackGeo(new THREE.ConeGeometry(0.17, 0.56, 7));
+      coneBodyGeo.translate(0, 0.28, 0);
+      const coneBandGeo = trackGeo(new THREE.CylinderGeometry(0.105, 0.132, 0.12, 7));
+      coneBandGeo.translate(0, 0.27, 0);
+      const coneMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const cBodyMesh = new THREE.InstancedMesh(coneBodyGeo, coneMat, coneSpecs.length);
+      const cBandMesh = new THREE.InstancedMesh(coneBandGeo, coneMat, coneSpecs.length);
+      cBodyMesh.frustumCulled = false;
+      cBandMesh.frustumCulled = false;
+      coneBodyMeshRef = cBodyMesh;
+      coneBandMeshRef = cBandMesh;
+
+      for (let i = 0; i < coneSpecs.length; i++) {
+        const c = coneSpecs[i];
+        const col = addFixtureCollider(c.x, c.z, 0.18, 0.18, 0, 'low', 0.56);
+        placedFixtureSpots.push({ x: c.x, z: c.z, r: 0.3 });
+        dummy.position.set(c.x, 0, c.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        cBodyMesh.setMatrixAt(i, dummy.matrix);
+        cBodyMesh.setColorAt(i, tempColor.setHex(toneHex(0xee6c24)));
+        cBandMesh.setMatrixAt(i, dummy.matrix);
+        cBandMesh.setColorAt(i, tempColor.setHex(toneHex(0xf2ede4)));
+
+        const cIdx = coneStates.length;
+        coneStates.push({
+          x: c.x,
+          z: c.z,
+          hp: 14,
+          destroyed: false,
+          idx: i,
+          tiltAngle: 0,
+          targetTilt: 0,
+          tiltDirX: 1,
+          tiltDirZ: 0,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'cone',
+            index: cIdx,
+            colorHex: toneHex(0xee6c24)
+          });
+        }
+      }
+      cBodyMesh.instanceMatrix.needsUpdate = true;
+      if (cBodyMesh.instanceColor) cBodyMesh.instanceColor.needsUpdate = true;
+      cBandMesh.instanceMatrix.needsUpdate = true;
+      if (cBandMesh.instanceColor) cBandMesh.instanceColor.needsUpdate = true;
+      group.add(cBodyMesh, cBandMesh);
+    }
+
+    if (postSpecs.length > 0) {
+      const postGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.06, 1.05, 6));
+      postGeo.translate(0, 0.525, 0);
+      const postMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const pMesh = new THREE.InstancedMesh(postGeo, postMat, postSpecs.length);
+      pMesh.frustumCulled = false;
+      postMeshRef = pMesh;
+
+      for (let i = 0; i < postSpecs.length; i++) {
+        const p = postSpecs[i];
+        const col = addFixtureCollider(p.x, p.z, 0.16, 0.16, 0, 'high', 1.05);
+        placedFixtureSpots.push({ x: p.x, z: p.z, r: 0.28 });
+        dummy.position.set(p.x, 0, p.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        pMesh.setMatrixAt(i, dummy.matrix);
+        pMesh.setColorAt(i, tempColor.setHex(toneHex(0xdcb032)));
+
+        const pIdx = postStates.length;
+        postStates.push({
+          x: p.x,
+          z: p.z,
+          hp: 18,
+          destroyed: false,
+          idx: i,
+          tiltAngle: 0,
+          targetTilt: 0,
+          tiltDirX: 1,
+          tiltDirZ: 0,
+          colliderId: col ? col.id : -1,
+          ribbonIndices: []
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'caution_post',
+            index: pIdx,
+            colorHex: toneHex(0xdcb032)
+          });
+        }
+      }
+      pMesh.instanceMatrix.needsUpdate = true;
+      if (pMesh.instanceColor) pMesh.instanceColor.needsUpdate = true;
+      group.add(pMesh);
+
+      if (ribbonPairs.length > 0) {
+        const tapeCanvas = document.createElement('canvas');
+        tapeCanvas.width = 64;
+        tapeCanvas.height = 16;
+        const tCtx = tapeCanvas.getContext('2d');
+        if (tCtx) {
+          tCtx.fillStyle = isMono ? '#cfcfcf' : '#e6b822';
+          tCtx.fillRect(0, 0, 64, 16);
+          tCtx.fillStyle = '#1b1d20';
+          for (let x = -16; x < 80; x += 16) {
+            tCtx.beginPath();
+            tCtx.moveTo(x, 16);
+            tCtx.lineTo(x + 8, 16);
+            tCtx.lineTo(x + 16, 0);
+            tCtx.lineTo(x + 8, 0);
+            tCtx.closePath();
+            tCtx.fill();
+          }
+        }
+        cautionTapeTex = new THREE.CanvasTexture(tapeCanvas);
+        cautionTapeTex.wrapS = THREE.RepeatWrapping;
+        cautionTapeTex.wrapT = THREE.ClampToEdgeWrapping;
+        cautionTapeTex.colorSpace = THREE.SRGBColorSpace;
+        cautionTapeTex.needsUpdate = true;
+
+        const tapeGeo = trackGeo(new THREE.BoxGeometry(1, 0.075, 0.016));
+        const tapeMat = trackMat(new THREE.MeshBasicMaterial({ map: cautionTapeTex, color: 0xffffff }));
+        const tMesh = new THREE.InstancedMesh(tapeGeo, tapeMat, ribbonPairs.length);
+        tMesh.frustumCulled = false;
+        tapeMeshRef = tMesh;
+
+        for (let i = 0; i < ribbonPairs.length; i++) {
+          const rp = ribbonPairs[i];
+          const dx = rp.bx - rp.ax;
+          const dz = rp.bz - rp.az;
+          const dist = Math.max(0.2, Math.hypot(dx, dz));
+          const yaw = Math.atan2(dz, dx);
+          dummy.position.set((rp.ax + rp.bx) * 0.5, 0.84, (rp.az + rp.bz) * 0.5);
+          dummy.rotation.set(0, -yaw, 0);
+          dummy.scale.set(dist, 1, 1);
+          dummy.updateMatrix();
+          tMesh.setMatrixAt(i, dummy.matrix);
+
+          tapeStates.push({ tapeIdx: i, snapped: false });
+          if (postStates[rp.aIdx]) postStates[rp.aIdx].ribbonIndices.push(i);
+          if (postStates[rp.bIdx]) postStates[rp.bIdx].ribbonIndices.push(i);
+        }
+        tMesh.instanceMatrix.needsUpdate = true;
+        group.add(tMesh);
+      }
+    }
+
+    if (barricadeSpecs.length > 0) {
+      const barMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0xffffff }));
+      const bMesh = new THREE.InstancedMesh(wallGeo, barMat, barricadeSpecs.length * 3);
+      bMesh.frustumCulled = false;
+      barricadeMeshRef = bMesh;
+
+      for (let i = 0; i < barricadeSpecs.length; i++) {
+        const b = barricadeSpecs[i];
+        const col = addFixtureCollider(b.x, b.z, 0.72, 0.22, b.yaw, 'low', 0.88);
+        placedFixtureSpots.push({ x: b.x, z: b.z, r: 0.8 });
+
+        const railIdx = i * 3;
+        const legIdx0 = i * 3 + 1;
+        const legIdx1 = i * 3 + 2;
+        const cosY = Math.cos(b.yaw);
+        const sinY = Math.sin(b.yaw);
+
+        dummy.position.set(b.x, 0.76, b.z);
+        dummy.rotation.set(0, -b.yaw, 0);
+        dummy.scale.set(1.42, 0.24, 0.12);
+        dummy.updateMatrix();
+        bMesh.setMatrixAt(railIdx, dummy.matrix);
+        bMesh.setColorAt(railIdx, tempColor.setHex(toneHex(0xd85a3a)));
+
+        for (let li = 0; li < 2; li++) {
+          const lx = li === 0 ? -0.54 : 0.54;
+          const slot = li === 0 ? legIdx0 : legIdx1;
+          dummy.position.set(b.x + lx * cosY, 0.42, b.z + lx * sinY);
+          dummy.rotation.set(0, -b.yaw, 0);
+          dummy.scale.set(0.12, 0.84, 0.28);
+          dummy.updateMatrix();
+          bMesh.setMatrixAt(slot, dummy.matrix);
+          bMesh.setColorAt(slot, tempColor.setHex(toneHex(0x5a5f64)));
+        }
+
+        const bIdx = barricadeStates.length;
+        barricadeStates.push({
+          x: b.x,
+          z: b.z,
+          yaw: b.yaw,
+          hp: 36,
+          destroyed: false,
+          railIdx,
+          legIdx0,
+          legIdx1,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'barricade',
+            index: bIdx,
+            colorHex: toneHex(0xd85a3a)
+          });
+        }
+      }
+      bMesh.instanceMatrix.needsUpdate = true;
+      if (bMesh.instanceColor) bMesh.instanceColor.needsUpdate = true;
+      group.add(bMesh);
+    }
+
+    if (slabSpecs.length > 0) {
+      const slabMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: 0xffffff }));
+      const sMesh = new THREE.InstancedMesh(wallGeo, slabMat, slabSpecs.length * 2);
+      sMesh.frustumCulled = false;
+      for (let i = 0; i < slabSpecs.length; i++) {
+        const sl = slabSpecs[i];
+        const col = addFixtureCollider(sl.x, sl.z, 0.52, 0.42, sl.yaw, 'low', 0.48);
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'concrete',
+            index: -1,
+            colorHex: toneHex(0x8c9196)
+          });
+        }
+        dummy.position.set(sl.x, 0.1, sl.z);
+        dummy.rotation.set(0, -sl.yaw, 0);
+        dummy.scale.set(0.96, 0.2, 0.72);
+        dummy.updateMatrix();
+        sMesh.setMatrixAt(i * 2, dummy.matrix);
+        sMesh.setColorAt(i * 2, tempColor.setHex(toneHex(0x8c9196)));
+
+        dummy.position.set(sl.x + 0.04, 0.29, sl.z - 0.03);
+        dummy.rotation.set(0, -(sl.yaw + 0.16), 0);
+        dummy.scale.set(0.84, 0.18, 0.62);
+        dummy.updateMatrix();
+        sMesh.setMatrixAt(i * 2 + 1, dummy.matrix);
+        sMesh.setColorAt(i * 2 + 1, tempColor.setHex(toneHex(0x989da2)));
+      }
+      sMesh.instanceMatrix.needsUpdate = true;
+      if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
+      group.add(sMesh);
+    }
+
+    if (shovelSpecs.length > 0) {
+      const shHandleGeo = trackGeo(new THREE.CylinderGeometry(0.025, 0.025, 1.15, 5));
+      shHandleGeo.translate(0, 0.56, 0);
+      const shBladeGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.28, 0.03));
+      shBladeGeo.translate(0, 0.14, 0.01);
+      const shMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const shHandleMesh = new THREE.InstancedMesh(shHandleGeo, shMat, shovelSpecs.length);
+      const shBladeMesh = new THREE.InstancedMesh(shBladeGeo, shMat, shovelSpecs.length);
+      shHandleMesh.frustumCulled = false;
+      shBladeMesh.frustumCulled = false;
+      for (let i = 0; i < shovelSpecs.length; i++) {
+        const sh = shovelSpecs[i];
+        dummy.position.set(sh.x, 0.02, sh.z);
+        dummy.rotation.set(0.36, -sh.yaw, 0.08);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        shHandleMesh.setMatrixAt(i, dummy.matrix);
+        shHandleMesh.setColorAt(i, tempColor.setHex(toneHex(0x8b6c4a)));
+        shBladeMesh.setMatrixAt(i, dummy.matrix);
+        shBladeMesh.setColorAt(i, tempColor.setHex(toneHex(0x6c737a)));
+      }
+      shHandleMesh.instanceMatrix.needsUpdate = true;
+      if (shHandleMesh.instanceColor) shHandleMesh.instanceColor.needsUpdate = true;
+      shBladeMesh.instanceMatrix.needsUpdate = true;
+      if (shBladeMesh.instanceColor) shBladeMesh.instanceColor.needsUpdate = true;
+      group.add(shHandleMesh, shBladeMesh);
+    }
+  }
+
+  // 6h & 6i. Outdoor Cafe Terraces + Street Clutter (Tables, Chairs, Umbrellas, Bottle Clusters, Trash Bags)
+  interface BottleClusterState {
+    x: number;
+    z: number;
+    yaw: number;
+    yOffset: number;
+    hp: number;
+    destroyed: boolean;
+    indices: [number, number, number];
+    colliderId: number;
+  }
+  const bottleClusterStates: BottleClusterState[] = [];
+  let bottleMeshRef: THREE.InstancedMesh | null = null;
+
+  interface CafeTableState {
+    x: number;
+    z: number;
+    yaw: number;
+    colorHex: number;
+    hp: number;
+    destroyed: boolean;
+    topIdx: number;
+    baseIdx: number;
+    colliderId: number;
+    linkedBottles: number[];
+  }
+  const cafeTableStates: CafeTableState[] = [];
+  let cafeTableTopMeshRef: THREE.InstancedMesh | null = null;
+  let cafeTableBaseMeshRef: THREE.InstancedMesh | null = null;
+
+  interface CafeChairState {
+    x: number;
+    z: number;
+    baseYaw: number;
+    colorHex: number;
+    hp: number;
+    destroyed: boolean;
+    idx: number;
+    tiltAngle: number;
+    targetTilt: number;
+    tiltDirX: number;
+    tiltDirZ: number;
+    colliderId: number;
+  }
+  const cafeChairStates: CafeChairState[] = [];
+  let cafeChairSeatMeshRef: THREE.InstancedMesh | null = null;
+  let cafeChairBackMeshRef: THREE.InstancedMesh | null = null;
+
+  interface UmbrellaState {
+    x: number;
+    z: number;
+    yaw: number;
+    colorHex: number;
+    hp: number;
+    destroyed: boolean;
+    poleIdx: number;
+    canopyIdx: number;
+    colliderId: number;
+  }
+  const umbrellaStates: UmbrellaState[] = [];
+  let umbPoleMeshRef: THREE.InstancedMesh | null = null;
+  let umbCanopyMeshRef: THREE.InstancedMesh | null = null;
+
+  interface TrashBagState {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    destroyed: boolean;
+    idx: number;
+    colliderId: number;
+  }
+  const trashBagStates: TrashBagState[] = [];
+  let trashBagMeshRef: THREE.InstancedMesh | null = null;
+
+  const shatterBottleCluster = (bIdx: number): boolean => {
+    const bc = bottleClusterStates[bIdx];
+    if (!bc || bc.destroyed) return false;
+    bc.destroyed = true;
+    bc.hp = 0;
+    if (bottleMeshRef) {
+      for (const instIdx of bc.indices) {
+        bottleMeshRef.setMatrixAt(instIdx, hiddenMat);
+      }
+      bottleMeshRef.instanceMatrix.needsUpdate = true;
+    }
+    if (bc.colliderId >= 0) {
+      spatialHash.disableCollider(bc.colliderId);
+    }
+    return true;
+  };
+
+  if (!isHub) {
+    const bottleSpecs: {
+      x: number;
+      z: number;
+      yaw: number;
+      yOffset: number;
+      colorHex: number;
+    }[] = [];
+    for (const ci of grid.cafeItems) {
+      if (ci.kind === 'bottles') {
+        bottleSpecs.push({
+          x: ci.x,
+          z: ci.z,
+          yaw: ci.yaw,
+          yOffset: ci.yOffset ?? 0,
+          colorHex: ci.colorHex
+        });
+      }
+    }
+    for (const sc of grid.streetClutter) {
+      if (sc.kind === 'bottles') {
+        bottleSpecs.push({
+          x: sc.x,
+          z: sc.z,
+          yaw: sc.yaw,
+          yOffset: 0,
+          colorHex: sc.colorHex
+        });
+      }
+    }
+
+    if (bottleSpecs.length > 0) {
+      const botGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.045, 0.24, 6));
+      botGeo.translate(0, 0.12, 0);
+      const botMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const botMesh = new THREE.InstancedMesh(botGeo, botMat, bottleSpecs.length * 3);
+      botMesh.frustumCulled = false;
+      bottleMeshRef = botMesh;
+
+      const offsets: [number, number][] = [
+        [-0.07, -0.04],
+        [0.08, -0.02],
+        [0.0, 0.08]
+      ];
+      for (let i = 0; i < bottleSpecs.length; i++) {
+        const bs = bottleSpecs[i];
+        const isGround = bs.yOffset < 0.2;
+        const col = isGround
+          ? addFixtureCollider(bs.x, bs.z, 0.18, 0.18, bs.yaw, 'low', 0.28)
+          : null;
+        const cosY = Math.cos(bs.yaw);
+        const sinY = Math.sin(bs.yaw);
+        const indices: [number, number, number] = [i * 3, i * 3 + 1, i * 3 + 2];
+
+        for (let k = 0; k < 3; k++) {
+          const [ox, oz] = offsets[k];
+          const wx = bs.x + ox * cosY - oz * sinY;
+          const wz = bs.z + ox * sinY + oz * cosY;
+          dummy.position.set(wx, bs.yOffset, wz);
+          dummy.rotation.set(0, -bs.yaw + k * 0.7, 0);
+          dummy.scale.set(1, 0.88 + k * 0.1, 1);
+          dummy.updateMatrix();
+          botMesh.setMatrixAt(indices[k], dummy.matrix);
+          botMesh.setColorAt(
+            indices[k],
+            tempColor.setHex(toneHex(k === 1 ? 0x846032 : bs.colorHex))
+          );
+        }
+
+        const bcIdx = bottleClusterStates.length;
+        bottleClusterStates.push({
+          x: bs.x,
+          z: bs.z,
+          yaw: bs.yaw,
+          yOffset: bs.yOffset,
+          hp: 6,
+          destroyed: false,
+          indices,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'bottle_cluster',
+            index: bcIdx,
+            colorHex: toneHex(bs.colorHex)
+          });
+        }
+      }
+      botMesh.instanceMatrix.needsUpdate = true;
+      if (botMesh.instanceColor) botMesh.instanceColor.needsUpdate = true;
+      group.add(botMesh);
+    }
+
+    const tableSpecs = grid.cafeItems.filter((c) => c.kind === 'table');
+    if (tableSpecs.length > 0) {
+      const topGeo = trackGeo(new THREE.CylinderGeometry(0.46, 0.46, 0.06, 10));
+      topGeo.translate(0, 0.74, 0);
+      const baseGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.18, 0.74, 8));
+      baseGeo.translate(0, 0.37, 0);
+      const topMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0xffffff }));
+      const baseMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const tTopMesh = new THREE.InstancedMesh(topGeo, topMat, tableSpecs.length);
+      const tBaseMesh = new THREE.InstancedMesh(baseGeo, baseMat, tableSpecs.length);
+      tTopMesh.frustumCulled = false;
+      tBaseMesh.frustumCulled = false;
+      cafeTableTopMeshRef = tTopMesh;
+      cafeTableBaseMeshRef = tBaseMesh;
+
+      for (let i = 0; i < tableSpecs.length; i++) {
+        const ts = tableSpecs[i];
+        const col = addFixtureCollider(ts.x, ts.z, 0.44, 0.44, ts.yaw, 'low', 0.78);
+        placedFixtureSpots.push({ x: ts.x, z: ts.z, r: 0.55 });
+
+        dummy.position.set(ts.x, 0, ts.z);
+        dummy.rotation.set(0, -ts.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        tTopMesh.setMatrixAt(i, dummy.matrix);
+        tTopMesh.setColorAt(i, tempColor.setHex(toneHex(ts.colorHex)));
+        tBaseMesh.setMatrixAt(i, dummy.matrix);
+        tBaseMesh.setColorAt(i, tempColor.setHex(toneHex(0x282c32)));
+
+        const linkedBottles: number[] = [];
+        for (let bi = 0; bi < bottleClusterStates.length; bi++) {
+          const bc = bottleClusterStates[bi];
+          if (bc.yOffset >= 0.2 && Math.hypot(bc.x - ts.x, bc.z - ts.z) <= 0.52) {
+            linkedBottles.push(bi);
+          }
+        }
+
+        const ctIdx = cafeTableStates.length;
+        cafeTableStates.push({
+          x: ts.x,
+          z: ts.z,
+          yaw: ts.yaw,
+          colorHex: toneHex(ts.colorHex),
+          hp: 34,
+          destroyed: false,
+          topIdx: i,
+          baseIdx: i,
+          colliderId: col ? col.id : -1,
+          linkedBottles
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'cafe_table',
+            index: ctIdx,
+            colorHex: toneHex(ts.colorHex)
+          });
+        }
+      }
+      tTopMesh.instanceMatrix.needsUpdate = true;
+      if (tTopMesh.instanceColor) tTopMesh.instanceColor.needsUpdate = true;
+      tBaseMesh.instanceMatrix.needsUpdate = true;
+      if (tBaseMesh.instanceColor) tBaseMesh.instanceColor.needsUpdate = true;
+      group.add(tTopMesh, tBaseMesh);
+    }
+
+    const chairSpecs = grid.cafeItems.filter((c) => c.kind === 'chair');
+    if (chairSpecs.length > 0) {
+      const seatGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.06, 0.42));
+      seatGeo.translate(0, 0.42, 0);
+      const backGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.42, 0.06));
+      backGeo.translate(0, 0.66, -0.18);
+      const cMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0xffffff }));
+      const cSeatMesh = new THREE.InstancedMesh(seatGeo, cMat, chairSpecs.length);
+      const cBackMesh = new THREE.InstancedMesh(backGeo, cMat, chairSpecs.length);
+      cSeatMesh.frustumCulled = false;
+      cBackMesh.frustumCulled = false;
+      cafeChairSeatMeshRef = cSeatMesh;
+      cafeChairBackMeshRef = cBackMesh;
+
+      for (let i = 0; i < chairSpecs.length; i++) {
+        const ch = chairSpecs[i];
+        const col = addFixtureCollider(ch.x, ch.z, 0.25, 0.25, ch.yaw, 'low', 0.68);
+        placedFixtureSpots.push({ x: ch.x, z: ch.z, r: 0.34 });
+
+        dummy.position.set(ch.x, 0, ch.z);
+        dummy.rotation.set(0, -ch.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        cSeatMesh.setMatrixAt(i, dummy.matrix);
+        cSeatMesh.setColorAt(i, tempColor.setHex(toneHex(ch.colorHex)));
+        cBackMesh.setMatrixAt(i, dummy.matrix);
+        cBackMesh.setColorAt(i, tempColor.setHex(toneHex(ch.colorHex)));
+
+        const chIdx = cafeChairStates.length;
+        cafeChairStates.push({
+          x: ch.x,
+          z: ch.z,
+          baseYaw: ch.yaw,
+          colorHex: toneHex(ch.colorHex),
+          hp: 18,
+          destroyed: false,
+          idx: i,
+          tiltAngle: 0,
+          targetTilt: 0,
+          tiltDirX: 1,
+          tiltDirZ: 0,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'cafe_chair',
+            index: chIdx,
+            colorHex: toneHex(ch.colorHex)
+          });
+        }
+      }
+      cSeatMesh.instanceMatrix.needsUpdate = true;
+      if (cSeatMesh.instanceColor) cSeatMesh.instanceColor.needsUpdate = true;
+      cBackMesh.instanceMatrix.needsUpdate = true;
+      if (cBackMesh.instanceColor) cBackMesh.instanceColor.needsUpdate = true;
+      group.add(cSeatMesh, cBackMesh);
+    }
+
+    const umbrellaSpecs = grid.cafeItems.filter((c) => c.kind === 'umbrella');
+    if (umbrellaSpecs.length > 0) {
+      const umbPoleGeo = trackGeo(new THREE.CylinderGeometry(0.04, 0.05, 2.15, 6));
+      umbPoleGeo.translate(0, 1.08, 0);
+      const umbCanopyGeo = trackGeo(new THREE.ConeGeometry(1.18, 0.42, 8));
+      umbCanopyGeo.translate(0, 2.12, 0);
+      umbCanopyGeo.rotateX(0.14);
+      const umbPoleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const umbCanMat = trackMat(
+        new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+      );
+      const uPoleMesh = new THREE.InstancedMesh(umbPoleGeo, umbPoleMat, umbrellaSpecs.length);
+      const uCanMesh = new THREE.InstancedMesh(umbCanopyGeo, umbCanMat, umbrellaSpecs.length);
+      uPoleMesh.frustumCulled = false;
+      uCanMesh.frustumCulled = false;
+      umbPoleMeshRef = uPoleMesh;
+      umbCanopyMeshRef = uCanMesh;
+
+      for (let i = 0; i < umbrellaSpecs.length; i++) {
+        const umb = umbrellaSpecs[i];
+        const col = addFixtureCollider(umb.x, umb.z, 0.2, 0.2, umb.yaw, 'high', 2.25);
+        placedFixtureSpots.push({ x: umb.x, z: umb.z, r: 0.35 });
+
+        dummy.position.set(umb.x, 0, umb.z);
+        dummy.rotation.set(0, -umb.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        uPoleMesh.setMatrixAt(i, dummy.matrix);
+        uPoleMesh.setColorAt(i, tempColor.setHex(toneHex(0x464a4f)));
+        uCanMesh.setMatrixAt(i, dummy.matrix);
+        uCanMesh.setColorAt(i, tempColor.setHex(toneHex(umb.colorHex)));
+
+        const uIdx = umbrellaStates.length;
+        umbrellaStates.push({
+          x: umb.x,
+          z: umb.z,
+          yaw: umb.yaw,
+          colorHex: toneHex(umb.colorHex),
+          hp: 26,
+          destroyed: false,
+          poleIdx: i,
+          canopyIdx: i,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'umbrella',
+            index: uIdx,
+            colorHex: toneHex(umb.colorHex)
+          });
+        }
+      }
+      uPoleMesh.instanceMatrix.needsUpdate = true;
+      if (uPoleMesh.instanceColor) uPoleMesh.instanceColor.needsUpdate = true;
+      uCanMesh.instanceMatrix.needsUpdate = true;
+      if (uCanMesh.instanceColor) uCanMesh.instanceColor.needsUpdate = true;
+      group.add(uPoleMesh, uCanMesh);
+    }
+
+    const bagSpecs = grid.streetClutter.filter((c) => c.kind === 'trash_bag');
+    if (bagSpecs.length > 0) {
+      const bagGeo = trackGeo(new THREE.DodecahedronGeometry(0.32, 0));
+      const bagMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      const bMesh = new THREE.InstancedMesh(bagGeo, bagMat, bagSpecs.length);
+      bMesh.frustumCulled = false;
+      trashBagMeshRef = bMesh;
+
+      for (let i = 0; i < bagSpecs.length; i++) {
+        const bg = bagSpecs[i];
+        const col = addFixtureCollider(bg.x, bg.z, 0.32, 0.32, bg.yaw, 'low', 0.45);
+        placedFixtureSpots.push({ x: bg.x, z: bg.z, r: 0.42 });
+
+        dummy.position.set(bg.x, 0.22, bg.z);
+        dummy.rotation.set(0.12, -bg.yaw, 0.08);
+        dummy.scale.set(1.12, 0.74, 1.0);
+        dummy.updateMatrix();
+        bMesh.setMatrixAt(i, dummy.matrix);
+        bMesh.setColorAt(i, tempColor.setHex(toneHex(bg.colorHex)));
+
+        const bgIdx = trashBagStates.length;
+        trashBagStates.push({
+          x: bg.x,
+          z: bg.z,
+          yaw: bg.yaw,
+          hp: 16,
+          destroyed: false,
+          idx: i,
+          colliderId: col ? col.id : -1
+        });
+        if (col) {
+          structureByColliderId.set(col.id, {
+            kind: 'trash_bag',
+            index: bgIdx,
+            colorHex: toneHex(bg.colorHex)
+          });
+        }
+      }
+      bMesh.instanceMatrix.needsUpdate = true;
+      if (bMesh.instanceColor) bMesh.instanceColor.needsUpdate = true;
+      group.add(bMesh);
     }
   }
 
@@ -2536,7 +3473,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           dummy.scale.set(p.w * 1.08, 0.06, p.d * 0.88);
           dummy.updateMatrix();
           ps.mesh.setMatrixAt(ps.instanceIndices[0], dummy.matrix);
-          ps.mesh.setColorAt(ps.instanceIndices[0], tempColor.setHex(0x765a3c));
+          ps.mesh.setColorAt(ps.instanceIndices[0], tempColor.setHex(toneHex(0x765a3c)));
 
           if (ps.instanceIndices.length > 1) {
             dummy.position.set(p.x + 0.22, 0.035, p.z - 0.16);
@@ -2544,7 +3481,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
             dummy.scale.set(p.w * 0.74, 0.05, p.d * 0.34);
             dummy.updateMatrix();
             ps.mesh.setMatrixAt(ps.instanceIndices[1], dummy.matrix);
-            ps.mesh.setColorAt(ps.instanceIndices[1], tempColor.setHex(0x694e33));
+            ps.mesh.setColorAt(ps.instanceIndices[1], tempColor.setHex(toneHex(0x694e33)));
           }
           for (let ii = 2; ii < ps.instanceIndices.length; ii++) {
             ps.mesh.setMatrixAt(ps.instanceIndices[ii], hiddenMat);
@@ -2573,7 +3510,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     plateKnockedOff: false,
     lampCut: false,
     spillCount: 0,
-    colorHex,
+    colorHex: toneHex(colorHex),
     extraX: 0,
     extraY: 0,
     extraZ: 0
@@ -2637,7 +3574,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           dummy.scale.set(bs.w * 1.02, 0.07, bs.d * 0.62);
           dummy.updateMatrix();
           benchMeshRef.setMatrixAt(bs.seatIdx, dummy.matrix);
-          benchMeshRef.setColorAt(bs.seatIdx, tempColor.setHex(0x6f5338));
+          benchMeshRef.setColorAt(bs.seatIdx, tempColor.setHex(toneHex(0x6f5338)));
 
           dummy.position.set(bs.x, 0.11, bs.z);
           dummy.rotation.set(0, -bs.yaw, 0);
@@ -2719,7 +3656,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           planterFoliageMeshRef.instanceMatrix.needsUpdate = true;
         }
         if (planterBoxMeshRef) {
-          planterBoxMeshRef.setColorAt(pl.boxIdx, tempColor.setHex(0x888d91));
+          planterBoxMeshRef.setColorAt(pl.boxIdx, tempColor.setHex(toneHex(0x888d91)));
           if (planterBoxMeshRef.instanceColor) planterBoxMeshRef.instanceColor.needsUpdate = true;
         }
       }
@@ -2853,6 +3790,206 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         if (ws.colliderId >= 0) {
           spatialHash.disableCollider(ws.colliderId);
         }
+      }
+      return out;
+    }
+
+    if (binding.kind === 'roadwork_pit') {
+      return makeDefaultStructHit('roadwork_pit', binding.colorHex ?? 0x5c5244);
+    }
+
+    if (binding.kind === 'cone') {
+      const cs = coneStates[binding.index];
+      const out = makeDefaultStructHit('cone', binding.colorHex ?? 0xee6c24);
+      if (!cs || cs.destroyed) return out;
+      cs.hp -= damage;
+      cs.tiltDirX = dirX;
+      cs.tiltDirZ = dirZ;
+      if (cs.hp <= 0) {
+        cs.destroyed = true;
+        cs.targetTilt = 1.48;
+        out.destroyed = true;
+        if (cs.colliderId >= 0) spatialHash.disableCollider(cs.colliderId);
+      } else {
+        cs.targetTilt = Math.max(cs.targetTilt, 0.34);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'caution_post') {
+      const ps = postStates[binding.index];
+      const out = makeDefaultStructHit('caution_post', binding.colorHex ?? 0xdcb032);
+      if (!ps || ps.destroyed) return out;
+      ps.hp -= damage;
+      ps.tiltDirX = dirX;
+      ps.tiltDirZ = dirZ;
+      if (ps.hp <= 0) {
+        ps.destroyed = true;
+        ps.targetTilt = 1.48;
+        out.destroyed = true;
+        if (ps.colliderId >= 0) spatialHash.disableCollider(ps.colliderId);
+        if (tapeMeshRef && ps.ribbonIndices.length > 0) {
+          for (let ri = 0; ri < ps.ribbonIndices.length; ri++) {
+            const rIdx = ps.ribbonIndices[ri];
+            const st = tapeStates[rIdx];
+            if (st && !st.snapped) {
+              st.snapped = true;
+              tapeMeshRef.setMatrixAt(st.tapeIdx, hiddenMat);
+            }
+          }
+          tapeMeshRef.instanceMatrix.needsUpdate = true;
+        }
+      } else {
+        ps.targetTilt = Math.max(ps.targetTilt, 0.25);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'barricade') {
+      const bs = barricadeStates[binding.index];
+      const out = makeDefaultStructHit('barricade', binding.colorHex ?? 0xd85a3a);
+      if (!bs || bs.destroyed) return out;
+      bs.hp -= damage;
+      if (bs.hp <= 0) {
+        bs.destroyed = true;
+        out.destroyed = true;
+        if (barricadeMeshRef) {
+          dummy.position.set(bs.x + dirX * 0.16, 0.06, bs.z + dirZ * 0.16);
+          dummy.rotation.set(0, -(bs.yaw + 0.28), 0);
+          dummy.scale.set(1.42, 0.08, 0.24);
+          dummy.updateMatrix();
+          barricadeMeshRef.setMatrixAt(bs.railIdx, dummy.matrix);
+
+          const cosY = Math.cos(bs.yaw);
+          const sinY = Math.sin(bs.yaw);
+          for (let li = 0; li < 2; li++) {
+            const lx = li === 0 ? -0.52 : 0.52;
+            const slot = li === 0 ? bs.legIdx0 : bs.legIdx1;
+            dummy.position.set(bs.x + lx * cosY, 0.04, bs.z + lx * sinY);
+            dummy.rotation.set(0, -(bs.yaw + (li === 0 ? 0.45 : -0.35)), 0);
+            dummy.scale.set(0.12, 0.07, 0.72);
+            dummy.updateMatrix();
+            barricadeMeshRef.setMatrixAt(slot, dummy.matrix);
+          }
+          barricadeMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (bs.colliderId >= 0) spatialHash.disableCollider(bs.colliderId);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'cafe_table') {
+      const ct = cafeTableStates[binding.index];
+      if (!ct || ct.destroyed) {
+        return makeDefaultStructHit('cafe_table', binding.colorHex ?? 0x8f6b47);
+      }
+      ct.hp -= damage;
+      let shatteredTopBottles = false;
+      for (let i = 0; i < ct.linkedBottles.length; i++) {
+        if (shatterBottleCluster(ct.linkedBottles[i])) {
+          shatteredTopBottles = true;
+        }
+      }
+      if (ct.hp <= 0) {
+        ct.destroyed = true;
+        const out = makeDefaultStructHit('cafe_table', ct.colorHex);
+        out.destroyed = true;
+        out.spillCount = 4;
+        if (cafeTableTopMeshRef) {
+          dummy.position.set(ct.x + dirX * 0.14, 0.04, ct.z + dirZ * 0.14);
+          dummy.rotation.set(0.08, -(ct.yaw + 0.42), 0.12);
+          dummy.scale.set(0.92, 0.7, 0.92);
+          dummy.updateMatrix();
+          cafeTableTopMeshRef.setMatrixAt(ct.topIdx, dummy.matrix);
+          cafeTableTopMeshRef.setColorAt(ct.topIdx, tempColor.setHex(toneHex(0x6c4f33)));
+          cafeTableTopMeshRef.instanceMatrix.needsUpdate = true;
+          if (cafeTableTopMeshRef.instanceColor) cafeTableTopMeshRef.instanceColor.needsUpdate = true;
+        }
+        if (cafeTableBaseMeshRef) {
+          cafeTableBaseMeshRef.setMatrixAt(ct.baseIdx, hiddenMat);
+          cafeTableBaseMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (ct.colliderId >= 0) spatialHash.disableCollider(ct.colliderId);
+        return out;
+      }
+      if (shatteredTopBottles) {
+        const botOut = makeDefaultStructHit('bottle_cluster', 0x4c8a5a);
+        botOut.destroyed = true;
+        return botOut;
+      }
+      return makeDefaultStructHit('cafe_table', ct.colorHex);
+    }
+
+    if (binding.kind === 'cafe_chair') {
+      const ch = cafeChairStates[binding.index];
+      const out = makeDefaultStructHit('cafe_chair', ch ? ch.colorHex : 0x7c5a3b);
+      if (!ch || ch.destroyed) return out;
+      ch.hp -= damage;
+      ch.tiltDirX = dirX;
+      ch.tiltDirZ = dirZ;
+      if (ch.hp <= 0) {
+        ch.destroyed = true;
+        ch.targetTilt = 1.48;
+        out.destroyed = true;
+        if (ch.colliderId >= 0) spatialHash.disableCollider(ch.colliderId);
+      } else {
+        ch.targetTilt = Math.max(ch.targetTilt, 0.3);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'umbrella') {
+      const um = umbrellaStates[binding.index];
+      const out = makeDefaultStructHit('umbrella', um ? um.colorHex : 0x9c483b);
+      if (!um || um.destroyed) return out;
+      um.hp -= damage;
+      if (um.hp <= 0) {
+        um.destroyed = true;
+        out.destroyed = true;
+        if (umbCanopyMeshRef) {
+          umbCanopyMeshRef.setMatrixAt(um.canopyIdx, hiddenMat);
+          umbCanopyMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (umbPoleMeshRef) {
+          const len = Math.hypot(dirX, dirZ) || 1;
+          tempAxis.set(dirZ / len, 0, -(dirX / len)).normalize();
+          tiltMat.makeRotationAxis(tempAxis, 1.44);
+          offsetMat.makeRotationY(-um.yaw);
+          tempMat.multiplyMatrices(tiltMat, offsetMat);
+          tempMat.setPosition(um.x, 0.08, um.z);
+          umbPoleMeshRef.setMatrixAt(um.poleIdx, tempMat);
+          umbPoleMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (um.colliderId >= 0) spatialHash.disableCollider(um.colliderId);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'bottle_cluster') {
+      const out = makeDefaultStructHit('bottle_cluster', binding.colorHex ?? 0x4c8a5a);
+      if (shatterBottleCluster(binding.index)) {
+        out.destroyed = true;
+      }
+      return out;
+    }
+
+    if (binding.kind === 'trash_bag') {
+      const tb = trashBagStates[binding.index];
+      const out = makeDefaultStructHit('trash_bag', binding.colorHex ?? 0x24282c);
+      if (!tb || tb.destroyed) return out;
+      tb.hp -= damage;
+      if (tb.hp <= 0) {
+        tb.destroyed = true;
+        out.destroyed = true;
+        if (trashBagMeshRef) {
+          dummy.position.set(tb.x, 0.05, tb.z);
+          dummy.rotation.set(0, -tb.yaw, 0);
+          dummy.scale.set(1.36, 0.16, 1.28);
+          dummy.updateMatrix();
+          trashBagMeshRef.setMatrixAt(tb.idx, dummy.matrix);
+          trashBagMeshRef.instanceMatrix.needsUpdate = true;
+        }
+        if (tb.colliderId >= 0) spatialHash.disableCollider(tb.colliderId);
       }
       return out;
     }
@@ -3403,6 +4540,61 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         }
       }
     }
+
+    let coneDirty = false;
+    for (let i = 0; i < coneStates.length; i++) {
+      const cs = coneStates[i];
+      if (Math.abs(cs.targetTilt - cs.tiltAngle) > 0.002) {
+        cs.tiltAngle += (cs.targetTilt - cs.tiltAngle) * Math.min(1, dt * 11.0);
+        const len = Math.hypot(cs.tiltDirX, cs.tiltDirZ) || 1;
+        tempAxis.set(cs.tiltDirZ / len, 0, -(cs.tiltDirX / len)).normalize();
+        tempMat.makeRotationAxis(tempAxis, cs.tiltAngle);
+        tempMat.setPosition(cs.x, Math.sin(cs.tiltAngle) * 0.16, cs.z);
+        if (coneBodyMeshRef) coneBodyMeshRef.setMatrixAt(cs.idx, tempMat);
+        if (coneBandMeshRef) coneBandMeshRef.setMatrixAt(cs.idx, tempMat);
+        coneDirty = true;
+      }
+    }
+    if (coneDirty) {
+      if (coneBodyMeshRef) coneBodyMeshRef.instanceMatrix.needsUpdate = true;
+      if (coneBandMeshRef) coneBandMeshRef.instanceMatrix.needsUpdate = true;
+    }
+
+    let postDirty = false;
+    for (let i = 0; i < postStates.length; i++) {
+      const ps = postStates[i];
+      if (Math.abs(ps.targetTilt - ps.tiltAngle) > 0.002) {
+        ps.tiltAngle += (ps.targetTilt - ps.tiltAngle) * Math.min(1, dt * 11.0);
+        const len = Math.hypot(ps.tiltDirX, ps.tiltDirZ) || 1;
+        tempAxis.set(ps.tiltDirZ / len, 0, -(ps.tiltDirX / len)).normalize();
+        tempMat.makeRotationAxis(tempAxis, ps.tiltAngle);
+        tempMat.setPosition(ps.x, Math.sin(ps.tiltAngle) * 0.06, ps.z);
+        if (postMeshRef) postMeshRef.setMatrixAt(ps.idx, tempMat);
+        postDirty = true;
+      }
+    }
+    if (postDirty && postMeshRef) postMeshRef.instanceMatrix.needsUpdate = true;
+
+    let chairDirty = false;
+    for (let i = 0; i < cafeChairStates.length; i++) {
+      const ch = cafeChairStates[i];
+      if (Math.abs(ch.targetTilt - ch.tiltAngle) > 0.002) {
+        ch.tiltAngle += (ch.targetTilt - ch.tiltAngle) * Math.min(1, dt * 10.5);
+        const len = Math.hypot(ch.tiltDirX, ch.tiltDirZ) || 1;
+        tempAxis.set(ch.tiltDirZ / len, 0, -(ch.tiltDirX / len)).normalize();
+        tiltMat.makeRotationAxis(tempAxis, ch.tiltAngle);
+        offsetMat.makeRotationY(-ch.baseYaw);
+        tempMat.multiplyMatrices(tiltMat, offsetMat);
+        tempMat.setPosition(ch.x, Math.sin(ch.tiltAngle) * 0.2, ch.z);
+        if (cafeChairSeatMeshRef) cafeChairSeatMeshRef.setMatrixAt(ch.idx, tempMat);
+        if (cafeChairBackMeshRef) cafeChairBackMeshRef.setMatrixAt(ch.idx, tempMat);
+        chairDirty = true;
+      }
+    }
+    if (chairDirty) {
+      if (cafeChairSeatMeshRef) cafeChairSeatMeshRef.instanceMatrix.needsUpdate = true;
+      if (cafeChairBackMeshRef) cafeChairBackMeshRef.instanceMatrix.needsUpdate = true;
+    }
   };
 
   // 7. Hub-Only Visuals (Cool doorway daylight strip, Echo Vault marker, locked stairwell details & 3 NPCs)
@@ -3412,7 +4604,43 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   if (grid.hubMeta) {
     const meta = grid.hubMeta;
 
-    // 7a. Cool blue daylight strip spilling inward from south doorway (zero extra PointLights)
+    // 7a. Atmosphere-tinted daylight strip spilling inward from south doorway (zero extra PointLights)
+    let stripR = 136;
+    let stripG = 194;
+    let stripB = 244;
+    let thresholdHex = 0x92c4ea;
+    if (grid.atmosphere === 'autumn') {
+      stripR = 238;
+      stripG = 178;
+      stripB = 112;
+      thresholdHex = 0xe8b272;
+    } else if (grid.atmosphere === 'night_rain') {
+      stripR = 78;
+      stripG = 124;
+      stripB = 196;
+      thresholdHex = 0x5584cc;
+    } else if (grid.atmosphere === 'snow') {
+      stripR = 212;
+      stripG = 232;
+      stripB = 250;
+      thresholdHex = 0xd6ecfc;
+    } else if (grid.atmosphere === 'heatwave') {
+      stripR = 248;
+      stripG = 206;
+      stripB = 134;
+      thresholdHex = 0xf6d08a;
+    } else if (grid.atmosphere === 'heavy_fog') {
+      stripR = 170;
+      stripG = 182;
+      stripB = 190;
+      thresholdHex = 0xaebac2;
+    } else if (grid.atmosphere === 'monochrome') {
+      stripR = 196;
+      stripG = 196;
+      stripB = 196;
+      thresholdHex = 0xc8c8c8;
+    }
+
     const stripCanvas = document.createElement('canvas');
     stripCanvas.width = 64;
     stripCanvas.height = 64;
@@ -3430,9 +4658,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           const sideFalloff = Math.pow(Math.max(0, 1 - edge), 1.35);
           const a = Math.max(0, Math.min(1, fwdAlpha * sideFalloff * 0.46));
           const idx = (py * 64 + px) * 4;
-          data[idx] = 136;
-          data[idx + 1] = 194;
-          data[idx + 2] = 244;
+          data[idx] = stripR;
+          data[idx + 1] = stripG;
+          data[idx + 2] = stripB;
           data[idx + 3] = Math.round(a * 255);
         }
       }
@@ -3466,7 +4694,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     thresholdGlowGeo.rotateX(-Math.PI * 0.5);
     const thresholdGlowMat = trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0x92c4ea,
+        color: thresholdHex,
         transparent: true,
         opacity: 0.44,
         depthWrite: false
@@ -3479,7 +4707,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     // Slightly ajar dark-timber double doors framing the south exit
     const doorLeafGeo = trackGeo(new THREE.BoxGeometry(1.15, 2.25, 0.14));
     const doorLeafMat = trackMat(
-      new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0x624d3b })
+      new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: toneHex(0x624d3b) })
     );
     for (const side of [-1, 1]) {
       const leaf = new THREE.Mesh(doorLeafGeo, doorLeafMat);
@@ -3512,7 +4740,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
     // 7c. Locked Stairwell Details (warning planks + dark stairwell recess & descending treads on right)
     const plankGeo = trackGeo(new THREE.BoxGeometry(2.72, 0.16, 0.1));
-    const plankMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x9c7244 }));
+    const plankMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x9c7244) }));
 
     const upPlank = new THREE.Mesh(plankGeo, plankMat);
     upPlank.position.set(meta.stairsUpPos.x, 0.88, 1.15);
@@ -3560,7 +4788,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const npcHeadGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32));
     const npcHairGeo = trackGeo(new THREE.BoxGeometry(0.34, 0.14, 0.34));
     const npcArmGeo = trackGeo(new THREE.BoxGeometry(0.17, 0.54, 0.17));
-    const npcSkinMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
+    const npcSkinMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0xd8b69d) }));
 
     interface HubNpcRuntime {
       x: number;
@@ -3587,11 +4815,13 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       shadow.position.y = 0.025;
       npcGroup.add(shadow);
 
-      const pantsMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.pantsColor }));
-      const jacketMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.jacketColor }));
-      const shoulderColor = new THREE.Color(spec.jacketColor).offsetHSL(0, 0, 0.07).getHex();
+      const pantsMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(spec.pantsColor) }));
+      const jacketMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(spec.jacketColor) }));
+      const shoulderColor = toneHex(
+        new THREE.Color(spec.jacketColor).offsetHSL(0, 0, 0.07).getHex()
+      );
       const shoulderMat = trackMat(new THREE.MeshLambertMaterial({ color: shoulderColor }));
-      const hairMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.hairColor }));
+      const hairMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(spec.hairColor) }));
 
       const leftLeg = new THREE.Mesh(npcLegGeo, pantsMat);
       leftLeg.position.set(0.14, 0.36, 0);
@@ -3700,6 +4930,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const dispose = () => {
     groundTex.dispose();
     if (lampGlowTex) lampGlowTex.dispose();
+    if (cautionTapeTex) cautionTapeTex.dispose();
     if (daylightStripTex) daylightStripTex.dispose();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();

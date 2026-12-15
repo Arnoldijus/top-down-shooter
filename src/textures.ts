@@ -346,6 +346,10 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
   const texSize = N * pxPerCell;
   const [canvas, ctx] = makeCanvas(texSize, texSize);
 
+  const atmo = grid.atmosphere;
+  const isHub = Boolean(grid.hubMeta);
+  const isMono = atmo === 'monochrome';
+
   const asphaltData = texSet.asphaltPattern.getContext('2d')!.getImageData(0, 0, 32, 32).data;
   const tileData = texSet.tilePattern.getContext('2d')!.getImageData(0, 0, 32, 32).data;
   const dirtData = texSet.dirtPattern.getContext('2d')!.getImageData(0, 0, 32, 32).data;
@@ -370,7 +374,16 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
             : dirtData;
 
       const cellNoise = hash2D(gx, gz, grid.seed);
-      const puddle = surf === SurfaceType.ASPHALT && cellNoise > 0.91 ? 0.86 : 1.0;
+      const regionNoise = hash2D(gx >> 1, gz >> 1, grid.seed + 41);
+      const puddle =
+        !isHub && atmo === 'night_rain'
+          ? (surf === SurfaceType.ASPHALT || surf === SurfaceType.TILE) &&
+            (cellNoise > 0.72 || regionNoise > 0.76)
+            ? 0.64
+            : 0.84
+          : surf === SurfaceType.ASPHALT && cellNoise > 0.91
+            ? 0.86
+            : 1.0;
 
       for (let py = 0; py < pxPerCell; py++) {
         const wy = gz * pxPerCell + py;
@@ -383,9 +396,15 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
           if (surf === SurfaceType.VOID) {
             const vNoise = hash2D(wx, wy, 42);
             const v = vNoise > 0.7 ? 24 : 20;
-            out[outIdx] = v;
-            out[outIdx + 1] = v + 3;
-            out[outIdx + 2] = v + 5;
+            if (isMono) {
+              out[outIdx] = v;
+              out[outIdx + 1] = v;
+              out[outIdx + 2] = v;
+            } else {
+              out[outIdx] = v;
+              out[outIdx + 1] = v + 3;
+              out[outIdx + 2] = v + 5;
+            }
             out[outIdx + 3] = 255;
             continue;
           }
@@ -425,7 +444,73 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
             }
           }
 
-          // Overcast boundary darkening near VOID edge
+          // Seasonal & Weather Ground Baking (zero per-frame overhead)
+          if (!isHub) {
+            if (atmo === 'autumn') {
+              r *= 1.07;
+              g *= 0.99;
+              b *= 0.88;
+              const leafCluster = hash2D(wx >> 1, wy >> 1, grid.seed + 19);
+              const leafPix = hash2D(wx, wy, grid.seed + 37);
+              if (
+                (surf === SurfaceType.TILE || surf === SurfaceType.DIRT || (surf === SurfaceType.ASPHALT && cellNoise > 0.65)) &&
+                leafCluster > 0.91 &&
+                leafPix > 0.35
+              ) {
+                if (leafPix > 0.78) {
+                  r = 178;
+                  g = 96;
+                  b = 42;
+                } else if (leafPix > 0.54) {
+                  r = 162;
+                  g = 122;
+                  b = 48;
+                } else {
+                  r = 132;
+                  g = 62;
+                  b = 36;
+                }
+              }
+            } else if (atmo === 'night_rain') {
+              r *= 0.78;
+              g *= 0.85;
+              b *= 0.98;
+            } else if (atmo === 'snow') {
+              r *= 1.06;
+              g *= 1.11;
+              b *= 1.18;
+              const snowPatch =
+                regionNoise * 0.58 + hash2D(wx >> 1, wy >> 1, grid.seed + 61) * 0.42;
+              const snowThreshold =
+                surf === SurfaceType.DIRT ? 0.46 : surf === SurfaceType.TILE ? 0.58 : 0.72;
+              if (snowPatch > snowThreshold) {
+                const drift = Math.min(1, (snowPatch - snowThreshold) / 0.28);
+                const speck = hash2D(wx, wy, grid.seed + 71) > 0.65 ? 12 : 0;
+                const sr = 186 + speck;
+                const sg = 196 + speck;
+                const sb = 208 + speck;
+                r = r + (sr - r) * (0.48 + drift * 0.44);
+                g = g + (sg - g) * (0.48 + drift * 0.44);
+                b = b + (sb - b) * (0.48 + drift * 0.44);
+              }
+            } else if (atmo === 'heatwave') {
+              r = (r - 52) * 1.14 + 78;
+              g = (g - 52) * 1.1 + 68;
+              b = (b - 52) * 1.02 + 50;
+              if (surf === SurfaceType.TILE && hash2D(wx >> 1, wy >> 1, grid.seed + 83) > 0.86) {
+                r += 10;
+                g += 7;
+                b -= 2;
+              }
+            } else if (atmo === 'heavy_fog') {
+              const mid = 76;
+              r = r * 0.74 + mid * 0.26;
+              g = g * 0.74 + mid * 0.26;
+              b = b * 0.76 + (mid + 3) * 0.24;
+            }
+          }
+
+          // Boundary darkening near VOID edge
           if (
             (py <= 1 && up === SurfaceType.VOID) ||
             (py >= pxPerCell - 2 && dn === SurfaceType.VOID) ||
@@ -435,6 +520,14 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
             r *= 0.65;
             g *= 0.68;
             b *= 0.72;
+          }
+
+          if (isMono) {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const c = Math.max(12, Math.min(238, (lum - 56) * 1.2 + 58));
+            r = c;
+            g = c;
+            b = c;
           }
 
           out[outIdx] = Math.max(0, Math.min(255, r | 0));
@@ -458,7 +551,9 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
     ctx.rotate(-m.yaw);
     const pw = Math.max(1.5, m.len * worldToPx);
     const ph = Math.max(1.2, m.wid * worldToPx);
-    if (m.kind === 'dash') {
+    if (isMono) {
+      ctx.fillStyle = m.kind === 'dash' ? 'rgba(154, 154, 154, 0.56)' : 'rgba(190, 190, 190, 0.5)';
+    } else if (m.kind === 'dash') {
       ctx.fillStyle = 'rgba(164, 138, 74, 0.56)';
     } else if (m.kind === 'stall') {
       ctx.fillStyle = 'rgba(176, 182, 178, 0.42)';
@@ -472,12 +567,37 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
     ctx.restore();
   }
 
+  // Paint Roadwork Excavated Pit Decals (dark earth/gravel trench + hazard rim)
+  for (const zone of grid.roadworkZones) {
+    if (zone.pitW <= 0 || zone.pitD <= 0) continue;
+    ctx.save();
+    ctx.translate(toPxX(zone.x), toPxZ(zone.z));
+    ctx.rotate(-zone.yaw);
+    const pw = zone.pitW * worldToPx;
+    const ph = zone.pitD * worldToPx;
+    ctx.fillStyle = isMono ? '#545454' : '#4d4c46';
+    ctx.fillRect(-pw * 0.5 - 2, -ph * 0.5 - 2, pw + 4, ph + 4);
+    ctx.fillStyle = isMono ? '#1b1b1b' : '#26201a';
+    ctx.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+    ctx.fillStyle = isMono ? '#101010' : '#18130f';
+    ctx.fillRect(-pw * 0.36, -ph * 0.34, pw * 0.72, ph * 0.68);
+    ctx.fillStyle = isMono ? '#a4a4a4' : '#cca43a';
+    const stripeCount = Math.max(4, Math.floor(pw / 3));
+    const sw = pw / stripeCount;
+    for (let s = 0; s < stripeCount; s += 2) {
+      const sx = -pw * 0.5 + s * sw;
+      ctx.fillRect(sx, -ph * 0.5 - 2, Math.max(1.2, sw), 2);
+      ctx.fillRect(sx, ph * 0.5, Math.max(1.2, sw), 2);
+    }
+    ctx.restore();
+  }
+
   // Paint concrete curb outlines around square dirt tree-pits
   for (const pit of grid.treePits) {
     const px = toPxX(pit.x);
     const pz = toPxZ(pit.z);
     const s = pit.halfSize * 2 * worldToPx;
-    ctx.strokeStyle = 'rgba(118, 124, 124, 0.85)';
+    ctx.strokeStyle = isMono ? 'rgba(128, 128, 128, 0.86)' : 'rgba(118, 124, 124, 0.85)';
     ctx.lineWidth = Math.max(2, worldToPx * 0.28);
     ctx.strokeRect(px - s * 0.5, pz - s * 0.5, s, s);
   }

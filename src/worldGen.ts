@@ -1,6 +1,9 @@
 import {
+  AtmosphereId,
+  CafeItemPlacement,
   CarArchetype,
   CarPlacement,
+  CenterLayoutId,
   ColliderBox,
   ColliderHeight,
   ColliderKind,
@@ -11,6 +14,9 @@ import {
   HubNpcSpec,
   PropArchetype,
   PropPlacement,
+  RoadworkZonePlacement,
+  selectAtmosphereForSeed,
+  StreetClutterPlacement,
   StreetSpawnPoint,
   SubAreaId,
   SurfaceType,
@@ -538,6 +544,11 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
   // =========================================================================
   // 4. CENTRAL LOW STONE FOUNTAIN, BENCHES, PLANTERS & PERIOD STREETLAMPS
   // =========================================================================
+  const atmosphere: AtmosphereId = selectAtmosphereForSeed(seed);
+  const centerRoll = rand();
+  const centerLayout: CenterLayoutId =
+    centerRoll < 0.36 ? 'classic' : centerRoll < 0.7 ? 'barricaded' : 'roadwork';
+
   // Central low stone fountain (low cover rim + center pedestal)
   addWall(
     {
@@ -627,49 +638,81 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
   }
 
   // =========================================================================
-  // 5. PARKED CARS ALONG OUTER STREET EDGES (~80% headlights OFF, ~20% ON)
+  // 5. PARKED CARS & PROCEDURAL TRAFFIC JAM ALONG OUTER STREET EDGES
   // =========================================================================
   const carArchetypes: CarArchetype[] = ['sedan', 'hatchback', 'van', 'pickup'];
-  const candidateCars: Array<{ x: number; z: number; yaw: number; subArea: SubAreaId }> = [
-    // Along Vokiečių g. (bottom-left)
-    { x: -24.5 * s, z: 25.5 * s, yaw: -0.95, subArea: 'vokieciu_street' },
-    { x: -18.0 * s, z: 11.5 * s, yaw: -1.45, subArea: 'vokieciu_street' },
-    { x: -25.8 * s, z: 4.0 * s, yaw: -1.52, subArea: 'vokieciu_street' },
-    { x: -27.2 * s, z: -12.0 * s, yaw: -1.57, subArea: 'vokieciu_street' },
-    { x: -34.5 * s, z: 33.5 * s, yaw: -0.82, subArea: 'vokieciu_street' },
-    // Along Didžioji g. (bottom-right)
-    { x: 24.5 * s, z: 25.5 * s, yaw: -2.18, subArea: 'didzioji_street' },
-    { x: 18.0 * s, z: 11.5 * s, yaw: -1.68, subArea: 'didzioji_street' },
-    { x: 25.8 * s, z: 4.5 * s, yaw: -1.62, subArea: 'didzioji_street' },
-    { x: 27.2 * s, z: -12.5 * s, yaw: -1.57, subArea: 'didzioji_street' },
-    { x: 34.5 * s, z: 33.5 * s, yaw: -2.32, subArea: 'didzioji_street' },
-    // South plaza curb
-    { x: -5.5 * s, z: 26.2 * s, yaw: 0.08, subArea: 'rotuses_plaza' },
-    { x: 6.2 * s, z: 26.2 * s, yaw: -0.08, subArea: 'rotuses_plaza' }
+  const jamStreet = Math.floor(rand() * 3) as 0 | 1 | 2;
+  const candidateCars: Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    subArea: SubAreaId;
+    streetGroup: 0 | 1 | 2;
+    jamOnly?: boolean;
+  }> = [
+    // Along Vokiečių g. (streetGroup 0)
+    { x: -24.5 * s, z: 25.5 * s, yaw: -0.95, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -18.0 * s, z: 11.5 * s, yaw: -1.45, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -25.8 * s, z: 4.0 * s, yaw: -1.52, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -27.2 * s, z: -12.0 * s, yaw: -1.57, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -34.5 * s, z: 33.5 * s, yaw: -0.82, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -20.8 * s, z: 16.5 * s, yaw: -1.06, subArea: 'vokieciu_street', streetGroup: 0, jamOnly: true },
+    { x: -29.2 * s, z: 28.8 * s, yaw: -0.86, subArea: 'vokieciu_street', streetGroup: 0, jamOnly: true },
+    // Along Didžioji g. (streetGroup 1)
+    { x: 24.5 * s, z: 25.5 * s, yaw: -2.18, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 18.0 * s, z: 11.5 * s, yaw: -1.68, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 25.8 * s, z: 4.5 * s, yaw: -1.62, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 27.2 * s, z: -12.5 * s, yaw: -1.57, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 34.5 * s, z: 33.5 * s, yaw: -2.32, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 20.8 * s, z: 16.5 * s, yaw: -2.06, subArea: 'didzioji_street', streetGroup: 1, jamOnly: true },
+    { x: 29.2 * s, z: 28.8 * s, yaw: -2.26, subArea: 'didzioji_street', streetGroup: 1, jamOnly: true },
+    // South plaza curb (streetGroup 2)
+    { x: -5.5 * s, z: 26.2 * s, yaw: 0.08, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: 6.2 * s, z: 26.2 * s, yaw: -0.08, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: 0.2 * s, z: 26.5 * s, yaw: 0.04, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true },
+    { x: -11.5 * s, z: 24.8 * s, yaw: 0.28, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true },
+    { x: 11.5 * s, z: 24.8 * s, yaw: -0.28, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true }
   ];
 
-  // Ensure ~20% of cars have headlights ON (typically 2 out of 10-12 cars)
-  const shuffledIndices = candidateCars.map((_, idx) => idx);
+  const selectedCars: typeof candidateCars = [];
+  for (let i = 0; i < candidateCars.length; i++) {
+    const c = candidateCars[i];
+    if (c.jamOnly) {
+      if (c.streetGroup === jamStreet) selectedCars.push(c);
+    } else {
+      const keepChance = c.streetGroup === jamStreet ? 1.0 : 0.72;
+      if (rand() <= keepChance) selectedCars.push(c);
+    }
+  }
+
+  const headlightRatio =
+    atmosphere === 'night_rain' ? 0.45 : atmosphere === 'heavy_fog' ? 0.35 : 0.2;
+  const shuffledIndices = selectedCars.map((_, idx) => idx);
   for (let i = shuffledIndices.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     const tmp = shuffledIndices[i];
     shuffledIndices[i] = shuffledIndices[j];
     shuffledIndices[j] = tmp;
   }
-  const headlightOnTarget = Math.max(1, Math.round(candidateCars.length * 0.2));
+  const headlightOnTarget = Math.max(1, Math.round(selectedCars.length * headlightRatio));
   const headlightOnSet = new Set(shuffledIndices.slice(0, headlightOnTarget));
 
-  for (let i = 0; i < candidateCars.length; i++) {
-    const cand = candidateCars[i];
-    const arch = carArchetypes[(i + Math.floor(rand() * 2)) % carArchetypes.length];
+  const carOffset = Math.floor(rand() * carArchetypes.length);
+  for (let i = 0; i < selectedCars.length; i++) {
+    const cand = selectedCars[i];
+    const arch = carArchetypes[(carOffset + i + Math.floor(rand() * 3)) % carArchetypes.length];
     const spec = CAR_SPECS[arch];
-    const jitterX = (rand() - 0.5) * 0.8;
-    const jitterZ = (rand() - 0.5) * 0.8;
+    const jitterX = (rand() - 0.5) * 0.9;
+    const jitterZ = (rand() - 0.5) * 0.9;
     const cx = cand.x + jitterX;
     const cz = cand.z + jitterZ;
     const idx = cellAt(cx, cz);
     if (idx < 0 || surfaces[idx] !== SurfaceType.ASPHALT) continue;
-    if (overlapsExistingCollider(cx, cz, spec.halfL, spec.halfW, 0.5)) continue;
+    // Keep narrow Stiklių mouth and primary road centers navigable
+    if (distToPolyline(cx, cz, vokieciuPts).dist < 1.7 * s) continue;
+    if (distToPolyline(cx, cz, didziojiPts).dist < 1.7 * s) continue;
+    if (distToPolyline(cx, cz, stikliuPts).dist < 2.2 * s && cx >= 18 * s) continue;
+    if (overlapsExistingCollider(cx, cz, spec.halfL, spec.halfW, 0.45)) continue;
 
     const carId = cars.length;
     cars.push({
@@ -677,7 +720,7 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
       archetype: arch,
       x: cx,
       z: cz,
-      yaw: cand.yaw + (rand() - 0.5) * 0.14,
+      yaw: cand.yaw + (rand() - 0.5) * 0.22,
       halfW: spec.halfW,
       halfL: spec.halfL,
       colorHex: CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)],
@@ -685,7 +728,6 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
       headlightsOn: headlightOnSet.has(i)
     });
     const car = cars[carId];
-    // Low body collider (shootable over when standing) + high cabin collider
     addCollider(car.x, car.z, car.halfL, car.halfW, car.yaw, 'low', 'car', carId, 0.92, false);
     const cabinHalfL = arch === 'van' ? car.halfL * 0.76 : car.halfL * 0.44;
     addCollider(
@@ -703,8 +745,10 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
   }
 
   // =========================================================================
-  // 6. OUTDOOR CAFÉ CLUSTERS, EVACUATION CRATES & JERSEY BARRIERS
+  // 6. CENTER PLAZA VARIANT, MICRO-SCENARIOS & TACTICAL COVER
   // =========================================================================
+  const playerSpawn = { x: 0, z: -21.2 * s, yaw: 0 }; // Immutable anchor facing South (+Z)
+
   const addProp = (
     archetype: PropArchetype,
     x: number,
@@ -717,10 +761,11 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     colorHex: number,
     subArea: SubAreaId,
     variantIndex: number
-  ) => {
+  ): boolean => {
     const cIdx = cellAt(x, z);
-    if (cIdx < 0 || surfaces[cIdx] === SurfaceType.VOID) return;
-    if (overlapsExistingCollider(x, z, w * 0.5, d * 0.5, 0.28)) return;
+    if (cIdx < 0 || surfaces[cIdx] === SurfaceType.VOID || clearPath[cIdx] === 1) return false;
+    if (Math.hypot(x - playerSpawn.x, z - playerSpawn.z) < 3.6) return false;
+    if (overlapsExistingCollider(x, z, w * 0.5, d * 0.5, 0.28)) return false;
     const propId = props.length;
     props.push({
       id: propId,
@@ -739,9 +784,301 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     const totalH = stackedTop ? h * 1.62 : h;
     const heightType: ColliderHeight = totalH >= 1.35 ? 'high' : 'low';
     addCollider(x, z, w * 0.5, d * 0.5, yaw, heightType, 'prop', propId, totalH);
+    return true;
   };
 
-  // Tactical cover clusters around the square (mix of Tier 1 wooden crates/pallets/bins & clean concrete Jersey barriers)
+  const roadworkZones: RoadworkZonePlacement[] = [];
+  const cafeItems: CafeItemPlacement[] = [];
+  const streetClutter: StreetClutterPlacement[] = [];
+
+  // 6a. Central Plaza Layout Variation (classic open, barricaded ring, or roadwork cordon)
+  if (centerLayout === 'barricaded') {
+    const ringCount = rand() < 0.5 ? 3 : 4;
+    const baseAng = rand() * Math.PI * 2;
+    for (let i = 0; i < ringCount; i++) {
+      const ang = baseAng + (i * Math.PI * 2) / ringCount;
+      const bx = fountainCenter.x + Math.cos(ang) * (fountainCenter.radius + 1.55);
+      const bz = fountainCenter.z + Math.sin(ang) * (fountainCenter.radius + 1.55);
+      const byaw = ang + Math.PI * 0.5;
+      addProp('drum_barrier', bx, bz, byaw, 2.3, 0.94, 0.68, false, 0x989da1, 'rotuses_plaza', 18 + (i % 4));
+      if (i % 2 === 0) {
+        addProp(
+          'wood_crate',
+          bx + Math.cos(ang + 0.48) * 1.6,
+          bz + Math.sin(ang + 0.48) * 1.6,
+          byaw + 0.2,
+          1.0,
+          0.9,
+          1.0,
+          false,
+          0x9c805d,
+          'rotuses_plaza',
+          i % 6
+        );
+      }
+    }
+  } else if (centerLayout === 'roadwork') {
+    const baseAng = rand() * Math.PI * 2;
+    const centerCones: Array<{ x: number; z: number }> = [];
+    const centerPosts: Array<{ x: number; z: number }> = [];
+    const centerBarricades: Array<{ x: number; z: number; yaw: number }> = [];
+    const centerSlabs: Array<{ x: number; z: number; yaw: number }> = [];
+    const centerShovels: Array<{ x: number; z: number; yaw: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const ang = baseAng + (i * Math.PI * 2) / 6;
+      const cx = fountainCenter.x + Math.cos(ang) * (fountainCenter.radius + 1.15);
+      const cz = fountainCenter.z + Math.sin(ang) * (fountainCenter.radius + 1.15);
+      const cIdx = cellAt(cx, cz);
+      if (cIdx >= 0 && surfaces[cIdx] !== SurfaceType.VOID) {
+        centerCones.push({ x: cx, z: cz });
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      const ang = baseAng + i * 0.95;
+      const px = fountainCenter.x + Math.cos(ang) * (fountainCenter.radius + 1.65);
+      const pz = fountainCenter.z + Math.sin(ang) * (fountainCenter.radius + 1.65);
+      const cIdx = cellAt(px, pz);
+      if (cIdx >= 0 && surfaces[cIdx] !== SurfaceType.VOID) {
+        centerPosts.push({ x: px, z: pz });
+      }
+    }
+    for (const side of [-1, 1]) {
+      const ang = baseAng + (side > 0 ? 0.5 : Math.PI + 0.5);
+      const bx = fountainCenter.x + Math.cos(ang) * (fountainCenter.radius + 1.75);
+      const bz = fountainCenter.z + Math.sin(ang) * (fountainCenter.radius + 1.75);
+      centerBarricades.push({ x: bx, z: bz, yaw: ang + Math.PI * 0.5 });
+    }
+    centerSlabs.push({
+      x: fountainCenter.x + Math.cos(baseAng + 2.2) * (fountainCenter.radius + 1.55),
+      z: fountainCenter.z + Math.sin(baseAng + 2.2) * (fountainCenter.radius + 1.55),
+      yaw: baseAng + 0.4
+    });
+    centerShovels.push({
+      x: fountainCenter.x + Math.cos(baseAng + 2.5) * (fountainCenter.radius + 1.4),
+      z: fountainCenter.z + Math.sin(baseAng + 2.5) * (fountainCenter.radius + 1.4),
+      yaw: baseAng
+    });
+    roadworkZones.push({
+      x: fountainCenter.x,
+      z: fountainCenter.z,
+      yaw: baseAng,
+      pitW: 0,
+      pitD: 0,
+      cones: centerCones,
+      posts: centerPosts,
+      barricades: centerBarricades,
+      slabs: centerSlabs,
+      shovels: centerShovels
+    });
+  }
+
+  // 6b. Procedural Micro-Scenarios across open plaza pockets (3-4 per square)
+  const isOpenPlazaPocket = (px: number, pz: number, radius: number): boolean => {
+    if (!isInsidePlaza(px, pz)) return false;
+    if (Math.hypot(px - fountainCenter.x, pz - fountainCenter.z) < fountainCenter.radius + 3.4) return false;
+    if (Math.hypot(px - playerSpawn.x, pz - playerSpawn.z) < 6.4) return false;
+    for (const pit of treePits) {
+      if (Math.hypot(px - pit.x, pz - pit.z) < pit.halfSize + radius + 0.8) return false;
+    }
+    for (let dx = -2; dx <= 2; dx += 2) {
+      for (let dz = -2; dz <= 2; dz += 2) {
+        const idx = cellAt(px + dx * 0.9, pz + dz * 0.9);
+        if (idx < 0 || surfaces[idx] !== SurfaceType.TILE || clearPath[idx] === 1) return false;
+      }
+    }
+    return !overlapsExistingCollider(px, pz, radius, radius, 0.45);
+  };
+
+  const scenarioPockets: Array<{ x: number; z: number; yaw: number; subArea: SubAreaId }> = [
+    { x: -10.8 * s, z: -11.2 * s, yaw: 0.22, subArea: 'town_hall' },
+    { x: 10.8 * s, z: -11.2 * s, yaw: -0.22, subArea: 'town_hall' },
+    { x: -11.4 * s, z: 0.4 * s, yaw: 0.16, subArea: 'rotuses_plaza' },
+    { x: 11.4 * s, z: 0.4 * s, yaw: -0.16, subArea: 'rotuses_plaza' },
+    { x: -7.6 * s, z: 11.4 * s, yaw: 0.34, subArea: 'rotuses_plaza' },
+    { x: 7.6 * s, z: 11.4 * s, yaw: -0.34, subArea: 'rotuses_plaza' },
+    { x: 0.0, z: 13.0 * s, yaw: 0.05, subArea: 'rotuses_plaza' },
+    { x: 0.0, z: -9.8 * s, yaw: 0.0, subArea: 'rotuses_plaza' }
+  ];
+  for (let i = scenarioPockets.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = scenarioPockets[i];
+    scenarioPockets[i] = scenarioPockets[j];
+    scenarioPockets[j] = tmp;
+  }
+
+  const scenarioPlan: Array<'roadwork' | 'cafe' | 'evac'> = [
+    'roadwork',
+    'cafe',
+    'evac',
+    rand() < 0.5 ? 'roadwork' : 'cafe'
+  ];
+  const scenarioCenters: Array<{ x: number; z: number }> = [];
+  const canPlaceAt = (wx: number, wz: number, halfSpan = 0.45): boolean => {
+    const idx = cellAt(wx, wz);
+    if (idx < 0 || surfaces[idx] === SurfaceType.VOID || clearPath[idx] === 1) return false;
+    if (Math.hypot(wx - playerSpawn.x, wz - playerSpawn.z) < 4.5) return false;
+    return !overlapsExistingCollider(wx, wz, halfSpan, halfSpan, 0.2);
+  };
+
+  let scCursor = 0;
+  for (let pi = 0; pi < scenarioPockets.length && scCursor < scenarioPlan.length; pi++) {
+    const pk = scenarioPockets[pi];
+    const jx = pk.x + (rand() - 0.5) * 1.4;
+    const jz = pk.z + (rand() - 0.5) * 1.2;
+    if (!isOpenPlazaPocket(jx, jz, 2.7)) continue;
+    let tooClose = false;
+    for (let si = 0; si < scenarioCenters.length; si++) {
+      if (Math.hypot(jx - scenarioCenters[si].x, jz - scenarioCenters[si].z) < 7.2) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    const kind = scenarioPlan[scCursor++];
+    scenarioCenters.push({ x: jx, z: jz });
+    const yaw = pk.yaw + (rand() - 0.5) * 0.35;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const toWorld = (lx: number, lz: number) => ({
+      x: jx + lx * cosY - lz * sinY,
+      z: jz + lx * sinY + lz * cosY
+    });
+
+    if (kind === 'roadwork') {
+      const pitW = 2.6 + rand() * 0.55;
+      const pitD = 1.7 + rand() * 0.4;
+      const cones: Array<{ x: number; z: number }> = [];
+      const posts: Array<{ x: number; z: number }> = [];
+      const barricades: Array<{ x: number; z: number; yaw: number }> = [];
+      const slabs: Array<{ x: number; z: number; yaw: number }> = [];
+      const shovels: Array<{ x: number; z: number; yaw: number }> = [];
+
+      const coneOffsets: Array<[number, number]> = [
+        [-pitW * 0.65, -pitD * 0.7],
+        [pitW * 0.65, -pitD * 0.7],
+        [-pitW * 0.65, pitD * 0.7],
+        [pitW * 0.65, pitD * 0.7],
+        [0, -pitD * 0.85]
+      ];
+      for (const [lx, lz] of coneOffsets) {
+        const pt = toWorld(lx, lz);
+        if (canPlaceAt(pt.x, pt.z, 0.35)) cones.push(pt);
+      }
+
+      const postOffsets: Array<[number, number]> = [
+        [-pitW * 0.75, -pitD * 0.78],
+        [pitW * 0.75, -pitD * 0.78],
+        [pitW * 0.75, pitD * 0.78],
+        [-pitW * 0.75, pitD * 0.78]
+      ];
+      for (const [lx, lz] of postOffsets) {
+        const pt = toWorld(lx, lz);
+        if (canPlaceAt(pt.x, pt.z, 0.25)) posts.push(pt);
+      }
+
+      const bPt = toWorld(0, pitD * 0.88);
+      if (canPlaceAt(bPt.x, bPt.z, 0.75)) {
+        barricades.push({ x: bPt.x, z: bPt.z, yaw });
+      }
+      if (rand() < 0.75) {
+        const bPt2 = toWorld(-pitW * 0.82, 0);
+        if (canPlaceAt(bPt2.x, bPt2.z, 0.75)) {
+          barricades.push({ x: bPt2.x, z: bPt2.z, yaw: yaw + Math.PI * 0.5 });
+        }
+      }
+
+      const slabPt = toWorld(pitW * 0.88, 0.15);
+      if (canPlaceAt(slabPt.x, slabPt.z, 0.55)) {
+        slabs.push({ x: slabPt.x, z: slabPt.z, yaw: yaw + 0.12 });
+      }
+      const shPt = toWorld(-pitW * 0.55, 0.25);
+      if (canPlaceAt(shPt.x, shPt.z, 0.3)) {
+        shovels.push({ x: shPt.x, z: shPt.z, yaw: yaw + 0.45 });
+      }
+
+      roadworkZones.push({
+        x: jx,
+        z: jz,
+        yaw,
+        pitW,
+        pitD,
+        cones,
+        posts,
+        barricades,
+        slabs,
+        shovels
+      });
+    } else if (kind === 'cafe') {
+      const umbrellaColors = [0x9c483b, 0x3b637c, 0x8d723e, 0x4f684c];
+      const uCol = umbrellaColors[Math.floor(rand() * umbrellaColors.length)];
+      const tableLayout: Array<[number, number]> = [
+        [-1.3, -0.55],
+        [1.25, 0.45]
+      ];
+      if (rand() < 0.65) tableLayout.push([0.1, -1.7]);
+
+      for (let ti = 0; ti < tableLayout.length; ti++) {
+        const [lx, lz] = tableLayout[ti];
+        const tp = toWorld(lx, lz);
+        if (!canPlaceAt(tp.x, tp.z, 0.65)) continue;
+        const tyaw = yaw + (rand() - 0.5) * 0.3;
+        cafeItems.push({ kind: 'table', x: tp.x, z: tp.z, yaw: tyaw, colorHex: 0x8f6b47 });
+        cafeItems.push({
+          kind: 'bottles',
+          x: tp.x + (rand() - 0.5) * 0.18,
+          z: tp.z + (rand() - 0.5) * 0.18,
+          yaw: rand() * Math.PI * 2,
+          yOffset: 0.78,
+          colorHex: 0x4c8a5a
+        });
+
+        for (const side of [-1, 1]) {
+          const chX = tp.x + Math.cos(tyaw) * side * 0.78;
+          const chZ = tp.z + Math.sin(tyaw) * side * 0.78;
+          if (canPlaceAt(chX, chZ, 0.32)) {
+            cafeItems.push({
+              kind: 'chair',
+              x: chX,
+              z: chZ,
+              yaw: tyaw + (side > 0 ? Math.PI : 0) + (rand() - 0.5) * 0.28,
+              colorHex: 0x7c5a3b
+            });
+          }
+        }
+
+        if (ti < 2) {
+          const umX = tp.x + Math.cos(tyaw + 0.8) * 0.52;
+          const umZ = tp.z + Math.sin(tyaw + 0.8) * 0.52;
+          if (canPlaceAt(umX, umZ, 0.35)) {
+            cafeItems.push({
+              kind: 'umbrella',
+              x: umX,
+              z: umZ,
+              yaw: tyaw + 0.25,
+              colorHex: uCol
+            });
+          }
+        }
+      }
+    } else {
+      // Evacuation / Checkpoint Cluster
+      const bPt = toWorld(0, 0);
+      addProp('drum_barrier', bPt.x, bPt.z, yaw, 2.4, 0.96, 0.72, false, 0x989da1, pk.subArea, 19);
+      const binPt = toWorld(1.55, 0.55);
+      addProp('plastic_bin', binPt.x, binPt.z, yaw + 0.18, 1.15, 0.94, 0.92, false, 0x5a7384, pk.subArea, 13);
+      const wcPt = toWorld(-1.45, 0.6);
+      addProp('wood_crate', wcPt.x, wcPt.z, yaw - 0.2, 1.18, 0.96, 1.05, true, 0x9c805d, pk.subArea, 2);
+      const mcPt = toWorld(0.1, -1.25);
+      addProp('mil_case', mcPt.x, mcPt.z, yaw + 0.08, 1.32, 0.92, 0.96, false, 0x4b5c4d, pk.subArea, 4);
+      const tbPt = toWorld(2.25, -0.5);
+      if (canPlaceAt(tbPt.x, tbPt.z, 0.42)) {
+        streetClutter.push({ kind: 'trash_bin', x: tbPt.x, z: tbPt.z, yaw, colorHex: 0x354249 });
+      }
+    }
+  }
+
+  // 6c. Tactical Street-Mouth & Perimeter Cover Clusters (skip if colliding with scenario pockets)
   const coverClusters: Array<{
     x: number;
     z: number;
@@ -749,22 +1086,14 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     kind: 'cafe' | 'evac' | 'barrier';
     subArea: SubAreaId;
   }> = [
-    // Upper plaza cover (near Town Hall steps)
     { x: -7.5 * s, z: -15.5 * s, yaw: 0.12, kind: 'barrier', subArea: 'town_hall' },
     { x: 7.5 * s, z: -15.5 * s, yaw: -0.12, kind: 'barrier', subArea: 'town_hall' },
     { x: -13.0 * s, z: -18.5 * s, yaw: 0.25, kind: 'cafe', subArea: 'town_hall' },
     { x: 13.0 * s, z: -18.5 * s, yaw: -0.25, kind: 'cafe', subArea: 'town_hall' },
-
-    // Mid plaza café & evacuation crates flanking the fountain
-    { x: -10.5 * s, z: 0.5 * s, yaw: 0.18, kind: 'cafe', subArea: 'rotuses_plaza' },
-    { x: 10.5 * s, z: 0.5 * s, yaw: -0.18, kind: 'cafe', subArea: 'rotuses_plaza' },
     { x: -4.2 * s, z: -8.8 * s, yaw: -0.1, kind: 'evac', subArea: 'rotuses_plaza' },
     { x: 4.2 * s, z: -8.8 * s, yaw: 0.1, kind: 'evac', subArea: 'rotuses_plaza' },
-    { x: 0, z: 11.8 * s, yaw: 0.04, kind: 'barrier', subArea: 'rotuses_plaza' },
     { x: -6.2 * s, z: 14.5 * s, yaw: 0.35, kind: 'evac', subArea: 'rotuses_plaza' },
     { x: 6.2 * s, z: 14.5 * s, yaw: -0.35, kind: 'evac', subArea: 'rotuses_plaza' },
-
-    // Frontline street mouth cover (Vokiečių g., Didžioji g., Stiklių alley)
     { x: -16.5 * s, z: 19.5 * s, yaw: 0.65, kind: 'barrier', subArea: 'vokieciu_street' },
     { x: -24.0 * s, z: 30.5 * s, yaw: 0.72, kind: 'evac', subArea: 'vokieciu_street' },
     { x: 16.5 * s, z: 19.5 * s, yaw: -0.65, kind: 'barrier', subArea: 'didzioji_street' },
@@ -775,8 +1104,16 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
 
   for (let i = 0; i < coverClusters.length; i++) {
     const cl = coverClusters[i];
+    let nearScenario = false;
+    for (let si = 0; si < scenarioCenters.length; si++) {
+      if (Math.hypot(cl.x - scenarioCenters[si].x, cl.z - scenarioCenters[si].z) < 4.5) {
+        nearScenario = true;
+        break;
+      }
+    }
+    if (nearScenario) continue;
+
     if (cl.kind === 'barrier') {
-      // Clean weathered grey concrete Jersey barrier (variantIndex >= 18)
       addProp(
         'drum_barrier',
         cl.x,
@@ -790,7 +1127,6 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
         cl.subArea,
         18 + (i % 4)
       );
-      // Companion wooden crate next to barrier
       const ox = Math.cos(cl.yaw) * 1.95;
       const oz = Math.sin(cl.yaw) * 1.95;
       addProp(
@@ -807,7 +1143,6 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
         i % 6
       );
     } else if (cl.kind === 'cafe') {
-      // Outdoor café wooden crate / table cluster
       addProp(
         'wood_crate',
         cl.x,
@@ -835,7 +1170,6 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
         6 + (i % 4)
       );
     } else {
-      // Evacuation supply cluster (plastic bin + wood crate + military case)
       addProp(
         'plastic_bin',
         cl.x,
@@ -865,9 +1199,71 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     }
   }
 
+  // 6d. Street Clutter (trash bins, bottle clusters, trash bags near facades/benches/planters)
+  const clutterSpots: Array<{ x: number; z: number; kind: StreetClutterPlacement['kind'] }> = [
+    { x: -19.2 * s, z: -18.2 * s, kind: 'trash_bag' },
+    { x: 19.2 * s, z: -18.2 * s, kind: 'trash_bin' },
+    { x: -16.8 * s, z: -11.5 * s, kind: 'bottles' },
+    { x: 16.8 * s, z: -11.5 * s, kind: 'trash_bag' },
+    { x: -15.2 * s, z: 3.4 * s, kind: 'trash_bag' },
+    { x: 15.2 * s, z: 3.4 * s, kind: 'bottles' },
+    { x: -9.8 * s, z: -3.4 * s, kind: 'bottles' },
+    { x: 9.8 * s, z: -3.4 * s, kind: 'trash_bag' },
+    { x: -11.4 * s, z: 16.5 * s, kind: 'trash_bin' },
+    { x: 11.4 * s, z: 16.5 * s, kind: 'bottles' },
+    { x: -2.8 * s, z: 21.0 * s, kind: 'trash_bag' },
+    { x: 2.8 * s, z: 21.0 * s, kind: 'trash_bin' }
+  ];
+  for (let i = clutterSpots.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = clutterSpots[i];
+    clutterSpots[i] = clutterSpots[j];
+    clutterSpots[j] = tmp;
+  }
+  let addedClutter = 0;
+  for (let i = 0; i < clutterSpots.length && addedClutter < 8; i++) {
+    const sp = clutterSpots[i];
+    const cx = sp.x + (rand() - 0.5) * 0.8;
+    const cz = sp.z + (rand() - 0.5) * 0.8;
+    if (!canPlaceAt(cx, cz, 0.45)) continue;
+    const colorHex =
+      sp.kind === 'trash_bin'
+        ? 0x36434a
+        : sp.kind === 'bottles'
+          ? 0x4c8a5a
+          : i % 2 === 0
+            ? 0x1d2024
+            : 0x25282c;
+    streetClutter.push({
+      kind: sp.kind,
+      x: cx,
+      z: cz,
+      yaw: rand() * Math.PI * 2,
+      colorHex
+    });
+    addedClutter++;
+  }
+
   // =========================================================================
-  // 7. ORNAMENTAL PLAZA TREES (In Tree Pits Only) & SPARSE GRASS TUFTS
+  // 7. ORNAMENTAL PLAZA TREES (In Tree Pits Only) & SEASONAL GRASS TUFTS
   // =========================================================================
+  const foliagePalette =
+    atmosphere === 'autumn'
+      ? [0xa8592b, 0xb87a2e, 0x8d3d28, 0xc28a36, 0x7b4c2d]
+      : atmosphere === 'snow'
+        ? [0x5d726a, 0x6f837d, 0x4b5f5c, 0x869794, 0x586b66]
+        : atmosphere === 'heatwave'
+          ? [0x58613c, 0x6a6c40, 0x4b5435, 0x787344, 0x5f633d]
+          : TREE_FOLIAGE_COLORS;
+  const grassPalette =
+    atmosphere === 'autumn'
+      ? [0x945b32, 0xa87638, 0x78442a, 0x82623a]
+      : atmosphere === 'snow'
+        ? [0x6e7d78, 0x7f8c88, 0x596863, 0x8c9692]
+        : atmosphere === 'heatwave'
+          ? [0x6d6a3e, 0x7e7442, 0x5a5834, 0x847644]
+          : GRASS_COLORS;
+
   const treeArchs: TreeArchetype[] = ['broadleaf', 'broadleaf', 'multitrunk', 'conifer'];
   for (let i = 0; i < treePits.length; i++) {
     const pit = treePits[i];
@@ -885,7 +1281,7 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
       trunkRadius: trunkR,
       canopyRadius: 2.3 + rand() * 0.65,
       canopyFullness: 0.9 + rand() * 0.2,
-      canopyColor: TREE_FOLIAGE_COLORS[Math.floor(rand() * TREE_FOLIAGE_COLORS.length)],
+      canopyColor: foliagePalette[Math.floor(rand() * foliagePalette.length)],
       barkColor: TREE_BARK_COLORS[Math.floor(rand() * TREE_BARK_COLORS.length)],
       inTreePit: true
     });
@@ -901,16 +1297,14 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
         z: gz,
         yaw: rand() * Math.PI * 2,
         scale: 0.7 + rand() * 0.55,
-        colorHex: GRASS_COLORS[Math.floor(rand() * GRASS_COLORS.length)]
+        colorHex: grassPalette[Math.floor(rand() * grassPalette.length)]
       });
     }
   }
 
   // =========================================================================
-  // 8. PLAYER SPAWN & 3 FRONTLINE STREET SPAWN LISTS (Never behind Town Hall)
+  // 8. 3 FRONTLINE STREET SPAWN LISTS (Never behind Town Hall)
   // =========================================================================
-  const playerSpawn = { x: 0, z: -21.2 * s, yaw: 0 }; // Facing South (+Z) down the plaza
-
   // Street 0: Vokiečių g. (Bottom-Left)
   const street0Spawns: StreetSpawnPoint[] = [
     { x: -34 * s, z: 39 * s, yaw: 0.65, streetIndex: 0, subArea: 'vokieciu_street' },
@@ -953,6 +1347,8 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
 
   return {
     seed,
+    atmosphere,
+    centerLayout,
     gridSize,
     cellSize,
     worldSize,
@@ -965,6 +1361,9 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     treePits,
     parkingStalls: [],
     roadMarkings,
+    roadworkZones,
+    cafeItems,
+    streetClutter,
     cars,
     trees,
     props,
@@ -987,6 +1386,8 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
  * - Echo Vault crate, supply crate clusters, and 3 static non-combat NPCs
  */
 export function generateTownHallHub(seed: number): WorldGrid {
+  const rand = mulberry32((seed ^ 0x51a7c3) >>> 0);
+  const atmosphere: AtmosphereId = selectAtmosphereForSeed(seed);
   const cellSize = 1.0;
   const gridSize = 36;
   const worldSize = gridSize * cellSize;
@@ -1102,9 +1503,8 @@ export function generateTownHallHub(seed: number): WorldGrid {
   };
 
   // =========================================================================
-  // 1. INTERIOR HALL PERIMETER WALLS & SOUTH EXIT DOORWAY
+  // 1. IMMUTABLE INTERIOR HALL PERIMETER WALLS & SOUTH EXIT DOORWAY
   // =========================================================================
-  // North wall (high classical plaster)
   addWall(
     {
       x: 0,
@@ -1120,7 +1520,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
     true,
     'high'
   );
-  // West & East walls
   addWall(
     {
       x: -14.1,
@@ -1151,8 +1550,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
     true,
     'high'
   );
-
-  // South cutaway walls flanking the south exit doorway (kept low so exit doors are always clearly visible)
   addWall(
     {
       x: -8.6,
@@ -1184,7 +1581,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
     'high'
   );
 
-  // Classical pilasters framing the south exit doorway
   for (const side of [-1, 1]) {
     addWall(
       {
@@ -1203,7 +1599,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
     );
   }
 
-  // Walkable stone threshold step at doorway (no collider) + outer boundary seal
   addWall(
     {
       x: 0,
@@ -1220,7 +1615,7 @@ export function generateTownHallHub(seed: number): WorldGrid {
   addCollider(0, 12.45, 3.0, 0.35, 0, 'boundary', 'wall', -1, 2.0);
 
   // =========================================================================
-  // 2. 6 CLASSICAL INTERIOR COLUMNS & 2 WARM INTERIOR LAMPS
+  // 2. 6 CLASSICAL INTERIOR COLUMNS & 4 LAMPS (STRICTLY 2 LIT PER SEED)
   // =========================================================================
   for (const cx of [-5.6, 5.6]) {
     for (const cz of [-6.2, 0.0, 6.2]) {
@@ -1242,11 +1637,13 @@ export function generateTownHallHub(seed: number): WorldGrid {
     }
   }
 
-  // Strictly 2 lamps -> strictly 2 non-shadow PointLights for Chromebook 60 FPS
-  for (const lp of [
+  const hubLampSpots = [
     { x: -3.6, z: -3.2 },
-    { x: 3.6, z: 3.2 }
-  ]) {
+    { x: 3.6, z: 3.2 },
+    { x: 3.6, z: -3.2 },
+    { x: -3.6, z: 3.2 }
+  ];
+  for (const lp of hubLampSpots) {
     addWall(
       {
         x: lp.x,
@@ -1262,9 +1659,17 @@ export function generateTownHallHub(seed: number): WorldGrid {
       'high'
     );
   }
+  const lampIdxPool = [0, 1, 2, 3];
+  for (let i = lampIdxPool.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = lampIdxPool[i];
+    lampIdxPool[i] = lampIdxPool[j];
+    lampIdxPool[j] = tmp;
+  }
+  const litLampIndices = [lampIdxPool[0], lampIdxPool[1]];
 
   // =========================================================================
-  // 3. LOCKED STAIRS UP (LEFT/WEST) & LOCKED STAIRS DOWN (RIGHT/EAST)
+  // 3. IMMUTABLE LOCKED STAIRS UP (LEFT) & LOCKED STAIRS DOWN (RIGHT)
   // =========================================================================
   const stairsUpPos = { x: -11.5, z: -2.6 };
   const stairsUpSteps = [
@@ -1303,7 +1708,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
     },
     false
   );
-  // Balustrade & bottom barricade rail on UP stairs
   addWall(
     {
       x: -9.95,
@@ -1335,7 +1739,6 @@ export function generateTownHallHub(seed: number): WorldGrid {
   addCollider(-11.5, -2.8, 1.65, 3.9, 0, 'high', 'wall', -1, 2.5);
 
   const stairsDownPos = { x: 11.5, z: -2.6 };
-  // Stone parapet & bottom barricade rail around DOWN stairwell opening
   addWall(
     {
       x: 9.95,
@@ -1381,35 +1784,89 @@ export function generateTownHallHub(seed: number): WorldGrid {
   addCollider(11.5, -2.8, 1.65, 3.9, 0, 'high', 'wall', -1, 2.0);
 
   // =========================================================================
-  // 4. ECHO VAULT CRATE, SUPPLY CLUSTERS & HALL BENCHES
+  // 4. ECHO VAULT (IMMUTABLE) & SHUFFLED SUPPLY STACKS / BENCHES
   // =========================================================================
   const vaultPos = { x: 0, z: -8.2 };
-  // Main Echo Vault military storage case (center-north)
   addProp('mil_case', vaultPos.x, vaultPos.z, 0, 1.9, 1.05, 1.25, false, 0x456674, 1);
-  addProp('mil_case', -2.0, -8.8, 0.14, 1.2, 0.84, 0.9, false, 0x4c5d4c, 2);
-  addProp('wood_crate', 2.0, -8.8, -0.12, 1.25, 0.96, 1.1, true, 0x9b7d59, 0);
 
-  // NW supply corner
-  addProp('pallet', -9.2, -9.4, 0.08, 1.45, 0.42, 1.25, false, 0x8d7455, 6);
-  addProp('wood_crate', -7.6, -9.5, -0.1, 1.2, 0.95, 1.1, true, 0xa2835d, 1);
-  addProp('mil_case', -11.0, -9.5, 0.2, 1.3, 0.88, 0.95, false, 0x4d5d4e, 3);
+  // Shuffled flanking crates around Echo Vault
+  const leftVaultWood = rand() < 0.5;
+  addProp(
+    leftVaultWood ? 'wood_crate' : 'mil_case',
+    -2.1 + (rand() - 0.5) * 0.25,
+    -8.8 + (rand() - 0.5) * 0.25,
+    0.1 + (rand() - 0.5) * 0.25,
+    1.22,
+    0.9,
+    0.96,
+    rand() < 0.45,
+    leftVaultWood ? 0x9b7d59 : 0x4c5d4c,
+    2
+  );
+  addProp(
+    leftVaultWood ? 'mil_case' : 'wood_crate',
+    2.1 + (rand() - 0.5) * 0.25,
+    -8.8 + (rand() - 0.5) * 0.25,
+    -0.1 + (rand() - 0.5) * 0.25,
+    1.24,
+    0.94,
+    1.05,
+    rand() < 0.55,
+    leftVaultWood ? 0x4b5c4d : 0x9b7d59,
+    0
+  );
 
-  // NE supply corner
-  addProp('mil_case', 8.6, -9.5, -0.08, 1.35, 0.92, 1.0, true, 0x4a5b4f, 4);
-  addProp('plastic_bin', 10.4, -9.4, 0.16, 1.18, 0.92, 0.92, false, 0x567080, 12);
-  addProp('wood_crate', 7.2, -9.8, 0.12, 1.12, 0.88, 1.05, false, 0x967856, 2);
+  // Shuffled corner supply stacks across NW, NE, SW, SE alcoves
+  const cornerArchetypes: Array<{ arch: PropArchetype; color: number; w: number; h: number; d: number }> = [
+    { arch: 'wood_crate', color: 0x9d7f5b, w: 1.22, h: 0.94, d: 1.08 },
+    { arch: 'mil_case', color: 0x4b5c4e, w: 1.32, h: 0.9, d: 0.98 },
+    { arch: 'plastic_bin', color: 0x567080, w: 1.16, h: 0.91, d: 0.9 },
+    { arch: 'pallet', color: 0x8b7354, w: 1.4, h: 0.42, d: 1.2 }
+  ];
+  const cornerZones = [
+    [
+      { x: -9.2, z: -9.4 },
+      { x: -7.5, z: -9.6 },
+      { x: -11.0, z: -9.4 }
+    ],
+    [
+      { x: 8.6, z: -9.5 },
+      { x: 10.5, z: -9.4 },
+      { x: 7.1, z: -9.7 }
+    ],
+    [
+      { x: -10.8, z: 8.8 },
+      { x: -8.9, z: 9.4 },
+      { x: -11.2, z: 6.9 }
+    ],
+    [
+      { x: 10.6, z: 8.8 },
+      { x: 8.7, z: 9.4 },
+      { x: 11.2, z: 6.9 }
+    ]
+  ];
+  for (let czIdx = 0; czIdx < cornerZones.length; czIdx++) {
+    const slots = cornerZones[czIdx];
+    const startArch = Math.floor(rand() * cornerArchetypes.length);
+    for (let si = 0; si < slots.length; si++) {
+      if (si === 2 && rand() < 0.25) continue; // subtle density variance per corner
+      const slot = slots[si];
+      const spec = cornerArchetypes[(startArch + si) % cornerArchetypes.length];
+      addProp(
+        spec.arch,
+        slot.x + (rand() - 0.5) * 0.35,
+        slot.z + (rand() - 0.5) * 0.3,
+        (rand() - 0.5) * 0.45,
+        spec.w,
+        spec.h,
+        spec.d,
+        spec.arch !== 'pallet' && rand() < 0.38,
+        spec.color,
+        (czIdx * 3 + si) % 16
+      );
+    }
+  }
 
-  // SW supply corner
-  addProp('wood_crate', -10.8, 8.8, 0.18, 1.25, 0.94, 1.12, true, 0x9c7e5a, 3);
-  addProp('pallet', -9.0, 9.4, -0.06, 1.4, 0.4, 1.2, false, 0x887052, 7);
-  addProp('plastic_bin', -11.2, 6.8, 0.05, 1.15, 0.9, 0.9, false, 0x5c7484, 13);
-
-  // SE supply corner
-  addProp('mil_case', 10.6, 8.8, -0.15, 1.35, 0.9, 1.0, false, 0x4b5c4d, 5);
-  addProp('wood_crate', 8.8, 9.4, 0.1, 1.2, 0.94, 1.08, true, 0x987b58, 4);
-  addProp('plastic_bin', 11.2, 6.8, -0.08, 1.15, 0.9, 0.9, false, 0x556f7f, 14);
-
-  // Wooden interior hall benches
   for (const b of [
     { x: -8.4, z: 4.8, yaw: 0.06 },
     { x: 8.4, z: 4.8, yaw: -0.06 }
@@ -1431,58 +1888,79 @@ export function generateTownHallHub(seed: number): WorldGrid {
   }
 
   // =========================================================================
-  // 5. 3 STATIC NON-COMBAT NPCs & HUB INTERACTION ANCHORS
+  // 5. REPOSITIONED STATIC NPCs (DÉJÀ VU & WEATHER LINES) & HUB ANCHORS
   // =========================================================================
-  const npcs: HubNpcSpec[] = [
-    {
-      id: 'npc_quartermaster',
-      x: 3.5,
-      z: -7.4,
-      defaultYaw: -0.55,
-      jacketColor: 0x5b654d,
-      pantsColor: 0x32373d,
-      hairColor: 0x3d3026,
-      callouts: [
-        'Saugok Aidus saugykloje.',
-        'Šovinių kol kas užteks.',
-        'Rotušė dar laikosi.',
-        'Patikrink ginklus prieš išeinant.'
-      ]
-    },
-    {
-      id: 'npc_scout',
-      x: -4.1,
-      z: 8.4,
-      defaultYaw: 0.48,
-      jacketColor: 0x6f4f45,
-      pantsColor: 0x343940,
-      hairColor: 0x2a2420,
-      callouts: [
-        'Aikštėje vėl juda.',
-        'Vokiečių gatvė užblokuota.',
-        'Išeik tik pasiruošęs.',
-        'Šalta lauke... laikykis.'
-      ]
-    },
-    {
-      id: 'npc_tech',
-      x: -8.0,
-      z: 2.6,
-      defaultYaw: 1.35,
-      jacketColor: 0x485e68,
-      pantsColor: 0x363a3f,
-      hairColor: 0x524438,
-      callouts: [
-        'Laiptai užrakinti.',
-        'Iš rūsio sklinda triukšmas...',
-        'Čia bent jau šilta.',
-        'Girdėjai šūvius iš Didžiosios?'
-      ]
-    }
+  const npcSpotPool = [
+    { x: 3.5, z: -7.2, yaw: -0.55 },
+    { x: -3.7, z: -7.0, yaw: 0.55 },
+    { x: -4.2, z: 8.2, yaw: 0.48 },
+    { x: 4.2, z: 8.2, yaw: -0.48 },
+    { x: -8.0, z: 2.2, yaw: 1.35 },
+    { x: 8.0, z: 2.2, yaw: -1.35 },
+    { x: -7.6, z: -3.2, yaw: 1.1 },
+    { x: 7.6, z: -3.2, yaw: -1.1 }
+  ];
+  for (let i = npcSpotPool.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = npcSpotPool[i];
+    npcSpotPool[i] = npcSpotPool[j];
+    npcSpotPool[j] = tmp;
+  }
+
+  const jacketColors = [0x5b654d, 0x6f4f45, 0x485e68, 0x5c5348, 0x4c5864, 0x685842];
+  const pantsColors = [0x32373d, 0x2c3035, 0x383a3f, 0x302e2c];
+  const hairColors = [0x3d3026, 0x2a2420, 0x524438, 0x625a52];
+
+  const weatherCallout =
+    atmosphere === 'snow'
+      ? 'Sniegas vėl užklojo aikštę.'
+      : atmosphere === 'night_rain'
+        ? 'Lietus pliaupia ant grindinio.'
+        : atmosphere === 'heavy_fog'
+          ? 'Tirštas rūkas apgaubė Rotušę.'
+          : atmosphere === 'autumn'
+            ? 'Lapai sukasi per visą aikštę.'
+            : atmosphere === 'heatwave'
+              ? 'Kažkodėl lauke nepakeliamai karšta.'
+              : atmosphere === 'monochrome'
+                ? 'Keista... visos spalvos lauke dingo.'
+                : 'Šalta lauke... laikykis.';
+
+  const dejaVuLines = [
+    'Ar mes čia jau buvome?',
+    'Aikštė už durų vėl pasikeitė.',
+    'Atrodo, lyg viskas kartotųsi...',
+    'Kiek kartų jau sugrįžai?',
+    'Prisimenu šią salę kiek kitokią.'
+  ];
+  const npcRoleLines: readonly (readonly string[])[] = [
+    ['Saugok Aidus saugykloje.', 'Šovinių kol kas užteks.', 'Rotušė dar laikosi.'],
+    ['Aikštėje vėl juda.', 'Vokiečių gatvė užblokuota.', 'Išeik tik pasiruošęs.'],
+    ['Laiptai užrakinti.', 'Iš rūsio sklinda triukšmas...', 'Čia bent jau saugu.']
   ];
 
-  for (let i = 0; i < npcs.length; i++) {
-    const npc = npcs[i];
+  const npcCount = rand() < 0.72 ? 3 : 2;
+  const npcs: HubNpcSpec[] = [];
+  for (let i = 0; i < npcCount; i++) {
+    const sp = npcSpotPool[i];
+    const roleSet = npcRoleLines[i % npcRoleLines.length];
+    const dejaLine = dejaVuLines[(i + Math.floor(rand() * dejaVuLines.length)) % dejaVuLines.length];
+    const callouts =
+      i === 0
+        ? [roleSet[0], dejaLine, weatherCallout, roleSet[2]]
+        : [roleSet[0], roleSet[1], dejaLine, weatherCallout];
+
+    const npc: HubNpcSpec = {
+      id: `npc_${i}`,
+      x: sp.x,
+      z: sp.z,
+      defaultYaw: sp.yaw + (rand() - 0.5) * 0.2,
+      jacketColor: jacketColors[(i + Math.floor(rand() * jacketColors.length)) % jacketColors.length],
+      pantsColor: pantsColors[Math.floor(rand() * pantsColors.length)],
+      hairColor: hairColors[Math.floor(rand() * hairColors.length)],
+      callouts
+    };
+    npcs.push(npc);
     addCollider(npc.x, npc.z, 0.44, 0.44, 0, 'high', 'wall', -1, 1.75);
   }
 
@@ -1530,11 +2008,14 @@ export function generateTownHallHub(seed: number): WorldGrid {
     vaultPos,
     doorwayPos,
     stairsUpPos,
-    stairsDownPos
+    stairsDownPos,
+    litLampIndices
   };
 
   return {
     seed,
+    atmosphere,
+    centerLayout: 'classic',
     gridSize,
     cellSize,
     worldSize,
@@ -1547,6 +2028,9 @@ export function generateTownHallHub(seed: number): WorldGrid {
     treePits: [],
     parkingStalls: [],
     roadMarkings: [],
+    roadworkZones: [],
+    cafeItems: [],
+    streetClutter: [],
     cars: [],
     trees: [],
     props,

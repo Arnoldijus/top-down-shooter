@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AtmosphereId } from './types';
 
 export interface RendererStatusCallback {
   onStatusChange: (ok: boolean, message: string) => void;
@@ -8,6 +9,8 @@ export class PixelRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
+  readonly hemiLight: THREE.HemisphereLight;
+  readonly dirLight: THREE.DirectionalLight;
 
   private renderTarget: THREE.WebGLRenderTarget;
   private readonly quadScene = new THREE.Scene();
@@ -60,13 +63,15 @@ export class PixelRenderer {
     this.scene.background = new THREE.Color(0x242c32);
     this.scene.fog = new THREE.FogExp2(0x242c32, 0.0105);
 
-    // Overcast Pacific Northwest TLOU2 lighting
+    // Overcast Vilnius lighting baseline
     const hemi = new THREE.HemisphereLight(0xb2c5d1, 0x454d44, 1.32);
     this.scene.add(hemi);
+    this.hemiLight = hemi;
 
     const dir = new THREE.DirectionalLight(0xdce6ec, 1.12);
     dir.position.set(18, 36, 14);
     this.scene.add(dir);
+    this.dirLight = dir;
 
     const aspect = Math.max(0.5, mount.clientWidth / Math.max(1, mount.clientHeight));
     this.camera = new THREE.PerspectiveCamera(36, aspect, 0.5, 160);
@@ -121,6 +126,149 @@ export class PixelRenderer {
     if (Math.abs(h - this.targetHeight) < 1) return;
     this.targetHeight = h;
     this.resize();
+  }
+
+  applyAtmosphere(atmosphere: AtmosphereId, isHub: boolean): void {
+    let bgHex = 0x242c32;
+    let fogDensity = 0.0105;
+
+    if (isHub) {
+      bgHex = atmosphere === 'monochrome' ? 0x131314 : 0x121519;
+      fogDensity = 0.0075;
+      let skyHex = 0x6c7482;
+      let groundHex = 0x2d241c;
+      let dirHex = 0x9fb8d2;
+
+      switch (atmosphere) {
+        case 'autumn':
+          skyHex = 0x847668;
+          groundHex = 0x33261d;
+          dirHex = 0xc8a47c;
+          break;
+        case 'night_rain':
+          skyHex = 0x4c5d75;
+          groundHex = 0x22201d;
+          dirHex = 0x6d92be;
+          break;
+        case 'snow':
+          skyHex = 0x8493a3;
+          groundHex = 0x35322e;
+          dirHex = 0xc2d8ee;
+          break;
+        case 'heatwave':
+          skyHex = 0x8b7e6b;
+          groundHex = 0x382a1e;
+          dirHex = 0xd9b88c;
+          break;
+        case 'heavy_fog':
+          skyHex = 0x6c7276;
+          groundHex = 0x2c2824;
+          dirHex = 0x9ca6aa;
+          break;
+        case 'monochrome':
+          skyHex = 0x767676;
+          groundHex = 0x262626;
+          dirHex = 0xb8b8b8;
+          break;
+        case 'overcast':
+        default:
+          break;
+      }
+
+      this.hemiLight.color.setHex(skyHex);
+      this.hemiLight.groundColor.setHex(groundHex);
+      this.hemiLight.intensity = 0.56;
+      this.dirLight.color.setHex(dirHex);
+      this.dirLight.intensity = 0.42;
+      this.dirLight.position.set(18, 36, 14);
+    } else {
+      switch (atmosphere) {
+        case 'autumn':
+          bgHex = 0x2d241e;
+          fogDensity = 0.011;
+          this.hemiLight.color.setHex(0xdcb88e);
+          this.hemiLight.groundColor.setHex(0x523f30);
+          this.hemiLight.intensity = 1.28;
+          this.dirLight.color.setHex(0xffcf94);
+          this.dirLight.intensity = 1.24;
+          this.dirLight.position.set(28, 22, 18);
+          break;
+        case 'night_rain':
+          bgHex = 0x111a26;
+          fogDensity = 0.0135;
+          this.hemiLight.color.setHex(0x4c688a);
+          this.hemiLight.groundColor.setHex(0x1c2530);
+          this.hemiLight.intensity = 0.82;
+          this.dirLight.color.setHex(0x7fa4cc);
+          this.dirLight.intensity = 0.72;
+          this.dirLight.position.set(-14, 30, 16);
+          break;
+        case 'snow':
+          bgHex = 0x8c9aa6;
+          fogDensity = 0.0165;
+          this.hemiLight.color.setHex(0xdbe8f5);
+          this.hemiLight.groundColor.setHex(0x7b8894);
+          this.hemiLight.intensity = 1.48;
+          this.dirLight.color.setHex(0xf0f7ff);
+          this.dirLight.intensity = 1.22;
+          this.dirLight.position.set(16, 34, 14);
+          break;
+        case 'heatwave':
+          bgHex = 0x826f55;
+          fogDensity = 0.012;
+          this.hemiLight.color.setHex(0xffe8c2);
+          this.hemiLight.groundColor.setHex(0x755f44);
+          this.hemiLight.intensity = 1.5;
+          this.dirLight.color.setHex(0xfff0cc);
+          this.dirLight.intensity = 1.38;
+          this.dirLight.position.set(14, 42, 10);
+          break;
+        case 'heavy_fog':
+          bgHex = 0x5e666b;
+          fogDensity = 0.0245;
+          this.hemiLight.color.setHex(0x9aa4aa);
+          this.hemiLight.groundColor.setHex(0x4b5154);
+          this.hemiLight.intensity = 1.15;
+          this.dirLight.color.setHex(0xc2cbd0);
+          this.dirLight.intensity = 0.85;
+          this.dirLight.position.set(16, 32, 14);
+          break;
+        case 'monochrome':
+          bgHex = 0x1e1f21;
+          fogDensity = 0.0125;
+          this.hemiLight.color.setHex(0xd8d8d8);
+          this.hemiLight.groundColor.setHex(0x383838);
+          this.hemiLight.intensity = 1.36;
+          this.dirLight.color.setHex(0xf4f4f4);
+          this.dirLight.intensity = 1.32;
+          this.dirLight.position.set(22, 34, 12);
+          break;
+        case 'overcast':
+        default:
+          bgHex = 0x242c32;
+          fogDensity = 0.0105;
+          this.hemiLight.color.setHex(0xb2c5d1);
+          this.hemiLight.groundColor.setHex(0x454d44);
+          this.hemiLight.intensity = 1.32;
+          this.dirLight.color.setHex(0xdce6ec);
+          this.dirLight.intensity = 1.12;
+          this.dirLight.position.set(18, 36, 14);
+          break;
+      }
+    }
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setHex(bgHex);
+    } else {
+      this.scene.background = new THREE.Color(bgHex);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(bgHex);
+      this.scene.fog.density = fogDensity;
+    } else {
+      this.scene.fog = new THREE.FogExp2(bgHex, fogDensity);
+    }
+    this.renderer.setClearColor(bgHex, 1);
   }
 
   resize(): void {

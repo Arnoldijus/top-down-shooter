@@ -14,6 +14,12 @@ export type SubAreaId =
 
 export type WeaponId = 'pistol' | 'rifle';
 export type EnemyArchetype = 'trooper' | 'rusher' | 'heavy' | 'shield' | 'grenadier';
+export type BossKind =
+  | 'taranas'
+  | 'twin_heavy'
+  | 'twin_grenadier'
+  | 'pirotechnikas'
+  | 'budelis';
 export type HitMarkerKind = 'normal' | 'shield' | 'kill';
 
 export interface CombatFeedback {
@@ -151,6 +157,8 @@ export interface EnemySpawn {
   coverZ: number;
   hasCover: boolean;
   startAlerted?: boolean;
+  bossKind?: BossKind;
+  isSquadLeader?: boolean;
 }
 
 export interface EcologicalAudit {
@@ -200,6 +208,81 @@ export interface HubCalloutView {
   duration: number;
 }
 
+export type AtmosphereId =
+  | 'overcast'
+  | 'autumn'
+  | 'night_rain'
+  | 'snow'
+  | 'heatwave'
+  | 'heavy_fog'
+  | 'monochrome';
+
+export const ATMOSPHERE_LABELS: Record<AtmosphereId, string> = {
+  overcast: 'OVERCAST',
+  autumn: 'AUTUMN',
+  night_rain: 'NIGHT RAIN',
+  snow: 'SNOW',
+  heatwave: 'HEATWAVE',
+  heavy_fog: 'HEAVY FOG',
+  monochrome: 'MONOCHROME'
+};
+
+export function selectAtmosphereForSeed(seed: number): AtmosphereId {
+  let h = (seed ^ 0x9e3779b9) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  const r = h / 4294967296;
+  if (r < 0.1) return 'monochrome';
+  if (r < 0.28) return 'overcast';
+  if (r < 0.44) return 'autumn';
+  if (r < 0.6) return 'night_rain';
+  if (r < 0.75) return 'snow';
+  if (r < 0.88) return 'heatwave';
+  return 'heavy_fog';
+}
+
+export function desaturateHex(hex: number, contrast = 1.16): number {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  const c = Math.max(14, Math.min(242, Math.round((lum - 128) * contrast + 128)));
+  return (c << 16) | (c << 8) | c;
+}
+
+export type CenterLayoutId = 'classic' | 'barricaded' | 'roadwork';
+
+export interface RoadworkZonePlacement {
+  x: number;
+  z: number;
+  yaw: number;
+  pitW: number;
+  pitD: number;
+  cones: Array<{ x: number; z: number }>;
+  posts: Array<{ x: number; z: number }>;
+  barricades: Array<{ x: number; z: number; yaw: number }>;
+  slabs: Array<{ x: number; z: number; yaw: number }>;
+  shovels: Array<{ x: number; z: number; yaw: number }>;
+}
+
+export interface CafeItemPlacement {
+  kind: 'table' | 'chair' | 'umbrella' | 'bottles';
+  x: number;
+  z: number;
+  yaw: number;
+  yOffset?: number;
+  colorHex: number;
+}
+
+export interface StreetClutterPlacement {
+  kind: 'trash_bin' | 'bottles' | 'trash_bag';
+  x: number;
+  z: number;
+  yaw: number;
+  colorHex: number;
+}
+
 export interface HubMetadata {
   anchors: HubInteractAnchor[];
   npcs: HubNpcSpec[];
@@ -207,10 +290,13 @@ export interface HubMetadata {
   doorwayPos: { x: number; z: number; width: number };
   stairsUpPos: { x: number; z: number };
   stairsDownPos: { x: number; z: number };
+  litLampIndices?: number[];
 }
 
 export interface WorldGrid {
   seed: number;
+  atmosphere: AtmosphereId;
+  centerLayout: CenterLayoutId;
   gridSize: number;
   cellSize: number;
   worldSize: number;
@@ -230,6 +316,9 @@ export interface WorldGrid {
     len: number;
     wid: number;
   }>;
+  roadworkZones: RoadworkZonePlacement[];
+  cafeItems: CafeItemPlacement[];
+  streetClutter: StreetClutterPlacement[];
   cars: CarPlacement[];
   trees: TreePlacement[];
   props: PropPlacement[];
@@ -856,6 +945,7 @@ export interface PlayerSaveData {
   version: 1;
   vaultEchoes: EchoStackMap;
   weaponProg: Record<WeaponId, SerializedWeaponProg>;
+  currentSeed?: number;
 }
 
 export function normalizeEchoBaseId(id: string): string {
@@ -940,13 +1030,20 @@ export function loadPlayerSave(): PlayerSaveData | null {
     }
 
     const wp = parsed.weaponProg as Partial<Record<WeaponId, unknown>> | undefined;
+    const savedSeed =
+      typeof parsed.currentSeed === 'number' &&
+      Number.isFinite(parsed.currentSeed) &&
+      parsed.currentSeed > 0
+        ? (parsed.currentSeed >>> 0) || undefined
+        : undefined;
     return {
       version: 1,
       vaultEchoes: cleanVault,
       weaponProg: {
         pistol: parseSerializedWeaponProg(wp?.pistol),
         rifle: parseSerializedWeaponProg(wp?.rifle)
-      }
+      },
+      currentSeed: savedSeed
     };
   } catch {
     return null;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WeaponId } from './types';
+import { AtmosphereId, WeaponId } from './types';
 
 interface PhysItem {
   active: boolean;
@@ -24,6 +24,22 @@ interface PhysItem {
   floorY: number;
   bounce: number;
   fadeOut: boolean;
+}
+
+interface WeatherItem {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  phase: number;
 }
 
 interface SmokeItem {
@@ -112,7 +128,16 @@ export type StructureMaterialKind =
   | 'elec_box'
   | 'window'
   | 'metal'
-  | 'plastic';
+  | 'plastic'
+  | 'cone'
+  | 'caution_post'
+  | 'barricade'
+  | 'cafe_table'
+  | 'cafe_chair'
+  | 'umbrella'
+  | 'bottle_cluster'
+  | 'trash_bag'
+  | 'roadwork_pit';
 
 export interface StructureHitFxPayload {
   kind: StructureMaterialKind;
@@ -215,6 +240,18 @@ export class FxPoolManager {
   private tracerCursor = 0;
   private readonly tracerMesh: THREE.InstancedMesh;
 
+  // Lightweight Pooled Weather Particles (1 InstancedMesh draw call, <= 90 instances)
+  private readonly weatherCap = 88;
+  private readonly weatherItems: WeatherItem[] = [];
+  private readonly weatherMesh: THREE.InstancedMesh;
+  private readonly weatherMat: THREE.MeshBasicMaterial;
+  private weatherActive = false;
+  private weatherActiveCount = 0;
+  private weatherAtmosphere: AtmosphereId = 'overcast';
+  private weatherTime = 0;
+  private weatherCenterX = 0;
+  private weatherCenterZ = 0;
+
   // Cryo Grenades & Blast Rings
   private readonly grenadeCap = 8;
   private readonly grenades: CryoGrenadeItem[] = [];
@@ -238,6 +275,47 @@ export class FxPoolManager {
       this.group.add(fl);
       this.fireLights.push(fl);
     }
+
+    const weatherGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.weatherMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false
+    });
+    this.geos.push(weatherGeo);
+    this.mats.push(this.weatherMat);
+    this.weatherMesh = new THREE.InstancedMesh(weatherGeo, this.weatherMat, this.weatherCap);
+    this.weatherMesh.frustumCulled = false;
+    this.weatherMesh.visible = false;
+    this.weatherMesh.count = 0;
+    this.weatherMesh.renderOrder = 3;
+    this.dummy.position.set(0, -50, 0);
+    this.dummy.scale.set(0, 0, 0);
+    this.dummy.updateMatrix();
+    this.color.setHex(0xffffff);
+    for (let i = 0; i < this.weatherCap; i++) {
+      this.weatherItems.push({
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        sx: 0.1,
+        sy: 0.1,
+        sz: 0.1,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        phase: Math.random() * Math.PI * 2
+      });
+      this.weatherMesh.setMatrixAt(i, this.dummy.matrix);
+      this.weatherMesh.setColorAt(i, this.color);
+    }
+    this.weatherMesh.instanceMatrix.needsUpdate = true;
+    if (this.weatherMesh.instanceColor) this.weatherMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.weatherMesh);
 
     const makeHiddenMesh = (
       geo: THREE.BufferGeometry,
@@ -1413,6 +1491,89 @@ export class FxPoolManager {
         this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 16, 0x6f8b9c, 1.15);
         this.spawnSmoke(hitX, hitY, hitZ, 0, 0.6, 0, 0.55, 0xc2ccd2, 0.55, 1.05);
       }
+    } else if (info.kind === 'bottle_cluster') {
+      this.spawnShardBurst(hitX, hitY, hitZ, -dirX * 0.45, -dirZ * 0.45, 12, 0x7fd196, 1.05);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX * 0.5, -dirZ * 0.5, 8, 0xd8f5e0, 0.95);
+      this.spawnImpactMark(hitX, hitZ, 0.14);
+    } else if (info.kind === 'cone') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 5, 0xee6c24, 1.05);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX * 0.6, -dirZ * 0.6, 3, 0xf2ede4, 0.9);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 8, 0xee6c24, 1.1);
+      }
+    } else if (info.kind === 'caution_post' || info.kind === 'barricade') {
+      const col = info.kind === 'caution_post' ? 0xdcb032 : 0xd85a3a;
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, col, 1.0);
+      this.spawnImpactMark(hitX - dirX * 0.2, hitZ - dirZ * 0.2, 0.15);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 10, col, 1.1);
+        for (let k = 0; k < 4; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 1.5 + Math.random() * 1.8;
+          this.spawnTrashScrap(
+            hitX,
+            hitY + 0.15,
+            hitZ,
+            Math.cos(ang) * spd + dirX * 0.6,
+            1.6 + Math.random() * 1.2,
+            Math.sin(ang) * spd + dirZ * 0.6,
+            0xe0b428,
+            0.95
+          );
+        }
+      }
+    } else if (info.kind === 'cafe_table' || info.kind === 'cafe_chair') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x9c764e, 0.95);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.4, 0.28, -dirZ * 0.4, 0.22, 0xc4b399, 0.4, 0.9);
+      this.spawnImpactMark(hitX - dirX * 0.18, hitZ - dirZ * 0.18, 0.14);
+      if (info.destroyed) {
+        const planks = info.kind === 'cafe_table' ? 4 : 3;
+        for (let p = 0; p < planks; p++) {
+          const ang = (p / planks) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+          const spd = 1.5 + Math.random() * 1.6;
+          this.spawnCarPart(
+            hitX,
+            0.4 + Math.random() * 0.2,
+            hitZ,
+            Math.cos(ang) * spd + dirX * 0.7,
+            1.6 + Math.random() * 1.2,
+            Math.sin(ang) * spd + dirZ * 0.7,
+            0.52,
+            0.05,
+            0.12,
+            p % 2 === 0 ? 0x8f6b47 : 0x765536
+          );
+        }
+        this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 11, 0x947049, 1.05);
+      }
+    } else if (info.kind === 'umbrella') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, info.colorHex || 0x9c483b, 0.95);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, 1.4, hitZ, dirX, dirZ, 12, info.colorHex || 0x9c483b, 1.05);
+        this.spawnSmoke(hitX, 1.2, hitZ, 0, 0.5, 0, 0.52, 0xc2bcb2, 0.55, 1.05);
+      }
+    } else if (info.kind === 'trash_bag') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x26292d, 0.85);
+      if (info.destroyed) {
+        this.spawnSmoke(hitX, hitY + 0.1, hitZ, 0, 0.5, 0, 0.45, 0x45494e, 0.55, 1.0);
+        for (let k = 0; k < 5; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 1.3 + Math.random() * 1.8;
+          this.spawnTrashScrap(
+            hitX,
+            0.35,
+            hitZ,
+            Math.cos(ang) * spd + dirX * 0.5,
+            1.4 + Math.random() * 1.2,
+            Math.sin(ang) * spd + dirZ * 0.5,
+            TRASH_SCRAP_COLORS[k % TRASH_SCRAP_COLORS.length],
+            0.9
+          );
+        }
+      }
+    } else if (info.kind === 'roadwork_pit') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x5c5244, 0.85);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.35, 0.3, -dirZ * 0.35, 0.34, 0x7e7568, 0.65, 1.05);
     } else {
       this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 7, 0xffd27a, 1.1);
       this.spawnImpactMark(
@@ -2013,6 +2174,172 @@ export class FxPoolManager {
       this.fireLights[i].position.set(0, -30, 0);
     }
     this.fireLightUsedThisFrame = 0;
+  }
+
+  setWeatherAtmosphere(atmosphere: AtmosphereId, isHub: boolean): void {
+    this.weatherAtmosphere = atmosphere;
+    if (isHub || atmosphere === 'overcast' || atmosphere === 'monochrome') {
+      this.weatherActive = false;
+      this.weatherActiveCount = 0;
+      this.weatherMesh.visible = false;
+      this.weatherMesh.count = 0;
+      return;
+    }
+
+    let count = 0;
+    let opacity = 0.5;
+    if (atmosphere === 'night_rain') {
+      count = this.weatherCap;
+      opacity = 0.42;
+    } else if (atmosphere === 'snow') {
+      count = 72;
+      opacity = 0.78;
+    } else if (atmosphere === 'autumn') {
+      count = 64;
+      opacity = 0.86;
+    } else if (atmosphere === 'heatwave') {
+      count = 56;
+      opacity = 0.34;
+    } else if (atmosphere === 'heavy_fog') {
+      count = 44;
+      opacity = 0.15;
+    }
+
+    this.weatherMat.opacity = opacity;
+    const autumnPalette = [0xc86428, 0xd89432, 0xa84828, 0xb8742a];
+    const maxY = atmosphere === 'heatwave' ? 7.5 : atmosphere === 'heavy_fog' ? 3.8 : 14.0;
+    const minY = atmosphere === 'heavy_fog' ? 0.45 : 0.2;
+
+    for (let i = 0; i < count; i++) {
+      const it = this.weatherItems[i];
+      it.x = this.weatherCenterX + (Math.random() - 0.5) * 44;
+      it.z = this.weatherCenterZ + (Math.random() - 0.5) * 36;
+      it.y = minY + Math.random() * (maxY - minY);
+      it.phase = Math.random() * Math.PI * 2;
+
+      if (atmosphere === 'night_rain') {
+        it.vx = -2.2;
+        it.vy = -17.5 - Math.random() * 4.5;
+        it.vz = 1.6;
+        it.sx = 0.035;
+        it.sy = 0.72;
+        it.sz = 0.035;
+        it.rx = 0.09;
+        it.ry = 0;
+        it.rz = -0.14;
+        this.color.setHex(i % 2 === 0 ? 0x9bc4ee : 0x7eaad8);
+      } else if (atmosphere === 'snow') {
+        it.vx = (Math.random() - 0.35) * 1.1;
+        it.vy = -2.2 - Math.random() * 0.9;
+        it.vz = (Math.random() - 0.5) * 0.9;
+        it.sx = 0.095;
+        it.sy = 0.095;
+        it.sz = 0.095;
+        it.rx = Math.random() * Math.PI;
+        it.ry = Math.random() * Math.PI;
+        it.rz = Math.random() * Math.PI;
+        this.color.setHex(i % 2 === 0 ? 0xeaf2fa : 0xdbe8f5);
+      } else if (atmosphere === 'autumn') {
+        it.vx = 1.4 + (Math.random() - 0.3) * 1.1;
+        it.vy = -1.6 - Math.random() * 0.7;
+        it.vz = 0.5 + (Math.random() - 0.5) * 0.8;
+        it.sx = 0.2;
+        it.sy = 0.03;
+        it.sz = 0.16;
+        it.rx = Math.random() * Math.PI;
+        it.ry = Math.random() * Math.PI;
+        it.rz = Math.random() * Math.PI;
+        this.color.setHex(autumnPalette[i % autumnPalette.length]);
+      } else if (atmosphere === 'heatwave') {
+        it.vx = 0.5 + (Math.random() - 0.5) * 0.7;
+        it.vy = (Math.random() - 0.45) * 0.45;
+        it.vz = (Math.random() - 0.5) * 0.6;
+        it.sx = 0.08;
+        it.sy = 0.08;
+        it.sz = 0.08;
+        it.rx = 0;
+        it.ry = 0;
+        it.rz = 0;
+        this.color.setHex(i % 2 === 0 ? 0xf2d9a8 : 0xe0be88);
+      } else {
+        it.vx = 0.8 + Math.random() * 0.5;
+        it.vy = (Math.random() - 0.5) * 0.12;
+        it.vz = (Math.random() - 0.5) * 0.35;
+        it.sx = 2.6 + Math.random() * 1.4;
+        it.sy = 0.75 + Math.random() * 0.45;
+        it.sz = 2.0 + Math.random() * 1.2;
+        it.rx = 0;
+        it.ry = Math.random() * Math.PI;
+        it.rz = 0;
+        this.color.setHex(i % 2 === 0 ? 0x9aa4aa : 0xaeb8be);
+      }
+
+      this.dummy.position.set(it.x, it.y, it.z);
+      this.dummy.rotation.set(it.rx, it.ry, it.rz);
+      this.dummy.scale.set(it.sx, it.sy, it.sz);
+      this.dummy.updateMatrix();
+      this.weatherMesh.setMatrixAt(i, this.dummy.matrix);
+      this.weatherMesh.setColorAt(i, this.color);
+    }
+
+    this.weatherActive = count > 0;
+    this.weatherActiveCount = count;
+    this.weatherMesh.count = count;
+    this.weatherMesh.visible = count > 0;
+    this.weatherMesh.instanceMatrix.needsUpdate = true;
+    if (this.weatherMesh.instanceColor) this.weatherMesh.instanceColor.needsUpdate = true;
+  }
+
+  updateWeather(dt: number, centerX: number, centerZ: number): void {
+    this.weatherCenterX = centerX;
+    this.weatherCenterZ = centerZ;
+    if (!this.weatherActive || this.weatherActiveCount <= 0) return;
+
+    this.weatherTime += dt;
+    const atmo = this.weatherAtmosphere;
+    const maxY = atmo === 'heatwave' ? 7.5 : atmo === 'heavy_fog' ? 3.8 : 14.0;
+    const minY = atmo === 'heavy_fog' ? 0.45 : 0.1;
+    const spanY = maxY - minY;
+
+    for (let i = 0; i < this.weatherActiveCount; i++) {
+      const it = this.weatherItems[i];
+      let swayX = 0;
+      let swayZ = 0;
+      if (atmo === 'autumn') {
+        swayX = Math.sin(this.weatherTime * 2.4 + it.phase) * 0.9;
+        swayZ = Math.cos(this.weatherTime * 2.0 + it.phase) * 0.75;
+        it.rx += dt * 1.8;
+        it.ry += dt * 2.4;
+      } else if (atmo === 'snow') {
+        swayX = Math.sin(this.weatherTime * 1.5 + it.phase) * 0.45;
+        swayZ = Math.cos(this.weatherTime * 1.2 + it.phase) * 0.35;
+      } else if (atmo === 'heatwave') {
+        swayX = Math.sin(this.weatherTime * 0.9 + it.phase) * 0.25;
+        swayZ = Math.cos(this.weatherTime * 0.8 + it.phase) * 0.25;
+      }
+
+      it.x += (it.vx + swayX) * dt;
+      it.y += it.vy * dt;
+      it.z += (it.vz + swayZ) * dt;
+
+      const relX = it.x - centerX;
+      if (relX > 22) it.x -= 44;
+      else if (relX < -22) it.x += 44;
+
+      const relZ = it.z - centerZ;
+      if (relZ > 18) it.z -= 36;
+      else if (relZ < -18) it.z += 36;
+
+      if (it.y < minY) it.y += spanY;
+      else if (it.y > maxY) it.y -= spanY;
+
+      this.dummy.position.set(it.x, it.y, it.z);
+      this.dummy.rotation.set(it.rx, it.ry, it.rz);
+      this.dummy.scale.set(it.sx, it.sy, it.sz);
+      this.dummy.updateMatrix();
+      this.weatherMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.weatherMesh.instanceMatrix.needsUpdate = true;
   }
 
   getActiveCount(): number {

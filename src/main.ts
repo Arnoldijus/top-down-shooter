@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { EnemyManager } from './enemies';
+import { EnemyManager, EnemyUnit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
 import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
+  ATMOSPHERE_LABELS,
+  BossKind,
   clearPlayerSave,
   CombatFeedback,
   countEchoStackTotal,
@@ -33,7 +35,7 @@ import {
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
 import { generateTownHallHub, generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
-type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'CHECKPOINT' | 'GAME_OVER';
+type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'CHECKPOINT' | 'GAME_OVER' | 'VICTORY';
 
 const gameRootEl = document.getElementById('game-root')!;
 const diagDot = document.getElementById('diag-webgl-dot')!;
@@ -44,7 +46,21 @@ const diagErrorEl = document.getElementById('diag-error')!;
 
 const subareaLabelEl = document.getElementById('subarea-label')!;
 const waveLabelEl = document.getElementById('wave-label')!;
+const streakBadgeEl = document.getElementById('streak-badge')!;
 const wavePips = Array.from(document.querySelectorAll<HTMLElement>('#wave-pips .wave-pip'));
+const bossHudEl = document.getElementById('boss-hud')!;
+const bossNameEl = document.getElementById('boss-name')!;
+const bossSubtitleEl = document.getElementById('boss-subtitle')!;
+const bossStateBadgeEl = document.getElementById('boss-state-badge')!;
+const bossSingleBarEl = document.getElementById('boss-single-bar')!;
+const bossHpFillEl = document.getElementById('boss-hp-fill')!;
+const bossTick1El = document.getElementById('boss-tick-1')!;
+const bossTick2El = document.getElementById('boss-tick-2')!;
+const bossTwinsBarsEl = document.getElementById('boss-twins-bars')!;
+const bossTwinHeavyLabelEl = document.getElementById('boss-twin-heavy-label')!;
+const bossTwinGrenLabelEl = document.getElementById('boss-twin-gren-label')!;
+const bossTwinHeavyFillEl = document.getElementById('boss-twin-heavy-fill')!;
+const bossTwinGrenFillEl = document.getElementById('boss-twin-gren-fill')!;
 const waveBannerEl = document.getElementById('wave-banner')!;
 const echoToastEl = document.getElementById('echo-toast')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
@@ -71,6 +87,7 @@ const damageVignetteEl = document.getElementById('damage-vignette')!;
 const calloutLayerEl = document.getElementById('callout-layer')!;
 const finisherPromptEl = document.getElementById('finisher-prompt')!;
 const hubPromptEl = document.getElementById('hub-prompt')!;
+const cratePromptEl = document.getElementById('crate-prompt')!;
 const mainMenuOverlayEl = document.getElementById('main-menu-overlay')!;
 const btnPlayGameEl = document.getElementById('btn-play-game')!;
 const checkpointOverlayEl = document.getElementById('checkpoint-overlay')!;
@@ -115,9 +132,13 @@ const invStashGridEl = document.getElementById('inv-stash-grid')!;
 
 let finisherPromptVisible = false;
 let finisherPromptInRange = false;
+let finisherPromptLastText = '[E]';
 let hubPromptVisible = false;
 let hubPromptLastText = '';
 let hubPromptLastLocked = false;
+let cratePromptVisible = false;
+let cratePromptLastText = '';
+let cratePromptLastUrgent = false;
 let latestHubCallouts: readonly HubCalloutView[] = [];
 
 const CALLOUT_POOL_SIZE = 4;
@@ -145,6 +166,16 @@ function hideHubPrompt(): void {
   }
 }
 
+function hideCratePrompt(): void {
+  if (cratePromptVisible) {
+    cratePromptEl.classList.add('hidden');
+    cratePromptEl.classList.remove('urgent');
+    cratePromptVisible = false;
+    cratePromptLastText = '';
+    cratePromptLastUrgent = false;
+  }
+}
+
 function hideAllCallouts(): void {
   for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
     if (calloutVisible[i]) {
@@ -159,6 +190,7 @@ function hideAllCallouts(): void {
     finisherPromptInRange = false;
   }
   hideHubPrompt();
+  hideCratePrompt();
 }
 
 const reticleSvg = document.getElementById('reticle-svg') as unknown as SVGSVGElement;
@@ -204,18 +236,15 @@ try {
   throw err;
 }
 
-let sceneHemiLight: THREE.HemisphereLight | null = null;
-let sceneDirLight: THREE.DirectionalLight | null = null;
-for (let i = 0; i < pixelRenderer.scene.children.length; i++) {
-  const ch = pixelRenderer.scene.children[i];
-  if (ch instanceof THREE.HemisphereLight) sceneHemiLight = ch;
-  else if (ch instanceof THREE.DirectionalLight) sceneDirLight = ch;
-}
-
 const fx = new FxPoolManager();
 pixelRenderer.scene.add(fx.group);
 
-let currentSeed = 20261211;
+const initialSave = loadPlayerSave();
+let currentSeed = initialSave?.currentSeed ?? 20261211;
+function advanceWorldSeed(): number {
+  currentSeed = ((currentSeed * 1664525 + 1013904223) >>> 0) || 1337;
+  return currentSeed;
+}
 let currentLocation: LocationId = 'HUB';
 let loadedInitialSave = false;
 let builtWorld!: BuiltWorld;
@@ -267,36 +296,6 @@ function cancelExecutionSequence(): void {
   timeScale = 1.0;
   if (player) {
     player.setExecutionPose('none', 0);
-  }
-}
-
-function applyLocationLighting(loc: LocationId): void {
-  if (loc === 'HUB') {
-    if (sceneHemiLight) {
-      sceneHemiLight.color.setHex(0x6c7482);
-      sceneHemiLight.groundColor.setHex(0x2d241c);
-      sceneHemiLight.intensity = 0.56;
-    }
-    if (sceneDirLight) {
-      sceneDirLight.color.setHex(0x9fb8d2);
-      sceneDirLight.intensity = 0.42;
-    }
-    pixelRenderer.scene.background = new THREE.Color(0x121519);
-    pixelRenderer.scene.fog = new THREE.FogExp2(0x121519, 0.0075);
-    pixelRenderer.renderer.setClearColor(0x121519, 1);
-  } else {
-    if (sceneHemiLight) {
-      sceneHemiLight.color.setHex(0xb2c5d1);
-      sceneHemiLight.groundColor.setHex(0x454d44);
-      sceneHemiLight.intensity = 1.32;
-    }
-    if (sceneDirLight) {
-      sceneDirLight.color.setHex(0xdce6ec);
-      sceneDirLight.intensity = 1.12;
-    }
-    pixelRenderer.scene.background = new THREE.Color(0x242c32);
-    pixelRenderer.scene.fog = new THREE.FogExp2(0x242c32, 0.0105);
-    pixelRenderer.renderer.setClearColor(0x232b31, 1);
   }
 }
 
@@ -377,8 +376,14 @@ const combatFeedback: CombatFeedback = {
   }
 };
 
-// Strictly 4-wave timed spawn architecture & run statistics
-type WaveUnitSpec = { archetype: EnemyArchetype; street: 0 | 1 | 2 };
+// 20-wave 5-act timed spawn architecture, events & run statistics
+const TOTAL_WAVES = 20;
+type WaveUnitSpec = {
+  archetype: EnemyArchetype;
+  street: 0 | 1 | 2;
+  bossKind?: BossKind;
+  isSquadLeader?: boolean;
+};
 type TimedSpawnEntry = { delay: number; units: WaveUnitSpec[] };
 let currentWave = 1;
 let betweenWaveTimer = 0;
@@ -387,6 +392,9 @@ let waveBannerTimer = 0;
 let waveQueue: TimedSpawnEntry[] = [];
 let waveSpawnTimer = 0;
 let wavePendingSpawns = 0;
+let relentlessSubWaves: TimedSpawnEntry[][] = [];
+let relentlessStage = 0;
+let continueStreak = 0;
 let sandboxWaveHold = false;
 let sandboxStreetCursor = 0;
 let runTimeSeconds = 0;
@@ -423,6 +431,53 @@ const groundEchoes: GroundEchoPickup[] = [];
 const echoSpawnOut = { x: 0, z: 0 };
 let echoToastTimer = 0;
 
+const SUPPLY_CRATE_DURATION = 15.0;
+const crateBodyGeo = new THREE.BoxGeometry(0.95, 0.72, 0.95);
+const crateLidGeo = new THREE.BoxGeometry(0.62, 0.14, 0.62);
+const crateRingGeo = new THREE.RingGeometry(1.42, 1.66, 28);
+crateRingGeo.rotateX(-Math.PI / 2);
+
+const crateBodyMat = new THREE.MeshLambertMaterial({
+  color: 0x1e2c33,
+  emissive: 0x164a54,
+  emissiveIntensity: 0.78
+});
+const crateLidMat = new THREE.MeshBasicMaterial({ color: 0x7be0e8 });
+const crateRingMat = new THREE.MeshBasicMaterial({
+  color: 0x7be0e8,
+  transparent: true,
+  opacity: 0.84,
+  side: THREE.DoubleSide,
+  depthWrite: false
+});
+
+const supplyCrateGroup = new THREE.Group();
+const supplyCrateBodyMesh = new THREE.Mesh(crateBodyGeo, crateBodyMat);
+supplyCrateBodyMesh.position.y = 0.36;
+const supplyCrateLidMesh = new THREE.Mesh(crateLidGeo, crateLidMat);
+supplyCrateLidMesh.position.y = 0.76;
+const supplyCrateEchoMesh = new THREE.Mesh(echoPickupGeo, echoLongMat);
+supplyCrateEchoMesh.position.y = 1.28;
+const supplyCrateRingMesh = new THREE.Mesh(crateRingGeo, crateRingMat);
+supplyCrateRingMesh.position.y = 0.05;
+supplyCrateGroup.add(
+  supplyCrateBodyMesh,
+  supplyCrateLidMesh,
+  supplyCrateEchoMesh,
+  supplyCrateRingMesh
+);
+supplyCrateGroup.visible = false;
+
+const supplyCrate = {
+  active: false,
+  x: 0,
+  z: 0,
+  timer: 0,
+  maxTimer: SUPPLY_CRATE_DURATION,
+  phase: 0
+};
+let supplyCrateDelay = -1;
+
 let inventoryOpen = false;
 let selectedInventoryWeapon: WeaponId = 'pistol';
 let invFeedbackMsg = '';
@@ -433,6 +488,123 @@ function showEchoToast(text: string, duration = 2.8): void {
   echoToastTimer = duration;
 }
 
+function clearSupplyCrate(): void {
+  supplyCrate.active = false;
+  supplyCrate.timer = 0;
+  supplyCrate.phase = 0;
+  supplyCrateDelay = -1;
+  supplyCrateGroup.visible = false;
+  hideCratePrompt();
+}
+
+function spawnSupplyCrateNearCenter(): void {
+  const fc = builtWorld.grid.fountainCenter;
+  const sh = builtWorld.spatialHash;
+  const maxBound = builtWorld.grid.halfWorld - 2.2;
+  const baseAng = Math.random() * Math.PI * 2;
+  let sx = fc.x;
+  let sz = fc.z + 5.5;
+  let placed = false;
+
+  for (let i = 0; i < 16; i++) {
+    const ang = baseAng + (i * Math.PI * 2) / 16;
+    const dist = 4.4 + (i % 3) * 1.1;
+    const tx = fc.x + Math.cos(ang) * dist;
+    const tz = fc.z + Math.sin(ang) * dist;
+    if (Math.abs(tx) > maxBound || Math.abs(tz) > maxBound) continue;
+    if (!sh.isWalkableCell(tx, tz) || sh.isPointBlocked(tx, tz, 0.7)) continue;
+    sx = tx;
+    sz = tz;
+    placed = true;
+    break;
+  }
+
+  if (!placed) {
+    sh.resolveCircleMove(fc.x, fc.z + 4.8, fc.x, fc.z + 6.2, 0.7, echoSpawnOut);
+    sx = echoSpawnOut.x;
+    sz = echoSpawnOut.z;
+  }
+
+  supplyCrate.active = true;
+  supplyCrate.x = sx;
+  supplyCrate.z = sz;
+  supplyCrate.timer = SUPPLY_CRATE_DURATION;
+  supplyCrate.maxTimer = SUPPLY_CRATE_DURATION;
+  supplyCrate.phase = 0;
+  supplyCrateDelay = -1;
+
+  if (!supplyCrateGroup.parent) {
+    pixelRenderer.scene.add(supplyCrateGroup);
+  }
+  crateRingMat.color.setHex(0x7be0e8);
+  crateLidMat.color.setHex(0x7be0e8);
+  supplyCrateRingMesh.scale.set(1, 1, 1);
+  supplyCrateGroup.position.set(sx, 0, sz);
+  supplyCrateGroup.visible = true;
+
+  fx.spawnBlastRing(sx, sz, 2.2, 0x7be0e8, 0.55);
+  fx.triggerPointLight(sx, 1.2, sz, 0x7be0e8, 4.0, 0.25);
+  showWaveBanner('ECHO SUPPLY CRATE DROPPED · 15s TO SECURE!', 3.2);
+}
+
+function collectSupplyCrate(): void {
+  if (!supplyCrate.active) return;
+  const cx = supplyCrate.x;
+  const cz = supplyCrate.z;
+  const echo = rollWeightedEcho();
+  player.addRunEcho(echo.id, 1);
+  clearSupplyCrate();
+  fx.spawnBlastRing(cx, cz, 2.4, 0x7be0e8, 0.5);
+  fx.spawnChipBurst(cx, 0.85, cz, 0, 1, 14, 0x7be0e8, 1.15);
+  fx.triggerPointLight(cx, 1.2, cz, 0x7be0e8, 4.5, 0.2);
+  showEchoToast(`SUPPLY CRATE SECURED: ${echo.name} [Press I]`, 3.2);
+  exposeDebugState();
+}
+
+function updateSupplyCrate(dt: number): void {
+  if (supplyCrateDelay > 0 && !supplyCrate.active) {
+    supplyCrateDelay -= dt;
+    if (supplyCrateDelay <= 0) {
+      spawnSupplyCrateNearCenter();
+    }
+    return;
+  }
+  if (!supplyCrate.active) return;
+
+  supplyCrate.phase += dt * 3.4;
+  supplyCrate.timer -= dt;
+  const frac = Math.max(0, Math.min(1, supplyCrate.timer / Math.max(0.01, supplyCrate.maxTimer)));
+
+  supplyCrateEchoMesh.rotation.y += dt * 2.5;
+  supplyCrateEchoMesh.position.y = 1.28 + Math.sin(supplyCrate.phase) * 0.12;
+  const ringScale = 0.42 + 0.58 * frac;
+  supplyCrateRingMesh.scale.set(ringScale, ringScale, ringScale);
+
+  const urgent = supplyCrate.timer <= 5.0;
+  crateRingMat.color.setHex(urgent ? 0xf2a64d : 0x7be0e8);
+  crateLidMat.color.setHex(urgent ? 0xf2a64d : 0x7be0e8);
+
+  const dx = supplyCrate.x - player.x;
+  const dz = supplyCrate.z - player.z;
+  if (dx * dx + dz * dz <= 1.85 * 1.85) {
+    collectSupplyCrate();
+    return;
+  }
+
+  if (supplyCrate.timer <= 0) {
+    const ex = supplyCrate.x;
+    const ez = supplyCrate.z;
+    clearSupplyCrate();
+    fx.spawnBlastRing(ex, ez, 2.2, 0xf2a64d, 0.45);
+    fx.spawnChipBurst(ex, 0.75, ez, 0, 1, 10, 0xf2a64d, 1.0);
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      fx.spawnSmoke(ex, 0.55, ez, Math.cos(ang) * 0.65, 0.9, Math.sin(ang) * 0.65, 0.7, 0x5c6268, 0.95, 1.2);
+    }
+    showEchoToast('ECHO SUPPLY CRATE LOCKED · EXPIRED', 2.6);
+  }
+}
+
 function clearGroundEchoes(): void {
   for (let i = 0; i < groundEchoes.length; i++) {
     pixelRenderer.scene.remove(groundEchoes[i].mesh);
@@ -440,22 +612,32 @@ function clearGroundEchoes(): void {
   groundEchoes.length = 0;
 }
 
-function spawnRandomEchoNearPlayer(): void {
+function spawnGroundEchoAt(wx: number, wz: number, silent = false): void {
   const echo = rollWeightedEcho();
   const sh = builtWorld.spatialHash;
   const maxBound = builtWorld.grid.halfWorld - 1.5;
   const baseAng = Math.random() * Math.PI * 2;
-  let sx = player.x;
-  let sz = player.z;
+  let sx = wx;
+  let sz = wz;
   let placed = false;
 
   for (let i = 0; i < 12; i++) {
     const ang = baseAng + (i * Math.PI * 2) / 12;
-    const dist = 2.0 + Math.random() * 0.8;
-    const tx = player.x + Math.cos(ang) * dist;
-    const tz = player.z + Math.sin(ang) * dist;
+    const dist = 0.8 + (i % 3) * 0.55 + Math.random() * 0.35;
+    const tx = wx + Math.cos(ang) * dist;
+    const tz = wz + Math.sin(ang) * dist;
     if (Math.abs(tx) > maxBound || Math.abs(tz) > maxBound) continue;
     if (!sh.isWalkableCell(tx, tz) || sh.isPointBlocked(tx, tz, 0.45)) continue;
+    let overlaps = false;
+    for (let j = 0; j < groundEchoes.length; j++) {
+      const gx = groundEchoes[j].x - tx;
+      const gz = groundEchoes[j].z - tz;
+      if (gx * gx + gz * gz < 0.75 * 0.75) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (overlaps && i < 8) continue;
     sx = tx;
     sz = tz;
     placed = true;
@@ -464,10 +646,10 @@ function spawnRandomEchoNearPlayer(): void {
 
   if (!placed) {
     sh.resolveCircleMove(
-      player.x,
-      player.z,
-      player.x + Math.cos(baseAng) * 2.2,
-      player.z + Math.sin(baseAng) * 2.2,
+      wx,
+      wz,
+      wx + Math.cos(baseAng) * 1.5,
+      wz + Math.sin(baseAng) * 1.5,
       0.45,
       echoSpawnOut
     );
@@ -487,13 +669,19 @@ function spawnRandomEchoNearPlayer(): void {
     mesh,
     phase: Math.random() * Math.PI * 2
   });
-  showEchoToast(`ECHO DROPPED: ${echo.name}`, 2.2);
+  if (!silent) {
+    showEchoToast(`ECHO DROPPED: ${echo.name}`, 2.2);
+  }
   exposeDebugState();
+}
+
+function spawnRandomEchoNearPlayer(): void {
+  spawnGroundEchoAt(player.x, player.z, false);
 }
 
 function persistPlayerProgress(): void {
   if (player) {
-    savePlayerSave(player.exportSaveData());
+    savePlayerSave({ ...player.exportSaveData(), currentSeed });
   }
 }
 
@@ -953,10 +1141,16 @@ function spawnUnitBatch(units: WaveUnitSpec[]): void {
       x: placed.x,
       z: placed.z,
       yaw: placed.yaw,
-      armored: u.archetype === 'heavy',
+      armored:
+        u.archetype === 'heavy' ||
+        u.bossKind === 'pirotechnikas' ||
+        u.bossKind === 'budelis' ||
+        u.bossKind === 'twin_heavy',
       archetype: u.archetype,
+      bossKind: u.bossKind,
+      isSquadLeader: u.isSquadLeader,
       weapon:
-        u.archetype === 'heavy' || u.archetype === 'grenadier'
+        u.archetype === 'heavy' || u.archetype === 'grenadier' || u.isSquadLeader
           ? 'rifle'
           : u.archetype === 'rusher' || u.archetype === 'shield'
             ? 'pistol'
@@ -1000,152 +1194,594 @@ function stepWaveSpawner(dt: number): void {
 }
 
 function startWave(waveNum: number): void {
-  currentWave = Math.max(1, waveNum);
-  const cycle = Math.floor((currentWave - 1) / 4);
-  const archetypeIdx = (currentWave - 1) % 4;
+  currentWave = Math.max(1, Math.min(TOTAL_WAVES, waveNum));
   sandboxWaveHold = false;
   waveQueue = [];
+  relentlessSubWaves = [];
+  relentlessStage = 0;
+  clearSupplyCrate();
 
-  if (archetypeIdx === 0) {
-    // Wave 1 archetype: Rushers (scales smoothly across cycles)
-    const count = 12 + Math.min(20, cycle * 4);
-    const interval = Math.max(0.95, 1.5 - cycle * 0.12);
-    for (let i = 0; i < count; i++) {
-      const units: WaveUnitSpec[] = [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }];
-      if (cycle > 0 && i === Math.floor(count * 0.5)) {
-        const extraGren = Math.min(2, cycle);
-        for (let g = 0; g < extraGren; g++) {
-          units.push({ archetype: 'grenadier', street: ((g + 1) % 3) as 0 | 1 | 2 });
-        }
-      }
-      waveQueue.push({
-        delay: i === 0 ? 0 : interval,
-        units
-      });
-    }
-    showWaveBanner(
-      cycle === 0
-        ? `WAVE ${currentWave} · THE FIRST SWARM`
-        : `WAVE ${currentWave} · CYCLE ${cycle + 1} SWARM`
-    );
-  } else if (archetypeIdx === 1) {
-    // Wave 2 archetype: Paired Rushers across all 3 streets
-    const pairs = 12 + Math.min(8, cycle * 2);
-    const interval = Math.max(1.0, 1.5 - cycle * 0.1);
-    for (let i = 0; i < pairs; i++) {
-      const sA = (i % 3) as 0 | 1 | 2;
-      const sB = ((i + 1) % 3) as 0 | 1 | 2;
-      const units: WaveUnitSpec[] = [
-        { archetype: 'rusher', street: sA },
-        { archetype: 'rusher', street: sB }
-      ];
-      if (cycle > 0 && i === Math.floor(pairs * 0.5)) {
-        const extraGren = Math.min(3, cycle);
-        for (let g = 0; g < extraGren; g++) {
-          units.push({ archetype: 'grenadier', street: (g % 3) as 0 | 1 | 2 });
-        }
-      }
-      waveQueue.push({
-        delay: i === 0 ? 0 : interval,
-        units
-      });
-    }
-    showWaveBanner(`WAVE ${currentWave} · ESCALATED PRESSURE`);
-  } else if (archetypeIdx === 2) {
-    // Wave 3 archetype: Rushers + Riot Shields
-    waveQueue.push({
-      delay: 0,
-      units: [
-        { archetype: 'shield', street: 0 },
-        { archetype: 'rusher', street: 1 }
-      ]
-    });
-    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
-    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
-    waveQueue.push({
-      delay: 1.5,
-      units: [
-        { archetype: 'rusher', street: 1 },
-        { archetype: 'rusher', street: 2 }
-      ]
-    });
-    waveQueue.push({
-      delay: 1.5,
-      units: [
-        { archetype: 'rusher', street: 0 },
-        { archetype: 'rusher', street: 1 }
-      ]
-    });
-    waveQueue.push({
-      delay: 1.5,
-      units: [
-        { archetype: 'rusher', street: 2 },
-        { archetype: 'rusher', street: 0 }
-      ]
-    });
-    waveQueue.push({
-      delay: 1.5,
-      units: [
-        { archetype: 'shield', street: 1 },
-        { archetype: 'rusher', street: 0 },
-        { archetype: 'rusher', street: 2 }
-      ]
-    });
-    waveQueue.push({
-      delay: 1.5,
-      units: [
-        { archetype: 'rusher', street: 1 },
-        { archetype: 'rusher', street: 2 }
-      ]
-    });
-    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
-    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 1 }] });
-    waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
-
-    if (cycle > 0) {
-      const extraShields = Math.min(4, cycle);
-      const extraRushers = Math.min(12, cycle * 4);
-      for (let es = 0; es < extraShields; es++) {
+  switch (currentWave) {
+    // ── ACT 1 (Waves 1–4): Preserved Opening Arc ───────────────────────────────────────
+    case 1: {
+      const count = 12;
+      for (let i = 0; i < count; i++) {
         waveQueue.push({
-          delay: 1.5,
+          delay: i === 0 ? 0 : 1.5,
+          units: [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }]
+        });
+      }
+      showWaveBanner('WAVE 1 · THE FIRST SWARM');
+      break;
+    }
+    case 2: {
+      const pairs = 12;
+      for (let i = 0; i < pairs; i++) {
+        const sA = (i % 3) as 0 | 1 | 2;
+        const sB = ((i + 1) % 3) as 0 | 1 | 2;
+        waveQueue.push({
+          delay: i === 0 ? 0 : 1.5,
           units: [
-            { archetype: 'shield', street: (es % 3) as 0 | 1 | 2 },
-            { archetype: 'rusher', street: ((es + 1) % 3) as 0 | 1 | 2 }
+            { archetype: 'rusher', street: sA },
+            { archetype: 'rusher', street: sB }
           ]
         });
       }
-      for (let er = 0; er < extraRushers; er += 2) {
+      showWaveBanner('WAVE 2 · ESCALATED PRESSURE');
+      break;
+    }
+    case 3: {
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
+      waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
+      waveQueue.push({
+        delay: 1.5,
+        units: [
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.5,
+        units: [
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.5,
+        units: [
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 0 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.5,
+        units: [
+          { archetype: 'shield', street: 1 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.5,
+        units: [
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
+      waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 1 }] });
+      waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
+      showWaveBanner('WAVE 3 · ENTER THE RIOT SHIELDS');
+      break;
+    }
+    case 4: {
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 1 },
+          { archetype: 'heavy', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 4.0,
+        units: [{ archetype: 'shield', street: 0 }]
+      });
+      showWaveBanner('WAVE 4 · THE HEAVY SUPPRESSOR');
+      break;
+    }
+
+    // ── ACT 2 (Waves 5–8 · Urban Firefight) ────────────────────────────────────────────
+    case 5: {
+      // Trooper squads using cover & suppression alongside Rusher pressure
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.2,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.4,
+        units: [
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.4,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      showWaveBanner('ACT II · WAVE 5 · URBAN FIREFIGHT');
+      break;
+    }
+    case 6: {
+      // Grenadiers flushing cover, supported by Shields & Troopers
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'grenadier', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.0,
+        units: [
+          { archetype: 'shield', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'grenadier', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.4,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'grenadier', street: 0 }
+        ]
+      });
+      showWaveBanner('WAVE 6 · FLUSH OUT');
+      break;
+    }
+    case 7: {
+      // Event: Timed Echo Drop crate + Rushers & Troopers from all 3 streets
+      supplyCrateDelay = 6.0;
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 0 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.4,
+        units: [
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'trooper', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.8,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 0 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.0,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      showWaveBanner('WAVE 7 · TIMED ECHO DROP');
+      break;
+    }
+    case 8: {
+      // BOSS #1 · TARANAS
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 1, bossKind: 'taranas' },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      showWaveBanner('BOSS · WAVE 8 · TARANAS', 4.0);
+      break;
+    }
+
+    // ── ACT 3 (Waves 9–12 · Tactical Shift) ────────────────────────────────────────────
+    case 9: {
+      // Pincer: Shield + Trooper front from Vokiečių & Didžioji while Rushers flank Stiklių alley
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'shield', street: 1 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.8,
+        units: [
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.6,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.8,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      showWaveBanner('ACT III · WAVE 9 · PINCER MANEUVER');
+      break;
+    }
+    case 10: {
+      // Artillery: 3-4 Grenadiers behind Shield blockers
+      if (Math.random() < 0.3) {
+        supplyCrateDelay = 8.0;
+      }
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 1 },
+          { archetype: 'grenadier', street: 0 },
+          { archetype: 'grenadier', street: 1 },
+          { archetype: 'trooper', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.4,
+        units: [
+          { archetype: 'shield', street: 2 },
+          { archetype: 'grenadier', street: 2 },
+          { archetype: 'grenadier', street: 0 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 1 }
+        ]
+      });
+      showWaveBanner('WAVE 10 · ARTILLERY BARRAGE');
+      break;
+    }
+    case 11: {
+      // Elite Pairs: 3 coordinated Shield + Heavy pairs (zero Rushers)
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'heavy', street: 0 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.6,
+        units: [
+          { archetype: 'shield', street: 1 },
+          { archetype: 'heavy', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.4,
+        units: [
+          { archetype: 'shield', street: 2 },
+          { archetype: 'heavy', street: 2 }
+        ]
+      });
+      showWaveBanner('WAVE 11 · ELITE PAIRS');
+      break;
+    }
+    case 12: {
+      // MINI-BOSS · DVYNIAI (Linked Twin Heavy + Twin Grenadier)
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'heavy', street: 0, bossKind: 'twin_heavy' },
+          { archetype: 'grenadier', street: 1, bossKind: 'twin_grenadier' }
+        ]
+      });
+      waveQueue.push({
+        delay: 5.0,
+        units: [
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'trooper', street: 0 }
+        ]
+      });
+      showWaveBanner('MINI-BOSS · WAVE 12 · DVYNIAI', 4.0);
+      break;
+    }
+
+    // ── ACT 4 (Waves 13–16 · Shattered Square) ─────────────────────────────────────────
+    case 13: {
+      // Swarm: 34 Rushers backed by Trooper sharpshooters
+      for (let i = 0; i < 6; i++) {
+        const batch: WaveUnitSpec[] = [
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: (i % 3) as 0 | 1 | 2 },
+          { archetype: 'rusher', street: ((i + 1) % 3) as 0 | 1 | 2 }
+        ];
+        if (i === 5) {
+          batch.push(
+            { archetype: 'rusher', street: 0 },
+            { archetype: 'rusher', street: 1 },
+            { archetype: 'rusher', street: 2 },
+            { archetype: 'rusher', street: 2 }
+          );
+        }
+        if (i % 2 === 1) {
+          batch.push({ archetype: 'trooper', street: ((i + 2) % 3) as 0 | 1 | 2 });
+        }
+        if (i === 4) {
+          batch.push({ archetype: 'trooper', street: 0 });
+        }
         waveQueue.push({
-          delay: 1.4,
-          units: [
-            { archetype: 'rusher', street: (er % 3) as 0 | 1 | 2 },
-            { archetype: 'rusher', street: ((er + 2) % 3) as 0 | 1 | 2 }
-          ]
+          delay: i === 0 ? 0 : 1.7,
+          units: batch
         });
       }
+      showWaveBanner('ACT IV · WAVE 13 · SHATTERED SWARM');
+      break;
     }
-    showWaveBanner(`WAVE ${currentWave} · ENTER THE RIOT SHIELDS`);
-  } else {
-    // Wave 4 archetype: Riot Shields + Heavy Suppressors (zero Rushers)
-    const firstBatch: WaveUnitSpec[] = [
-      { archetype: 'shield', street: 0 },
-      { archetype: 'shield', street: 1 },
-      { archetype: 'heavy', street: 2 }
-    ];
-    const extraHeavies = Math.min(3, cycle);
-    for (let h = 0; h < extraHeavies; h++) {
-      firstBatch.push({ archetype: 'heavy', street: (h % 2) as 0 | 1 });
+    case 14: {
+      // Crossfire: 2 Heavies on opposite streets + Troopers + marked Squad Leader
+      if (Math.random() < 0.3) {
+        supplyCrateDelay = 8.0;
+      }
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'heavy', street: 0 },
+          { archetype: 'heavy', street: 1 },
+          { archetype: 'trooper', street: 2, isSquadLeader: true },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.4,
+        units: [
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'trooper', street: 2 }
+        ]
+      });
+      showWaveBanner('WAVE 14 · CROSSFIRE · SQUAD LEADER');
+      break;
     }
-    waveQueue.push({ delay: 0, units: firstBatch });
+    case 15: {
+      // The Wall: 4 Shields advancing abreast with 2 Heavies & 2 Grenadiers behind
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 1 },
+          { archetype: 'shield', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 1.6,
+        units: [
+          { archetype: 'heavy', street: 0 },
+          { archetype: 'heavy', street: 1 },
+          { archetype: 'grenadier', street: 0 },
+          { archetype: 'grenadier', street: 1 }
+        ]
+      });
+      showWaveBanner('WAVE 15 · THE WALL');
+      break;
+    }
+    case 16: {
+      // BOSS #2 · PIROTECHNIKAS
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'grenadier', street: 1, bossKind: 'pirotechnikas' },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'trooper', street: 2 }
+        ]
+      });
+      showWaveBanner('BOSS · WAVE 16 · PIROTECHNIKAS', 4.0);
+      break;
+    }
 
-    const secondBatch: WaveUnitSpec[] = [{ archetype: 'shield', street: 0 }];
-    const extraShields = Math.min(4, cycle);
-    for (let sh = 0; sh < extraShields; sh++) {
-      secondBatch.push({ archetype: 'shield', street: ((sh + 1) % 3) as 0 | 1 | 2 });
+    // ── ACT 5 (Waves 17–20 · Final Assault) ────────────────────────────────────────────
+    case 17: {
+      // Intense combined-arms assault using all 5 archetypes from all 3 streets
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'heavy', street: 1 },
+          { archetype: 'grenadier', street: 2 },
+          { archetype: 'trooper', street: 0 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 2.6,
+        units: [
+          { archetype: 'shield', street: 1 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.2,
+        units: [
+          { archetype: 'shield', street: 2 },
+          { archetype: 'heavy', street: 0 },
+          { archetype: 'grenadier', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 }
+        ]
+      });
+      showWaveBanner('ACT V · WAVE 17 · COMBINED ASSAULT');
+      break;
     }
-    waveQueue.push({ delay: 4.0, units: secondBatch });
-
-    showWaveBanner(`WAVE ${currentWave} · THE HEAVY SUPPRESSOR`);
+    case 18: {
+      // Event: Relentless — 3 fast micro-waves triggered immediately at <= 3 living hostiles
+      relentlessStage = 1;
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'trooper', street: 1 },
+          { archetype: 'trooper', street: 2 },
+          { archetype: 'rusher', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 },
+          { archetype: 'rusher', street: 2 }
+        ]
+      });
+      relentlessSubWaves.push(
+        [
+          {
+            delay: 0,
+            units: [
+              { archetype: 'shield', street: 1 },
+              { archetype: 'grenadier', street: 0 },
+              { archetype: 'trooper', street: 0 },
+              { archetype: 'trooper', street: 2 },
+              { archetype: 'rusher', street: 1 },
+              { archetype: 'rusher', street: 2 },
+              { archetype: 'rusher', street: 0 },
+              { archetype: 'rusher', street: 2 }
+            ]
+          }
+        ],
+        [
+          {
+            delay: 0,
+            units: [
+              { archetype: 'shield', street: 0 },
+              { archetype: 'shield', street: 1 },
+              { archetype: 'heavy', street: 2 },
+              { archetype: 'grenadier', street: 1 },
+              { archetype: 'rusher', street: 0 },
+              { archetype: 'rusher', street: 1 },
+              { archetype: 'rusher', street: 2 },
+              { archetype: 'rusher', street: 0 }
+            ]
+          }
+        ]
+      );
+      showWaveBanner('WAVE 18 · RELENTLESS (1/3)');
+      break;
+    }
+    case 19: {
+      // Honor Guard: Pure elites (4 Shields, 3 Heavies, 2 Grenadiers)
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 1 },
+          { archetype: 'heavy', street: 0 },
+          { archetype: 'grenadier', street: 2 }
+        ]
+      });
+      waveQueue.push({
+        delay: 3.4,
+        units: [
+          { archetype: 'shield', street: 1 },
+          { archetype: 'shield', street: 2 },
+          { archetype: 'heavy', street: 1 },
+          { archetype: 'heavy', street: 2 },
+          { archetype: 'grenadier', street: 0 }
+        ]
+      });
+      showWaveBanner('WAVE 19 · HONOR GUARD');
+      break;
+    }
+    case 20:
+    default: {
+      // FINAL BOSS · ROTUŠĖS BUDELIS
+      waveQueue.push({
+        delay: 0,
+        units: [
+          { archetype: 'heavy', street: 1, bossKind: 'budelis' },
+          { archetype: 'shield', street: 0 },
+          { archetype: 'shield', street: 2 }
+        ]
+      });
+      showWaveBanner('FINAL BOSS · WAVE 20 · ROTUŠĖS BUDELIS', 4.5);
+      break;
+    }
   }
 
   wavePendingSpawns = countWavePendingSpawns();
@@ -1174,13 +1810,13 @@ function loadLocation(
   hideAllCallouts();
   latestHubCallouts = [];
   clearGroundEchoes();
+  clearSupplyCrate();
   echoToastEl.classList.add('hidden');
   echoToastTimer = 0;
   invFeedbackMsg = '';
   fx.clearPersistentClutter();
 
   currentLocation = location;
-  applyLocationLighting(location);
   gameRootEl.classList.toggle('in-hub', location === 'HUB');
   hudHintsEl.textContent =
     location === 'HUB'
@@ -1190,8 +1826,65 @@ function loadLocation(
   const grid = location === 'HUB' ? generateTownHallHub(seed) : generateWorld(seed, settings.arenaSize);
   builtWorld = buildWorldScene(grid, settings);
   pixelRenderer.scene.add(builtWorld.group);
+  pixelRenderer.applyAtmosphere(builtWorld.grid.atmosphere, location === 'HUB');
+  fx.setWeatherAtmosphere(builtWorld.grid.atmosphere, location === 'HUB');
 
   enemyMgr = new EnemyManager([]);
+  enemyMgr.setCallbacks({
+    onEnemyKilled: (enemy: EnemyUnit) => {
+      if (currentLocation !== 'SQUARE') return;
+      const streakMul = 1 + continueStreak * 0.25;
+      if (enemy.bossKind) {
+        if (enemy.bossKind === 'twin_heavy' || enemy.bossKind === 'twin_grenadier') {
+          spawnGroundEchoAt(enemy.x, enemy.z, false);
+        } else {
+          spawnGroundEchoAt(enemy.x, enemy.z, true);
+          spawnGroundEchoAt(enemy.x, enemy.z, true);
+          showEchoToast('BOSS SLAIN · 2 ECHOES DROPPED!', 3.0);
+        }
+        return;
+      }
+      const isElite =
+        enemy.archetype === 'shield' ||
+        enemy.archetype === 'heavy' ||
+        enemy.archetype === 'grenadier';
+      const chance = isElite
+        ? Math.min(0.95, 0.3 * streakMul)
+        : Math.min(0.6, 0.04 * streakMul);
+      if (Math.random() < chance) {
+        spawnGroundEchoAt(enemy.x, enemy.z, false);
+      }
+    },
+    onBossSummon: (
+      _boss: EnemyUnit,
+      units: Array<{ archetype: EnemyArchetype; count: number }>,
+      bannerText?: string
+    ) => {
+      if (currentLocation !== 'SQUARE') return;
+      const specs: WaveUnitSpec[] = [];
+      let cursor = 0;
+      for (let u = 0; u < units.length; u++) {
+        const entry = units[u];
+        for (let c = 0; c < entry.count; c++) {
+          specs.push({
+            archetype: entry.archetype,
+            street: (cursor++ % 3) as 0 | 1 | 2
+          });
+        }
+      }
+      if (specs.length > 0) {
+        spawnUnitBatch(specs);
+      }
+      if (bannerText) {
+        showWaveBanner(bannerText, 3.0);
+      }
+    },
+    onBossBanner: (text: string, duration?: number) => {
+      if (currentLocation === 'SQUARE') {
+        showWaveBanner(text, duration ?? 3.2);
+      }
+    }
+  });
   pixelRenderer.scene.add(enemyMgr.group);
 
   if (!player) {
@@ -1228,6 +1921,8 @@ function loadLocation(
   waveQueue = [];
   waveSpawnTimer = 0;
   wavePendingSpawns = 0;
+  relentlessSubWaves = [];
+  relentlessStage = 0;
   sandboxWaveHold = false;
   hitMarkerTimer = 0;
   reticleGoldFlashTimer = 0;
@@ -1237,6 +1932,7 @@ function loadLocation(
     runKills = 0;
     runExecutions = 0;
     wavesCleared = 0;
+    continueStreak = 0;
   }
 
   pixelRenderer.snapFocus(player.x, player.z);
@@ -1262,12 +1958,14 @@ function loadLocation(
 loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: true });
 
 function regenerateMap(startCombat = true): void {
-  if (currentLocation !== 'SQUARE') {
-    showEchoToast('MAP REGENERATION AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
-    return;
-  }
-  currentSeed = ((currentSeed * 1664525 + 1013904223) >>> 0) || 1337;
-  loadLocation('SQUARE', { seed: currentSeed, startCombat, clearRunEchoes: false });
+  advanceWorldSeed();
+  persistPlayerProgress();
+  loadLocation(currentLocation, {
+    seed: currentSeed,
+    startCombat: currentLocation === 'SQUARE' && startCombat,
+    clearRunEchoes: false
+  });
+  showEchoToast(`WORLD SHIFTED · ${ATMOSPHERE_LABELS[builtWorld.grid.atmosphere]}`, 2.6);
 }
 
 const settingsUI = new SettingsUI(settings, scarConfig, {
@@ -1329,14 +2027,25 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
       showEchoToast('WAVE CONTROLS AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
       return;
     }
+    cancelExecutionSequence();
+    hitstopTimer = 0;
     enemyMgr.clearAllLiving();
     waveQueue = [];
     waveSpawnTimer = 0;
     wavePendingSpawns = 0;
+    relentlessSubWaves = [];
+    relentlessStage = 0;
+    clearSupplyCrate();
     betweenWaveTimer = 0;
     lastIntermissionSec = -1;
-    const nextWave = currentWave + 1;
-    wavesCleared = Math.max(wavesCleared, currentWave);
+    checkpointOverlayEl.classList.add('hidden');
+    endScreenOverlayEl.classList.add('hidden');
+    if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT' || gameState === 'VICTORY') {
+      gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
+      syncOverlayUi();
+    }
+    const nextWave = currentWave >= TOTAL_WAVES ? 1 : currentWave + 1;
+    wavesCleared = nextWave === 1 ? 0 : Math.max(wavesCleared, currentWave);
     startWave(nextWave);
     updateHudAndReticle();
     exposeDebugState();
@@ -1352,6 +2061,9 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     waveQueue = [];
     waveSpawnTimer = 0;
     wavePendingSpawns = 0;
+    relentlessSubWaves = [];
+    relentlessStage = 0;
+    clearSupplyCrate();
     betweenWaveTimer = 0;
     lastIntermissionSec = -1;
     sandboxWaveHold = true;
@@ -1371,8 +2083,9 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     damageVignetteEl.style.opacity = '0';
     endScreenOverlayEl.classList.add('hidden');
     checkpointOverlayEl.classList.add('hidden');
-    if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT') {
+    if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT' || gameState === 'VICTORY') {
       gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
+      syncOverlayUi();
     }
     updateHudAndReticle();
     exposeDebugState();
@@ -1396,6 +2109,10 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     runKills = 0;
     runExecutions = 0;
     wavesCleared = 0;
+    continueStreak = 0;
+    relentlessSubWaves = [];
+    relentlessStage = 0;
+    clearSupplyCrate();
     gameState = 'PLAYING';
     loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: true });
     syncOverlayUi();
@@ -1437,7 +2154,7 @@ const finisherLungeOut = { x: 0, z: 0 };
 function syncOverlayUi(): void {
   const onMenu = gameState === 'MAIN_MENU';
   const onCheckpoint = gameState === 'CHECKPOINT';
-  const onEnd = gameState === 'GAME_OVER';
+  const onEnd = gameState === 'GAME_OVER' || gameState === 'VICTORY';
   mainMenuOverlayEl.classList.toggle('hidden', !onMenu);
   checkpointOverlayEl.classList.toggle('hidden', !onCheckpoint);
   endScreenOverlayEl.classList.toggle('hidden', !onEnd);
@@ -1508,11 +2225,15 @@ function enterCheckpointState(bonusEchoName?: string): void {
   waveBannerTimer = 0;
 
   const runTotal = player.getRunEchoTotal();
-  checkpointTitleEl.textContent = `WAVE ${wavesCleared} CLEARED`;
+  const nextBonusPct = (continueStreak + 1) * 25;
+  const streakNote = continueStreak > 0 ? ` · ACTIVE STREAK +${continueStreak * 25}%` : '';
+  checkpointTitleEl.textContent = `WAVE ${wavesCleared}/${TOTAL_WAVES} CLEARED`;
   checkpointSubtitleEl.textContent = bonusEchoName
-    ? `BONUS ECHO EARNED: ${bonusEchoName.toUpperCase()} · EXTRACT TO VAULT OR CONTINUE`
-    : 'BANK RUN ECHOES AT TOWN HALL OR CONTINUE INTO NEXT 4 WAVES';
-  cpStatWavesEl.textContent = String(wavesCleared);
+    ? `BONUS ECHO EARNED: ${bonusEchoName.toUpperCase()}${streakNote} · EXTRACT TO VAULT OR CONTINUE`
+    : `BANK RUN ECHOES AT TOWN HALL OR CONTINUE INTO NEXT 4 WAVES${streakNote}`;
+  btnCheckpointExtractEl.textContent = 'RETURN TO TOWN HALL';
+  btnCheckpointContinueEl.textContent = `CONTINUE (+${nextBonusPct}% ECHO DROPS)`;
+  cpStatWavesEl.textContent = `${wavesCleared}/${TOTAL_WAVES}`;
   cpStatKillsEl.textContent = String(runKills);
   cpStatEchoesEl.textContent = String(runTotal);
   cpStatTimeEl.textContent = formatRunTime(runTimeSeconds);
@@ -1529,6 +2250,7 @@ function enterEndState(): void {
   cancelExecutionSequence();
   hitstopTimer = 0;
   gameState = 'GAME_OVER';
+  continueStreak = 0;
   leftMouseDown = false;
   keys.clear();
   inventoryOpen = false;
@@ -1536,6 +2258,7 @@ function enterEndState(): void {
     settingsUI.setOpen(false);
   }
   hideAllCallouts();
+  clearSupplyCrate();
   waveBannerEl.classList.add('hidden');
   waveBannerTimer = 0;
   echoToastEl.classList.add('hidden');
@@ -1543,6 +2266,7 @@ function enterEndState(): void {
 
   const lostEchoCount = player.getRunEchoTotal();
   player.clearRunEchoes();
+  advanceWorldSeed();
   persistPlayerProgress();
 
   endScreenTitleEl.textContent = 'GAME OVER // DOWN';
@@ -1550,13 +2274,54 @@ function enterEndState(): void {
   endScreenTitleEl.classList.add('gameover');
   endScreenSubtitleEl.textContent =
     lostEchoCount > 0
-      ? `FELL ON WAVE ${currentWave} · ${lostEchoCount} UNBANKED ECHO${lostEchoCount === 1 ? '' : 'ES'} LOST (VAULT SAFE)`
-      : `FELL ON WAVE ${currentWave} · TOWN HALL VAULT & SCARS PRESERVED`;
+      ? `FELL ON WAVE ${currentWave}/${TOTAL_WAVES} · ${lostEchoCount} UNBANKED ECHO${lostEchoCount === 1 ? '' : 'ES'} LOST · THE SQUARE HAS SHIFTED`
+      : `FELL ON WAVE ${currentWave}/${TOTAL_WAVES} · VAULT PRESERVED · THE SQUARE HAS SHIFTED`;
 
   statTimeEl.textContent = formatRunTime(runTimeSeconds);
   statKillsEl.textContent = String(runKills);
   statExecutionsEl.textContent = String(runExecutions);
-  statWavesEl.textContent = String(wavesCleared);
+  statWavesEl.textContent = `${wavesCleared}/${TOTAL_WAVES}`;
+
+  syncOverlayUi();
+  updateHudAndReticle();
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function enterVictoryState(): void {
+  if (gameState === 'VICTORY') return;
+  cancelExecutionSequence();
+  hitstopTimer = 0;
+  gameState = 'VICTORY';
+  continueStreak = 0;
+  leftMouseDown = false;
+  keys.clear();
+  inventoryOpen = false;
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  hideAllCallouts();
+  clearSupplyCrate();
+  waveBannerEl.classList.add('hidden');
+  waveBannerTimer = 0;
+  echoToastEl.classList.add('hidden');
+  echoToastTimer = 0;
+
+  const banked = player.bankRunEchoesToVault();
+  persistPlayerProgress();
+
+  endScreenTitleEl.textContent = 'VICTORY // 20/20 WAVES CLEARED';
+  endScreenTitleEl.classList.remove('gameover');
+  endScreenTitleEl.classList.add('victory');
+  endScreenSubtitleEl.textContent =
+    banked > 0
+      ? `VILNIUS TOWN HALL SQUARE LIBERATED · ${banked} ECHO${banked === 1 ? '' : 'ES'} BANKED TO VAULT`
+      : 'VILNIUS TOWN HALL SQUARE LIBERATED · TOWN HALL VAULT & SCARS PRESERVED';
+
+  statTimeEl.textContent = formatRunTime(runTimeSeconds);
+  statKillsEl.textContent = String(runKills);
+  statExecutionsEl.textContent = String(runExecutions);
+  statWavesEl.textContent = `${TOTAL_WAVES}/${TOTAL_WAVES}`;
 
   syncOverlayUi();
   updateHudAndReticle();
@@ -1605,6 +2370,7 @@ function returnToTownHall(): void {
   keys.clear();
   leftMouseDown = false;
   inventoryOpen = false;
+  continueStreak = 0;
   if (settingsUI.isOpen) {
     settingsUI.setOpen(false);
   }
@@ -1630,6 +2396,7 @@ function returnToMainMenu(): void {
   runKills = 0;
   runExecutions = 0;
   wavesCleared = 0;
+  continueStreak = 0;
   gameState = 'MAIN_MENU';
   loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: false });
   waveBannerEl.classList.add('hidden');
@@ -1657,6 +2424,7 @@ for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) 
 }
 
 btnCheckpointExtractEl.addEventListener('click', () => {
+  continueStreak = 0;
   const banked = player.bankRunEchoesToVault();
   persistPlayerProgress();
   returnToTownHall();
@@ -1669,11 +2437,13 @@ btnCheckpointExtractEl.addEventListener('click', () => {
 });
 
 btnCheckpointContinueEl.addEventListener('click', () => {
+  continueStreak++;
   gameState = 'PLAYING';
   keys.clear();
   leftMouseDown = false;
   syncOverlayUi();
   startWave(currentWave + 1);
+  showEchoToast(`PUSHING DEEPER · ECHO DROPS +${continueStreak * 25}%`, 2.6);
   updateHudAndReticle();
   debugStateAccum = 0;
   exposeDebugState();
@@ -1774,7 +2544,7 @@ function findNearestHubAnchorInRange(): HubInteractAnchor | null {
 
 window.addEventListener('keydown', (e) => {
   const code = e.code;
-  if (gameState === 'GAME_OVER') {
+  if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
       e.preventDefault();
       returnToTownHall();
@@ -1826,7 +2596,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (code === 'KeyN' && currentLocation === 'SQUARE' && !executionState.active) {
+  if (code === 'KeyN' && !executionState.active) {
     regenerateMap(gameState === 'PLAYING' || gameState === 'PAUSED');
     return;
   }
@@ -1922,6 +2692,12 @@ window.addEventListener('keydown', (e) => {
       player.setExecutionPose('lunge', 0);
       player.syncVisualPose(8);
       fx.spawnChipBurst(player.x, 0.14, player.z, -dirX, -dirZ, 6, 0xc4c9ce, 0.85);
+    } else if (supplyCrate.active) {
+      const cdx = supplyCrate.x - player.x;
+      const cdz = supplyCrate.z - player.z;
+      if (cdx * cdx + cdz * cdz <= 3.1 * 3.1) {
+        collectSupplyCrate();
+      }
     }
   } else if (code === 'Digit1') {
     if (!executionState.active) player.switchWeapon('pistol');
@@ -2098,18 +2874,28 @@ function updateHudAndReticle(): void {
     barrelMarkerEl.style.display = 'none';
   }
 
-  // Sub-area name, 4-wave block progress indicator & remaining hostiles
+  // Sub-area name, 20-wave act indicator, streak badge, Boss HUD & remaining hostiles
   if (currentLocation === 'HUB') {
     subareaLabelEl.textContent = 'VILNIUS TOWN HALL · INTERIOR';
+    streakBadgeEl.classList.add('hidden');
+    bossHudEl.classList.add('hidden');
+    gameRootEl.classList.remove('boss-active');
   } else {
     const g = builtWorld.grid;
     const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
     const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
     const cIdx = gz * g.gridSize + gx;
     const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
-    subareaLabelEl.textContent = SUBAREA_NAMES[subId];
+    subareaLabelEl.textContent = `${SUBAREA_NAMES[subId]} · ${ATMOSPHERE_LABELS[g.atmosphere]}`;
 
-    waveLabelEl.textContent = `WAVE ${currentWave}`;
+    waveLabelEl.textContent = `WAVE ${currentWave}/${TOTAL_WAVES}`;
+    if (continueStreak > 0) {
+      streakBadgeEl.textContent = `+${continueStreak * 25}% ECHO`;
+      streakBadgeEl.classList.remove('hidden');
+    } else {
+      streakBadgeEl.classList.add('hidden');
+    }
+
     const blockStart = Math.floor((currentWave - 1) / 4) * 4;
     const clearedInBlock = Math.max(0, Math.min(4, wavesCleared - blockStart));
     const activeInBlock = ((currentWave - 1) % 4) + 1;
@@ -2120,7 +2906,150 @@ function updateHudAndReticle(): void {
       wavePips[i].classList.toggle('cleared', isCleared);
       wavePips[i].classList.toggle('active', isActive);
     }
-    enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + wavePendingSpawns}`;
+
+    let relentlessPending = 0;
+    for (let s = 0; s < relentlessSubWaves.length; s++) {
+      const sub = relentlessSubWaves[s];
+      for (let k = 0; k < sub.length; k++) {
+        relentlessPending += sub[k].units.length;
+      }
+    }
+    enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + wavePendingSpawns + relentlessPending}`;
+
+    let singleBoss: EnemyUnit | null = null;
+    let twinHeavy: EnemyUnit | null = null;
+    let twinGren: EnemyUnit | null = null;
+    const eList = enemyMgr.enemies;
+    for (let i = 0; i < eList.length; i++) {
+      const be = eList[i];
+      if (!be.alive || !be.bossKind) continue;
+      if (be.bossKind === 'twin_heavy') twinHeavy = be;
+      else if (be.bossKind === 'twin_grenadier') twinGren = be;
+      else singleBoss = be;
+    }
+
+    if (singleBoss) {
+      bossHudEl.classList.remove('hidden');
+      gameRootEl.classList.add('boss-active');
+      bossSingleBarEl.classList.remove('hidden');
+      bossTwinsBarsEl.classList.add('hidden');
+
+      if (singleBoss.bossKind === 'taranas') {
+        bossNameEl.textContent = 'TARANAS';
+        bossSubtitleEl.textContent =
+          singleBoss.bossPhase >= 2 ? 'PHASE 2 · SHIELD SHATTERED' : 'PHASE 1 · RIOT CHARGER';
+        bossTick1El.classList.remove('hidden');
+        bossTick1El.style.left = '50%';
+        bossTick2El.classList.add('hidden');
+        if (singleBoss.bossSubState === 'stunned') {
+          bossStateBadgeEl.textContent = 'STUNNED';
+          bossStateBadgeEl.className = 'boss-state-badge stunned';
+        } else if (
+          singleBoss.bossSubState === 'charge_telegraph' ||
+          singleBoss.bossSubState === 'charging'
+        ) {
+          bossStateBadgeEl.textContent = 'BULL RUSH';
+          bossStateBadgeEl.className = 'boss-state-badge enraged';
+        } else if (singleBoss.bossPhase >= 2) {
+          bossStateBadgeEl.textContent = 'FRENZY';
+          bossStateBadgeEl.className = 'boss-state-badge enraged';
+        } else {
+          bossStateBadgeEl.className = 'boss-state-badge hidden';
+        }
+      } else if (singleBoss.bossKind === 'pirotechnikas') {
+        bossNameEl.textContent = 'PIROTECHNIKAS';
+        bossSubtitleEl.textContent = `PHASE ${singleBoss.bossPhase} · DEMOLITIONS`;
+        bossTick1El.classList.remove('hidden');
+        bossTick1El.style.left = '65%';
+        bossTick2El.classList.remove('hidden');
+        bossTick2El.style.left = '30%';
+        if (singleBoss.bossSubState === 'smoke_reposition') {
+          bossStateBadgeEl.textContent = 'REPOSITIONING';
+          bossStateBadgeEl.className = 'boss-state-badge stunned';
+        } else if (singleBoss.bossPhase >= 3) {
+          bossStateBadgeEl.textContent = 'BARRAGE';
+          bossStateBadgeEl.className = 'boss-state-badge enraged';
+        } else {
+          bossStateBadgeEl.className = 'boss-state-badge hidden';
+        }
+      } else {
+        bossNameEl.textContent = 'ROTUŠĖS BUDELIS';
+        bossSubtitleEl.textContent = singleBoss.bossFinalKneel
+          ? 'ARMOR BROKEN · PRESS [E] TO EXECUTE'
+          : singleBoss.bossPhase === 1
+            ? 'PHASE 1 · SWEEP AUTOCANNON'
+            : singleBoss.bossPhase === 2
+              ? 'PHASE 2 · SHATTERING'
+              : 'PHASE 3 · BERSERK';
+        bossTick1El.classList.remove('hidden');
+        bossTick1El.style.left = '65%';
+        bossTick2El.classList.remove('hidden');
+        bossTick2El.style.left = '30%';
+        if (singleBoss.bossFinalKneel) {
+          bossStateBadgeEl.textContent = '[E] EXECUTE';
+          bossStateBadgeEl.className = 'boss-state-badge execute';
+        } else if (
+          singleBoss.bossSubState === 'sweep_telegraph' ||
+          singleBoss.bossSubState === 'sweeping'
+        ) {
+          bossStateBadgeEl.textContent = 'SWEEP ARC';
+          bossStateBadgeEl.className = 'boss-state-badge enraged';
+        } else if (singleBoss.bossPhase >= 3) {
+          bossStateBadgeEl.textContent = 'BERSERK';
+          bossStateBadgeEl.className = 'boss-state-badge enraged';
+        } else {
+          bossStateBadgeEl.className = 'boss-state-badge hidden';
+        }
+      }
+
+      const hpPct = Math.max(0, Math.min(100, (singleBoss.hp / Math.max(1, singleBoss.maxHp)) * 100));
+      bossHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
+      bossHpFillEl.classList.toggle('execute', singleBoss.bossFinalKneel);
+      bossHpFillEl.classList.toggle(
+        'enraged',
+        !singleBoss.bossFinalKneel &&
+          ((singleBoss.bossKind === 'taranas' && singleBoss.bossPhase >= 2) ||
+            (singleBoss.bossKind === 'budelis' && singleBoss.bossPhase >= 3))
+      );
+    } else if (twinHeavy || twinGren) {
+      bossHudEl.classList.remove('hidden');
+      gameRootEl.classList.add('boss-active');
+      bossSingleBarEl.classList.add('hidden');
+      bossTwinsBarsEl.classList.remove('hidden');
+
+      const enraged = Boolean((twinHeavy && twinHeavy.bossEnraged) || (twinGren && twinGren.bossEnraged));
+      bossNameEl.textContent = 'DVYNIAI';
+      bossSubtitleEl.textContent = enraged
+        ? 'ENRAGED · SURVIVOR OVERDRIVE'
+        : 'LINKED TWIN ELITES';
+      if (enraged) {
+        bossStateBadgeEl.textContent = 'ENRAGED +30%';
+        bossStateBadgeEl.className = 'boss-state-badge enraged';
+      } else {
+        bossStateBadgeEl.className = 'boss-state-badge hidden';
+      }
+
+      const hFrac = twinHeavy ? Math.max(0, Math.min(1, twinHeavy.hp / Math.max(1, twinHeavy.maxHp))) : 0;
+      bossTwinHeavyFillEl.style.width = `${(hFrac * 100).toFixed(1)}%`;
+      bossTwinHeavyFillEl.classList.toggle('enraged', Boolean(twinHeavy?.bossEnraged));
+      bossTwinHeavyLabelEl.textContent = twinHeavy
+        ? twinHeavy.bossEnraged
+          ? 'ŠARVUOTIS · ENRAGED'
+          : 'ŠARVUOTIS'
+        : 'ŠARVUOTIS · SLAIN';
+
+      const gFrac = twinGren ? Math.max(0, Math.min(1, twinGren.hp / Math.max(1, twinGren.maxHp))) : 0;
+      bossTwinGrenFillEl.style.width = `${(gFrac * 100).toFixed(1)}%`;
+      bossTwinGrenFillEl.classList.toggle('enraged', Boolean(twinGren?.bossEnraged));
+      bossTwinGrenLabelEl.textContent = twinGren
+        ? twinGren.bossEnraged
+          ? 'MINOSVAIDIS · ENRAGED'
+          : 'MINOSVAIDIS'
+        : 'MINOSVAIDIS · SLAIN';
+    } else {
+      bossHudEl.classList.add('hidden');
+      gameRootEl.classList.remove('boss-active');
+    }
   }
 }
 
@@ -2208,6 +3137,7 @@ function updateEnemyCallouts(): void {
   hideHubPrompt();
 
   if (executionState.active) {
+    hideCratePrompt();
     if (finisherPromptVisible) {
       finisherPromptVisible = false;
       finisherPromptInRange = false;
@@ -2215,6 +3145,38 @@ function updateEnemyCallouts(): void {
       finisherPromptEl.classList.remove('in-range');
     }
     return;
+  }
+
+  if (
+    supplyCrate.active &&
+    pixelRenderer.isWorldPointOnScreen(supplyCrate.x, 1.55, supplyCrate.z, 0.99)
+  ) {
+    pixelRenderer.worldToScreen(supplyCrate.x, 1.55, supplyCrate.z, calloutScreen);
+    const sx = Math.max(76, Math.min(vw - 76, Math.round(calloutScreen.x)));
+    const sy = Math.max(26, Math.min(vh - 26, Math.round(calloutScreen.y - 10)));
+    const secs = Math.max(1, Math.ceil(supplyCrate.timer));
+    const cdx = supplyCrate.x - player.x;
+    const cdz = supplyCrate.z - player.z;
+    const label =
+      cdx * cdx + cdz * cdz <= 3.1 * 3.1
+        ? `[E] ECHO CRATE · ${secs}s`
+        : `ECHO CRATE · ${secs}s`;
+    const urgent = supplyCrate.timer <= 5.0;
+    if (cratePromptLastText !== label) {
+      cratePromptEl.textContent = label;
+      cratePromptLastText = label;
+    }
+    if (cratePromptLastUrgent !== urgent) {
+      cratePromptEl.classList.toggle('urgent', urgent);
+      cratePromptLastUrgent = urgent;
+    }
+    cratePromptEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+    if (!cratePromptVisible) {
+      cratePromptVisible = true;
+      cratePromptEl.classList.remove('hidden');
+    }
+  } else {
+    hideCratePrompt();
   }
 
   // Project pooled [E] prompt over closest alive finishable enemy within 9.5 units
@@ -2241,7 +3203,13 @@ function updateEnemyCallouts(): void {
       const sx = Math.max(36, Math.min(vw - 36, Math.round(calloutScreen.x)));
       const sy = Math.max(24, Math.min(vh - 24, Math.round(calloutScreen.y - 8)));
       finisherPromptEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
-      const inRange = bestFinDistSq <= 4.0 * 4.0;
+      const inRangeDist = fe.bossKind ? 4.6 : 4.0;
+      const inRange = bestFinDistSq <= inRangeDist * inRangeDist;
+      const finLabel = fe.bossFinalKneel ? '[E] EXECUTE' : '[E]';
+      if (finLabel !== finisherPromptLastText) {
+        finisherPromptEl.textContent = finLabel;
+        finisherPromptLastText = finLabel;
+      }
       if (inRange !== finisherPromptInRange) {
         finisherPromptInRange = inRange;
         finisherPromptEl.classList.toggle('in-range', inRange);
@@ -2275,6 +3243,10 @@ function exposeDebugState(): void {
   let suppressedCount = 0;
   let reloadingCount = 0;
   let maxDistFromPlayer = 0;
+  let bossCount = 0;
+  let bossHpSum = 0;
+  let bossMaxHpSum = 0;
+  let activeBossKind: BossKind | 'dvyniai' | null = null;
   const archetypeCounts: Record<string, number> = {};
 
   for (let i = 0; i < list.length; i++) {
@@ -2288,6 +3260,12 @@ function exposeDebugState(): void {
     const d = Math.hypot(e.x - player.x, e.z - player.z);
     if (d > maxDistFromPlayer) maxDistFromPlayer = d;
     archetypeCounts[e.archetype] = (archetypeCounts[e.archetype] || 0) + 1;
+    if (e.bossKind) {
+      bossCount++;
+      bossHpSum += Math.max(0, e.hp);
+      bossMaxHpSum += Math.max(1, e.maxHp);
+      activeBossKind = bossCount > 1 ? 'dvyniai' : e.bossKind;
+    }
   }
 
   let activeCallouts = 0;
@@ -2316,10 +3294,23 @@ function exposeDebugState(): void {
     worldSize: g.worldSize,
     gridSize: g.gridSize,
     seed: g.seed,
+    atmosphere: g.atmosphere,
+    centerLayout: g.centerLayout,
+    roadworkZones: g.roadworkZones.length,
+    cafeItems: g.cafeItems.length,
+    streetClutter: g.streetClutter.length,
     fps: Math.round(currentFps),
     wave: currentWave,
+    totalWaves: TOTAL_WAVES,
     wavePendingSpawns,
     betweenWaveTimer: Number(betweenWaveTimer.toFixed(1)),
+    bossActive: bossCount > 0,
+    bossKind: activeBossKind,
+    bossHpFrac: bossCount > 0 ? Number((bossHpSum / Math.max(1, bossMaxHpSum)).toFixed(3)) : 0,
+    continueStreak,
+    supplyCrateActive: supplyCrate.active,
+    supplyCrateTimer: Number(supplyCrate.timer.toFixed(1)),
+    relentlessStage,
     carsTotal: g.cars.length,
     carsHeadlightsOn: headlightsOnCount,
     carsBurning,
@@ -2837,6 +3828,7 @@ function tick(now: number): void {
         runTimeSeconds += scaledDt;
         stepWaveSpawner(scaledDt);
         updateGroundEchoes(scaledDt);
+        updateSupplyCrate(scaledDt);
 
         enemyMgr.update(
           scaledDt,
@@ -2888,6 +3880,12 @@ function tick(now: number): void {
             player.refillActiveMagazine(settings);
             runExecutions++;
             runKills++;
+            if (res.bossKind === 'budelis') {
+              enemyMgr.clearNonBossLiving(fx);
+              waveQueue = [];
+              wavePendingSpawns = 0;
+              waveSpawnTimer = 0;
+            }
             if (res.isElite) {
               player.grantFinisherFragCharge();
             } else {
@@ -2927,15 +3925,45 @@ function tick(now: number): void {
         runTimeSeconds += scaledDt;
         stepWaveSpawner(scaledDt);
 
-        // Wave banner fadeout, 3.5-second between-wave intermission, or 4-Wave Extraction Checkpoint
+        // Wave 18 Relentless event: trigger next micro-wave immediately when <= 3 hostiles remain
         if (
           !sandboxWaveHold &&
+          relentlessSubWaves.length > 0 &&
+          waveQueue.length === 0 &&
+          wavePendingSpawns === 0 &&
+          enemyMgr.getLivingCount() <= 3
+        ) {
+          const nextSub = relentlessSubWaves.shift()!;
+          relentlessStage++;
+          waveQueue = nextSub;
+          wavePendingSpawns = countWavePendingSpawns();
+          waveSpawnTimer = 0;
+          stepWaveSpawner(0);
+          showWaveBanner(`WAVE 18 · RELENTLESS (${relentlessStage}/3)`, 2.6);
+        }
+
+        // Wave banner fadeout, 3.5-second intermission, 4-wave Extraction Checkpoint, or Wave 20 Victory
+        if (
+          !sandboxWaveHold &&
+          relentlessSubWaves.length === 0 &&
           waveQueue.length === 0 &&
           wavePendingSpawns === 0 &&
           enemyMgr.getLivingCount() === 0
         ) {
-          if (currentWave % 4 === 0) {
+          if (currentWave >= TOTAL_WAVES) {
+            if (!executionState.active && !executionState.recovering) {
+              wavesCleared = TOTAL_WAVES;
+              clearSupplyCrate();
+              for (let i = groundEchoes.length - 1; i >= 0; i--) {
+                player.addRunEcho(groundEchoes[i].echo.id, 1);
+                pixelRenderer.scene.remove(groundEchoes[i].mesh);
+              }
+              groundEchoes.length = 0;
+              enterVictoryState();
+            }
+          } else if (currentWave % 4 === 0) {
             wavesCleared = Math.max(wavesCleared, currentWave);
+            clearSupplyCrate();
             for (let i = groundEchoes.length - 1; i >= 0; i--) {
               player.addRunEcho(groundEchoes[i].echo.id, 1);
               pixelRenderer.scene.remove(groundEchoes[i].mesh);
@@ -2946,11 +3974,11 @@ function tick(now: number): void {
             enterCheckpointState(bonusEcho.name);
           } else if (betweenWaveTimer <= 0) {
             wavesCleared = Math.max(wavesCleared, currentWave);
-            spawnRandomEchoNearPlayer();
+            clearSupplyCrate();
             betweenWaveTimer = 3.5;
             lastIntermissionSec = Math.ceil(betweenWaveTimer);
             waveBannerTimer = 0;
-            waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
+            waveBannerEl.textContent = `WAVE ${currentWave}/${TOTAL_WAVES} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
             waveBannerEl.classList.remove('hidden');
           } else {
             betweenWaveTimer -= scaledDt;
@@ -2962,7 +3990,7 @@ function tick(now: number): void {
               const secs = Math.max(1, Math.ceil(betweenWaveTimer));
               if (secs !== lastIntermissionSec) {
                 lastIntermissionSec = secs;
-                waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${secs}s`;
+                waveBannerEl.textContent = `WAVE ${currentWave}/${TOTAL_WAVES} CLEARED · NEXT WAVE IN ${secs}s`;
               }
               waveBannerEl.classList.remove('hidden');
             }
@@ -3001,6 +4029,7 @@ function tick(now: number): void {
           );
 
           updateGroundEchoes(scaledDt);
+          updateSupplyCrate(scaledDt);
 
           // Update smooth follow camera BEFORE enemy viewport visibility checks
           pixelRenderer.updateFollow(
@@ -3045,7 +4074,7 @@ function tick(now: number): void {
         }
       }
     }
-  } else if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT') {
+  } else if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT' || gameState === 'VICTORY') {
     if (currentLocation === 'SQUARE') {
       builtWorld.updateCars(dt, carUpdateCallbacks);
     }
@@ -3076,6 +4105,10 @@ function tick(now: number): void {
     camDir.z,
     canopyEnemyTargets
   );
+
+  if (currentLocation === 'SQUARE' && gameState !== 'PAUSED') {
+    fx.updateWeather(dt, player.x, player.z);
+  }
 
   updateHudAndReticle();
   updateEnemyCallouts();

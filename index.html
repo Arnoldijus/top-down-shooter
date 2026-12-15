@@ -22,6 +22,7 @@
       <div id="callout-layer" aria-hidden="true">
         <div id="finisher-prompt" class="finisher-prompt hidden">[E]</div>
         <div id="hub-prompt" class="hub-prompt hidden"></div>
+        <div id="crate-prompt" class="crate-prompt hidden"></div>
       </div>
 
       <!-- Top-left WebGL diagnostic badge -->
@@ -41,7 +42,8 @@
       <div id="hud-subarea">
         <span id="subarea-label">VILNIUS TOWN HALL · INTERIOR</span>
         <span class="sep combat-only">|</span>
-        <span id="wave-label" class="combat-only">WAVE 1</span>
+        <span id="wave-label" class="combat-only">WAVE 1/20</span>
+        <span id="streak-badge" class="streak-badge hidden combat-only" title="Consecutive unbanked acts Echo drop bonus">+0% ECHO</span>
         <div id="wave-pips" class="wave-pips combat-only" aria-label="Wave progress">
           <span class="wave-pip active"></span>
           <span class="wave-pip"></span>
@@ -50,6 +52,34 @@
         </div>
         <span class="sep combat-only">|</span>
         <span id="enemy-remaining" class="combat-only">HOSTILES: 0</span>
+      </div>
+
+      <!-- Top-center Boss Health Bar HUD -->
+      <div id="boss-hud" class="boss-hud hidden combat-only" aria-live="polite">
+        <div class="boss-hud-head">
+          <span id="boss-name" class="boss-name">TARANAS</span>
+          <span id="boss-subtitle" class="boss-subtitle">PHASE 1</span>
+          <span id="boss-state-badge" class="boss-state-badge hidden"></span>
+        </div>
+        <div id="boss-single-bar" class="boss-bar-track">
+          <div id="boss-hp-fill" class="boss-hp-fill" style="width: 100%"></div>
+          <span id="boss-tick-1" class="boss-phase-tick" style="left: 50%"></span>
+          <span id="boss-tick-2" class="boss-phase-tick hidden" style="left: 30%"></span>
+        </div>
+        <div id="boss-twins-bars" class="boss-twins-bars hidden">
+          <div class="boss-twin-slot">
+            <span id="boss-twin-heavy-label" class="boss-twin-label">ŠARVUOTIS</span>
+            <div class="boss-bar-track boss-bar-twin">
+              <div id="boss-twin-heavy-fill" class="boss-hp-fill" style="width: 100%"></div>
+            </div>
+          </div>
+          <div class="boss-twin-slot">
+            <span id="boss-twin-gren-label" class="boss-twin-label">MINOSVAIDIS</span>
+            <div class="boss-bar-track boss-bar-twin">
+              <div id="boss-twin-gren-fill" class="boss-hp-fill" style="width: 100%"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Brief non-blocking wave banner & Echo pickup toast -->

@@ -3,6 +3,7 @@ import { FxPoolManager } from './particles';
 import { RaycastHit, SpatialHash } from './spatialHash';
 import type { BuiltWorld } from './worldBuilder';
 import {
+  BossKind,
   ColliderBox,
   DEFAULT_SETTINGS,
   EnemyAIState,
@@ -164,8 +165,18 @@ const CALLOUT_PHRASES: Record<CalloutCategory, readonly string[]> = {
 
 const MAX_CALLOUT_SLOTS = 4;
 const CALLOUT_DURATION = 1.5;
-const MAX_ENEMY_PROJECTILES = 48;
-const MAX_ENEMY_GRENADES = 8;
+const MAX_ENEMY_PROJECTILES = 72;
+const MAX_ENEMY_GRENADES = 14;
+
+export interface EnemyManagerCallbacks {
+  onEnemyKilled?: (enemy: EnemyUnit) => void;
+  onBossSummon?: (
+    boss: EnemyUnit,
+    units: Array<{ archetype: EnemyArchetype; count: number }>,
+    bannerText?: string
+  ) => void;
+  onBossBanner?: (text: string, duration?: number) => void;
+}
 
 interface EnemyProjectile {
   active: boolean;
@@ -222,6 +233,17 @@ interface ArmorPlates {
   capacityApplied: number;
 }
 
+export type BossSubState =
+  | 'none'
+  | 'charge_telegraph'
+  | 'charging'
+  | 'stunned'
+  | 'smoke_reposition'
+  | 'sweep_telegraph'
+  | 'sweeping'
+  | 'lunge_windup'
+  | 'lunging';
+
 export interface EnemyUnit {
   id: number;
   alive: boolean;
@@ -240,6 +262,26 @@ export interface EnemyUnit {
   archetype: EnemyArchetype;
   weapon: WeaponId;
   subArea: EnemySpawn['subArea'];
+  bossKind?: BossKind;
+  isSquadLeader: boolean;
+  bossPhase: number;
+  bossEnraged: boolean;
+  bossAbilityTimer: number;
+  bossSubState: BossSubState;
+  bossSubTimer: number;
+  bossDirX: number;
+  bossDirZ: number;
+  bossTargetX: number;
+  bossTargetZ: number;
+  bossSweepStartYaw: number;
+  bossSweepEndYaw: number;
+  bossSweepProgress: number;
+  bossSweepShotAccum: number;
+  bossChargeHitPlayer: boolean;
+  bossShieldBroken: boolean;
+  bossSmokeCount: number;
+  bossFinalKneel: boolean;
+  collisionRadius: number;
 
   // Flinch / stagger / cryo / finisher / archetype combat state
   staggerTimer: number;
@@ -367,6 +409,11 @@ export interface EnemyUnit {
   laserMat: THREE.MeshBasicMaterial | null;
   shieldGroup: THREE.Group | null;
   shieldMat: THREE.MeshLambertMaterial | null;
+  bossTelegraphMesh: THREE.Mesh | null;
+  bossTelegraphMat: THREE.MeshBasicMaterial | null;
+  leaderBeaconMat: THREE.MeshBasicMaterial | null;
+  bossCrestMesh: THREE.Mesh | null;
+  bossPauldronMesh: THREE.Mesh | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
   armor: ArmorPlates | null;
@@ -441,6 +488,11 @@ export class EnemyManager {
   private readonly shieldGeo: THREE.BoxGeometry;
   private readonly shieldSlitGeo: THREE.BoxGeometry;
   private readonly grenadierPackGeo: THREE.BoxGeometry;
+  private readonly chargeStripGeo: THREE.PlaneGeometry;
+  private readonly leaderAntennaGeo: THREE.CylinderGeometry;
+  private readonly leaderBeaconGeo: THREE.OctahedronGeometry;
+  private readonly bossCrestGeo: THREE.BoxGeometry;
+  private readonly bossPauldronGeo: THREE.BoxGeometry;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly iceMat: THREE.MeshLambertMaterial;
   private readonly flashMat: THREE.MeshBasicMaterial;
@@ -453,6 +505,7 @@ export class EnemyManager {
   // Reusable zero-allocation scratch containers
   private readonly frostColor = new THREE.Color(0x9be3f7);
   private readonly finishableEmissive = new THREE.Color(0xb84a14);
+  private readonly enrageEmissive = new THREE.Color(0xc21e1e);
   private readonly corpseColor = new THREE.Color(0x25292d);
   private readonly shieldHeatCold = new THREE.Color(0x000000);
   private readonly shieldHeatMid = new THREE.Color(0x7a1c08);
@@ -461,6 +514,13 @@ export class EnemyManager {
   private readonly queryScratch: ColliderBox[] = [];
   private readonly squadScratch: EnemyUnit[] = [];
   private readonly pierceScratch: EnemyRayHit[] = [];
+  private readonly leaderPositions: Array<{ x: number; z: number }> = [];
+  private readonly pendingSummons: Array<{
+    boss: EnemyUnit;
+    units: Array<{ archetype: EnemyArchetype; count: number }>;
+    bannerText?: string;
+  }> = [];
+  private callbacks: EnemyManagerCallbacks = {};
   private readonly speedScratch = { sprint: 0, tactical: 0 };
   private readonly enemyOwnLowIds = new Set<number>();
   private readonly tmpMuzzlePos = new THREE.Vector3();
@@ -554,6 +614,12 @@ export class EnemyManager {
     this.shieldGeo = this.trackGeo(new THREE.BoxGeometry(0.84, 1.26, 0.08));
     this.shieldSlitGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.09, 0.095));
     this.grenadierPackGeo = this.trackGeo(new THREE.BoxGeometry(0.4, 0.44, 0.22));
+    this.chargeStripGeo = this.trackGeo(new THREE.PlaneGeometry(1.55, 1));
+    this.chargeStripGeo.rotateX(-Math.PI * 0.5);
+    this.leaderAntennaGeo = this.trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 0.68, 6));
+    this.leaderBeaconGeo = this.trackGeo(new THREE.OctahedronGeometry(0.115, 0));
+    this.bossCrestGeo = this.trackGeo(new THREE.BoxGeometry(0.15, 0.24, 0.36));
+    this.bossPauldronGeo = this.trackGeo(new THREE.BoxGeometry(0.7, 0.2, 0.38));
 
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
@@ -652,6 +718,10 @@ export class EnemyManager {
     }
   }
 
+  setCallbacks(cbs: EnemyManagerCallbacks): void {
+    this.callbacks = cbs;
+  }
+
   clearCallouts(): void {
     for (let i = 0; i < this.callouts.length; i++) {
       this.callouts[i].active = false;
@@ -659,6 +729,7 @@ export class EnemyManager {
       this.callouts[i].age = 0;
     }
     this.squadCalloutCooldown = 0;
+    this.pendingSummons.length = 0;
     for (let i = 0; i < this.projectiles.length; i++) {
       this.projectiles[i].active = false;
     }
@@ -676,8 +747,24 @@ export class EnemyManager {
   private getTelegraphDuration(
     archetype: EnemyArchetype,
     _squadRole: SquadRole = 'support',
-    settings?: GameSettings
+    settings?: GameSettings,
+    bossKind?: BossKind,
+    bossEnraged = false
   ): number {
+    if (bossKind === 'twin_heavy') {
+      return Math.max(
+        0.14,
+        (settings?.heavyAimTime ?? DEFAULT_SETTINGS.heavyAimTime) * (bossEnraged ? 0.5 : 0.72)
+      );
+    }
+    if (bossKind === 'budelis') {
+      return Math.max(
+        0.16,
+        (settings?.heavyAimTime ?? DEFAULT_SETTINGS.heavyAimTime) * (bossEnraged ? 0.65 : 0.85)
+      );
+    }
+    if (bossKind === 'taranas') return 0.32;
+    if (bossKind === 'pirotechnikas') return 0.36;
     if (archetype === 'rusher') return 0.32;
     if (archetype === 'heavy') {
       return Math.max(0.15, settings?.heavyAimTime ?? DEFAULT_SETTINGS.heavyAimTime);
@@ -688,6 +775,35 @@ export class EnemyManager {
   }
 
   private getMoveSpeeds(e: EnemyUnit, settings: GameSettings): { sprint: number; tactical: number } {
+    if (e.bossKind === 'taranas') {
+      const spd = e.bossPhase >= 2 ? 4.1 : 2.35;
+      this.speedScratch.sprint = spd;
+      this.speedScratch.tactical = spd;
+      return this.speedScratch;
+    }
+    if (e.bossKind === 'twin_heavy') {
+      const spd = 2.55 * (e.bossEnraged ? 1.3 : 1.0);
+      this.speedScratch.sprint = spd;
+      this.speedScratch.tactical = spd;
+      return this.speedScratch;
+    }
+    if (e.bossKind === 'twin_grenadier') {
+      const mul = e.bossEnraged ? 1.3 : 1.0;
+      this.speedScratch.sprint = 2.8 * mul;
+      this.speedScratch.tactical = 2.25 * mul;
+      return this.speedScratch;
+    }
+    if (e.bossKind === 'pirotechnikas') {
+      this.speedScratch.sprint = 2.85;
+      this.speedScratch.tactical = 2.3;
+      return this.speedScratch;
+    }
+    if (e.bossKind === 'budelis') {
+      const spd = e.bossPhase >= 3 ? 4.6 : e.bossPhase === 2 ? 2.75 : 2.2;
+      this.speedScratch.sprint = spd;
+      this.speedScratch.tactical = spd;
+      return this.speedScratch;
+    }
     if (e.archetype === 'rusher') {
       this.speedScratch.sprint = settings.rusherSpeed;
       this.speedScratch.tactical = settings.rusherSpeed * 0.85;
@@ -744,16 +860,39 @@ export class EnemyManager {
   }
 
   private createEnemy(id: number, sp: EnemySpawn, settings?: GameSettings): EnemyUnit {
+    const isBoss = Boolean(sp.bossKind);
+    const isLeader = Boolean(sp.isSquadLeader);
+    const effectiveArmored =
+      sp.armored ||
+      sp.bossKind === 'twin_heavy' ||
+      sp.bossKind === 'pirotechnikas' ||
+      sp.bossKind === 'budelis';
+
     const root = new THREE.Group();
     root.position.set(sp.x, 0, sp.z);
     root.rotation.y = sp.yaw;
 
     const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
     shadowMesh.position.y = 0.02;
+    if (isBoss) {
+      shadowMesh.scale.setScalar(1.38);
+    }
     root.add(shadowMesh);
 
     const bodyPivot = new THREE.Group();
-    if (sp.archetype === 'heavy') {
+    if (sp.bossKind === 'taranas') {
+      bodyPivot.scale.set(1.44, 1.4, 1.44);
+    } else if (sp.bossKind === 'twin_heavy') {
+      bodyPivot.scale.set(1.36, 1.35, 1.36);
+    } else if (sp.bossKind === 'twin_grenadier') {
+      bodyPivot.scale.set(1.35, 1.34, 1.35);
+    } else if (sp.bossKind === 'pirotechnikas') {
+      bodyPivot.scale.set(1.46, 1.44, 1.46);
+    } else if (sp.bossKind === 'budelis') {
+      bodyPivot.scale.set(1.54, 1.52, 1.54);
+    } else if (isLeader) {
+      bodyPivot.scale.set(1.12, 1.12, 1.12);
+    } else if (sp.archetype === 'heavy') {
       bodyPivot.scale.set(1.26, 1.2, 1.26);
     }
     root.add(bodyPivot);
@@ -768,30 +907,59 @@ export class EnemyManager {
     };
 
     const pantsColor =
-      sp.archetype === 'heavy'
-        ? 0x343a3d
-        : sp.archetype === 'rusher'
-          ? 0x3c3431
-          : sp.archetype === 'shield'
-            ? 0x2b3036
-            : sp.archetype === 'grenadier'
-              ? 0x3b3b34
-              : 0x453e37;
+      sp.bossKind === 'taranas'
+        ? 0x252226
+        : sp.bossKind === 'twin_heavy'
+          ? 0x3b262a
+          : sp.bossKind === 'twin_grenadier'
+            ? 0x463222
+            : sp.bossKind === 'pirotechnikas'
+              ? 0x343127
+              : sp.bossKind === 'budelis'
+                ? 0x1b1f24
+                : sp.archetype === 'heavy'
+                  ? 0x343a3d
+                  : sp.archetype === 'rusher'
+                    ? 0x3c3431
+                    : sp.archetype === 'shield'
+                      ? 0x2b3036
+                      : sp.archetype === 'grenadier'
+                        ? 0x3b3b34
+                        : 0x453e37;
     const jacketColor =
-      sp.archetype === 'heavy'
-        ? 0x3b4744
-        : sp.archetype === 'rusher'
-          ? 0x7e4239
-          : sp.archetype === 'shield'
-            ? 0x2f373f
-            : sp.archetype === 'grenadier'
-              ? 0x575640
-              : sp.weapon === 'rifle'
-                ? 0x5c4738
-                : 0x4e5246;
+      sp.bossKind === 'taranas'
+        ? 0x3d282c
+        : sp.bossKind === 'twin_heavy'
+          ? 0x4e2d32
+          : sp.bossKind === 'twin_grenadier'
+            ? 0x61442c
+            : sp.bossKind === 'pirotechnikas'
+              ? 0x3f3c2e
+              : sp.bossKind === 'budelis'
+                ? 0x242a30
+                : isLeader
+                  ? 0x555c44
+                  : sp.archetype === 'heavy'
+                    ? 0x3b4744
+                    : sp.archetype === 'rusher'
+                      ? 0x7e4239
+                      : sp.archetype === 'shield'
+                        ? 0x2f373f
+                        : sp.archetype === 'grenadier'
+                          ? 0x575640
+                          : sp.weapon === 'rifle'
+                            ? 0x5c4738
+                            : 0x4e5246;
     const skinColor = 0xc5a38c;
     const gunColor = 0x24282c;
-    const armorColor = 0x626c70;
+    const armorColor =
+      sp.bossKind === 'twin_heavy'
+        ? 0x6b3e42
+        : sp.bossKind === 'pirotechnikas'
+          ? 0x6c6548
+          : sp.bossKind === 'budelis'
+            ? 0x5b646d
+            : 0x626c70;
 
     const legMat = makeMat(pantsColor);
     const torsoMat = makeMat(jacketColor);
@@ -861,7 +1029,7 @@ export class EnemyManager {
     const headMesh = new THREE.Mesh(this.headGeo, headMat);
     headMesh.position.set(0, 0.19, 0.01);
     headGroup.add(neckMesh, headMesh);
-    if (!sp.armored && sp.archetype !== 'rusher') {
+    if (!effectiveArmored && sp.archetype !== 'rusher') {
       const hairCap = new THREE.Mesh(this.hairCapGeo, gunMat);
       hairCap.position.set(0, 0.255, -0.01);
       headGroup.add(hairCap);
@@ -993,30 +1161,77 @@ export class EnemyManager {
       hoodMesh.position.set(0, 0.22, -0.01);
       headGroup.add(hoodMesh);
     } else if (sp.archetype === 'heavy') {
-      const packMesh = new THREE.Mesh(this.heavyPackGeo, makeMat(0x23292d));
+      const packMesh = new THREE.Mesh(
+        this.heavyPackGeo,
+        makeMat(sp.bossKind === 'budelis' ? 0x1a1e24 : 0x23292d)
+      );
       packMesh.position.set(0, 0.35, -0.25);
       torsoGroup.add(packMesh);
     } else if (sp.archetype === 'grenadier') {
-      const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(0x9e884d));
-      packMesh.position.set(0, 0.34, -0.23);
+      const packColor =
+        sp.bossKind === 'pirotechnikas'
+          ? 0xf5a824
+          : sp.bossKind === 'twin_grenadier'
+            ? 0xd6892f
+            : 0x9e884d;
+      const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(packColor));
+      if (sp.bossKind === 'pirotechnikas') {
+        packMesh.scale.set(1.5, 1.48, 1.6);
+        packMesh.position.set(0, 0.36, -0.28);
+      } else {
+        packMesh.position.set(0, 0.34, -0.23);
+      }
       torsoGroup.add(packMesh);
+    }
+
+    let leaderBeaconMat: THREE.MeshBasicMaterial | null = null;
+    if (isLeader) {
+      const antennaMesh = new THREE.Mesh(this.leaderAntennaGeo, gunMat);
+      antennaMesh.position.set(0.24, 0.72, -0.06);
+      torsoGroup.add(antennaMesh);
+      leaderBeaconMat = new THREE.MeshBasicMaterial({ color: 0xffd54a });
+      const beaconMesh = new THREE.Mesh(this.leaderBeaconGeo, leaderBeaconMat);
+      beaconMesh.position.set(0.24, 1.08, -0.06);
+      torsoGroup.add(beaconMesh);
     }
 
     let shieldGroup: THREE.Group | null = null;
     let shieldMat: THREE.MeshLambertMaterial | null = null;
+    let bossTelegraphMesh: THREE.Mesh | null = null;
+    let bossTelegraphMat: THREE.MeshBasicMaterial | null = null;
     if (sp.archetype === 'shield') {
       shieldGroup = new THREE.Group();
       shieldGroup.position.set(0.1, 0.42, 0.44);
-      shieldMat = new THREE.MeshLambertMaterial({ color: 0x22272d });
+      shieldMat = new THREE.MeshLambertMaterial({
+        color: sp.bossKind === 'taranas' ? 0x2b2226 : 0x22272d
+      });
       const shieldBody = new THREE.Mesh(this.shieldGeo, shieldMat);
-      const shieldSlit = new THREE.Mesh(this.shieldSlitGeo, makeMat(0xa4b8c4));
+      const shieldSlit = new THREE.Mesh(
+        this.shieldSlitGeo,
+        makeMat(sp.bossKind === 'taranas' ? 0xff6c42 : 0xa4b8c4)
+      );
       shieldSlit.position.set(0, 0.36, 0);
       shieldGroup.add(shieldBody, shieldSlit);
+      if (sp.bossKind === 'taranas') {
+        shieldGroup.scale.set(1.42, 1.24, 1.35);
+        bossTelegraphMat = new THREE.MeshBasicMaterial({
+          color: 0xff3028,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        });
+        bossTelegraphMesh = new THREE.Mesh(this.chargeStripGeo, bossTelegraphMat);
+        bossTelegraphMesh.visible = false;
+        this.group.add(bossTelegraphMesh);
+      }
       torsoGroup.add(shieldGroup);
     }
 
     let armor: ArmorPlates | null = null;
-    if (sp.armored) {
+    let bossCrestMesh: THREE.Mesh | null = null;
+    let bossPauldronMesh: THREE.Mesh | null = null;
+    if (effectiveArmored) {
       const armorMat = makeMat(armorColor);
       const chest = new THREE.Mesh(this.chestPlateGeo, armorMat);
       chest.position.set(0, 0.36, 0.01);
@@ -1034,7 +1249,25 @@ export class EnemyManager {
       helmet.position.set(0, 0.24, 0);
       headGroup.add(helmet);
 
-      const armorCap = Math.max(40, settings?.heavyArmorCapacity ?? DEFAULT_SETTINGS.heavyArmorCapacity);
+      if (sp.bossKind === 'budelis') {
+        bossPauldronMesh = new THREE.Mesh(this.bossPauldronGeo, armorMat);
+        bossPauldronMesh.position.set(0, 0.56, 0);
+        torsoGroup.add(bossPauldronMesh);
+
+        bossCrestMesh = new THREE.Mesh(this.bossCrestGeo, makeMat(0x8e332c));
+        bossCrestMesh.position.set(0, 0.36, 0);
+        headGroup.add(bossCrestMesh);
+      }
+
+      const baseArmorCap = Math.max(40, settings?.heavyArmorCapacity ?? DEFAULT_SETTINGS.heavyArmorCapacity);
+      const armorCap =
+        sp.bossKind === 'budelis'
+          ? Math.round(baseArmorCap * 2.2)
+          : sp.bossKind === 'twin_heavy'
+            ? Math.round(baseArmorCap * 1.15)
+            : sp.bossKind === 'pirotechnikas'
+              ? Math.round(baseArmorCap * 0.9)
+              : baseArmorCap;
       const chestHp = Math.round(armorCap * 0.4);
       const helmetHp = Math.round(armorCap * 0.24);
       const leftHp = Math.round(armorCap * 0.18);
@@ -1069,33 +1302,60 @@ export class EnemyManager {
     this.group.add(root);
 
     const baseHp =
-      sp.archetype === 'heavy'
-        ? 165
-        : sp.archetype === 'shield'
-          ? 115
-          : sp.archetype === 'grenadier'
-            ? 92
-            : sp.archetype === 'rusher'
-              ? Math.max(1, Math.round(settings?.rusherHp ?? DEFAULT_SETTINGS.rusherHp))
-              : 58;
+      sp.bossKind === 'taranas'
+        ? 780
+        : sp.bossKind === 'twin_heavy'
+          ? 460
+          : sp.bossKind === 'twin_grenadier'
+            ? 420
+            : sp.bossKind === 'pirotechnikas'
+              ? 1150
+              : sp.bossKind === 'budelis'
+                ? 1750
+                : isLeader
+                  ? 110
+                  : sp.archetype === 'heavy'
+                    ? 165
+                    : sp.archetype === 'shield'
+                      ? 115
+                      : sp.archetype === 'grenadier'
+                        ? 92
+                        : sp.archetype === 'rusher'
+                          ? Math.max(1, Math.round(settings?.rusherHp ?? DEFAULT_SETTINGS.rusherHp))
+                          : 58;
     const baseCourage =
-      (sp.archetype === 'heavy' || sp.archetype === 'shield'
+      (isBoss || sp.archetype === 'heavy' || sp.archetype === 'shield'
         ? 1.25
         : sp.archetype === 'rusher'
           ? 1.18
-          : 0.88) +
+          : isLeader
+            ? 1.1
+            : 0.88) +
       ((id % 5) - 2) * 0.06;
     const maxAmmo =
-      sp.archetype === 'heavy'
-        ? 15
-        : sp.archetype === 'shield'
-          ? 8
-          : sp.weapon === 'rifle'
-            ? 10
-            : 6;
-    const aimTelegraphDuration = this.getTelegraphDuration(sp.archetype, 'support', settings);
+      sp.bossKind === 'budelis'
+        ? 40
+        : sp.bossKind === 'twin_heavy'
+          ? 24
+          : sp.bossKind === 'taranas'
+            ? 12
+            : sp.archetype === 'heavy'
+              ? 15
+              : sp.archetype === 'shield'
+                ? 8
+                : sp.weapon === 'rifle'
+                  ? 10
+                  : 6;
+    const aimTelegraphDuration = this.getTelegraphDuration(
+      sp.archetype,
+      'support',
+      settings,
+      sp.bossKind,
+      false
+    );
     const flankSign = id % 2 === 0 ? 1 : -1;
     const rusherFlankOffset = flankSign * (2.2 + ((id * 1.37) % 1) * 2.6);
+    const collisionRadius = isBoss ? 0.62 : sp.archetype === 'shield' ? 0.48 : 0.44;
 
     return {
       id,
@@ -1111,10 +1371,31 @@ export class EnemyManager {
       yaw: sp.yaw,
       hp: baseHp,
       maxHp: baseHp,
-      armored: sp.armored,
+      armored: effectiveArmored,
       archetype: sp.archetype,
       weapon: sp.weapon,
       subArea: sp.subArea,
+      bossKind: sp.bossKind,
+      isSquadLeader: isLeader,
+      bossPhase: 1,
+      bossEnraged: false,
+      bossAbilityTimer:
+        sp.bossKind === 'taranas' ? 3.0 : sp.bossKind === 'budelis' ? 2.2 : 1.5,
+      bossSubState: 'none',
+      bossSubTimer: 0,
+      bossDirX: Math.sin(sp.yaw),
+      bossDirZ: Math.cos(sp.yaw),
+      bossTargetX: sp.x,
+      bossTargetZ: sp.z,
+      bossSweepStartYaw: sp.yaw,
+      bossSweepEndYaw: sp.yaw,
+      bossSweepProgress: 0,
+      bossSweepShotAccum: 0,
+      bossChargeHitPlayer: false,
+      bossShieldBroken: false,
+      bossSmokeCount: 0,
+      bossFinalKneel: false,
+      collisionRadius,
       staggerTimer: 0,
       stumbleVelX: 0,
       stumbleVelZ: 0,
@@ -1144,7 +1425,7 @@ export class EnemyManager {
       shieldHeatFrac: 0,
       shieldSmokeAccum: 0,
       rusherFlankOffset,
-      grenadeCooldown: 1.4 + (id % 3) * 0.6,
+      grenadeCooldown: sp.bossKind === 'pirotechnikas' ? 1.8 : 1.4 + (id % 3) * 0.6,
       alerted: false,
       aiState: 'ambient_pause',
       aiThinkTimer: 0.05 + (id % 5) * 0.07,
@@ -1225,6 +1506,11 @@ export class EnemyManager {
       laserMat,
       shieldGroup,
       shieldMat,
+      bossTelegraphMesh,
+      bossTelegraphMat,
+      leaderBeaconMat,
+      bossCrestMesh,
+      bossPauldronMesh,
       iceOverlay,
       shadowMesh,
       armor,
@@ -1348,11 +1634,11 @@ export class EnemyManager {
     out: EnemyRayHit[]
   ): number {
     let count = 0;
-    const radius = 0.52;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.alive) continue;
+      const radius = e.bossKind ? 0.74 : 0.52;
       const fx = e.x - ox;
       const fz = e.z - oz;
       const proj = fx * dx + fz * dz;
@@ -1417,11 +1703,11 @@ export class EnemyManager {
     const rSq = radius * radius;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (!e.alive) continue;
+      if (!e.alive || e.bossFinalKneel) continue;
       const dx = e.x - cx;
       const dz = e.z - cz;
       if (dx * dx + dz * dz <= rSq) {
-        e.freezeTimer = 5.5;
+        e.freezeTimer = e.bossKind ? 1.6 : 5.5;
         e.aimGlintActive = false;
         e.aimGlintMesh.visible = false;
         this.alertEnemy(e, cx, cz);
@@ -1441,7 +1727,13 @@ export class EnemyManager {
     e.planted = false;
     e.aiThinkTimer = 0.02 + (e.id % 4) * 0.03;
     e.stateTimer = 2.6;
-    e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole);
+    e.aimTelegraphDuration = this.getTelegraphDuration(
+      e.archetype,
+      e.squadRole,
+      undefined,
+      e.bossKind,
+      e.bossEnraged
+    );
     e.aimTelegraphTimer = e.aimTelegraphDuration;
     e.hasAimLock = false;
     e.isOpeningShot = true;
@@ -1503,7 +1795,16 @@ export class EnemyManager {
       if (!e.alerted) {
         this.alertEnemy(e, ox, oz);
       }
-      if (e.archetype === 'rusher' || e.archetype === 'shield' || e.archetype === 'heavy' || e.finishable) continue;
+      if (
+        e.archetype === 'rusher' ||
+        e.archetype === 'shield' ||
+        e.archetype === 'heavy' ||
+        e.bossKind === 'pirotechnikas' ||
+        (e.bossKind === 'twin_grenadier' && e.bossEnraged) ||
+        e.finishable
+      ) {
+        continue;
+      }
       const wasSuppressed = e.suppression > 0.25;
       const effCourage = e.baseCourage * courageSetting;
       const spike = 1.1 + Math.random() * 0.4;
@@ -1513,7 +1814,13 @@ export class EnemyManager {
       e.heavyAimLocked = false;
       e.aimGlintActive = false;
       e.burstLeft = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+      e.aimTelegraphDuration = this.getTelegraphDuration(
+        e.archetype,
+        e.squadRole,
+        settings,
+        e.bossKind,
+        e.bossEnraged
+      );
       e.aimTelegraphTimer = e.aimTelegraphDuration;
 
       if (allowCover && e.archetype !== 'grenadier') {
@@ -1549,7 +1856,13 @@ export class EnemyManager {
         if (!e.alerted) {
           this.alertEnemy(e, ax, az);
         }
-        if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy' && !e.finishable) {
+        if (
+          !e.bossKind &&
+          e.archetype !== 'rusher' &&
+          e.archetype !== 'shield' &&
+          e.archetype !== 'heavy' &&
+          !e.finishable
+        ) {
           const effCourage = e.baseCourage * courageSetting;
           e.morale = Math.max(0.05, e.morale - 0.24 / effCourage);
           e.suppression = Math.min(1.6, e.suppression + 0.3 / Math.max(0.5, effCourage));
@@ -1567,11 +1880,90 @@ export class EnemyManager {
     }
   }
 
-  private finalizeEnemyDeath(e: EnemyUnit): void {
+  private shatterBudelisArmor(e: EnemyUnit, shatterAll: boolean, fx: FxPoolManager): void {
+    const a = e.armor;
+    if (a) {
+      if (a.leftHp > 0) {
+        a.leftHp = 0;
+        a.leftShoulder.visible = false;
+        fx.spawnShardBurst(e.x, 1.45, e.z, -1, 0.2, 10, 0x758086, 1.3);
+      }
+      if (a.rightHp > 0) {
+        a.rightHp = 0;
+        a.rightShoulder.visible = false;
+        fx.spawnShardBurst(e.x, 1.45, e.z, 1, 0.2, 10, 0x758086, 1.3);
+      }
+      if (shatterAll) {
+        if (a.chestHp > 0) {
+          a.chestHp = 0;
+          a.chest.visible = false;
+          fx.spawnShardBurst(e.x, 1.25, e.z, 0, 1, 14, 0xff8c42, 1.4);
+        }
+        if (a.helmetHp > 0) {
+          a.helmetHp = 0;
+          a.helmet.visible = false;
+          fx.spawnShardBurst(e.x, 1.85, e.z, 0, -1, 10, 0x758086, 1.3);
+        }
+      }
+    }
+    if (e.bossPauldronMesh && e.bossPauldronMesh.visible) {
+      e.bossPauldronMesh.visible = false;
+      fx.spawnShardBurst(e.x, 1.55, e.z, 0, 1, 10, 0x758086, 1.25);
+    }
+    if (shatterAll && e.bossCrestMesh && e.bossCrestMesh.visible) {
+      e.bossCrestMesh.visible = false;
+    }
+    fx.spawnBlastRing(e.x, e.z, shatterAll ? 3.4 : 2.6, shatterAll ? 0xff4e24 : 0xf2a64d, 0.45);
+  }
+
+  private enforceBudelisFinalKneel(e: EnemyUnit, fx: FxPoolManager): boolean {
+    if (e.bossKind !== 'budelis') return false;
+    const kneelHp = Math.max(1, Math.round(e.maxHp * 0.05));
+    if (e.bossFinalKneel) {
+      e.hp = Math.max(1, e.hp);
+      return true;
+    }
+    if (e.hp <= kneelHp) {
+      e.bossPhase = 3;
+      this.shatterBudelisArmor(e, true, fx);
+      e.hp = kneelHp;
+      e.bossFinalKneel = true;
+      e.finishable = true;
+      e.finishableTimer = 99;
+      e.bossSubState = 'none';
+      e.bossSubTimer = 0;
+      e.heavyAimLocked = false;
+      e.burstLeft = 0;
+      e.vx = 0;
+      e.vz = 0;
+      e.aimGlintActive = false;
+      e.aimGlintMesh.visible = false;
+      if (e.laserMesh) e.laserMesh.visible = false;
+      fx.spawnBlastRing(e.x, e.z, 3.2, 0xff9a3c, 0.55);
+      this.callbacks.onBossBanner?.('ROTUŠĖS BUDELIS BROKEN · PRESS [E] TO EXECUTE!', 5.0);
+      return true;
+    }
+    return false;
+  }
+
+  clearNonBossLiving(fx: FxPoolManager): void {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive || e.bossKind) continue;
+      e.hp = 0;
+      this.finalizeEnemyDeath(e, true);
+      fx.spawnShardBurst(e.x, 1.0, e.z, 0, 1, 8, 0x8a959c, 1.1);
+    }
+  }
+
+  private finalizeEnemyDeath(e: EnemyUnit, suppressCallback = false): void {
     e.alive = false;
     e.finishable = false;
     e.finishableTimer = 0;
     e.executionLocked = false;
+    e.bossFinalKneel = false;
+    e.bossSubState = 'none';
+    e.bossSubTimer = 0;
     e.shieldStaggerTimer = 0;
     e.shieldHeat = 0;
     e.shieldHitDelay = 0;
@@ -1582,6 +1974,9 @@ export class EnemyManager {
     e.shieldSmokeAccum = 0;
     if (e.shieldMat) {
       e.shieldMat.emissive.setHex(0x000000);
+    }
+    if (e.bossTelegraphMesh) {
+      e.bossTelegraphMesh.visible = false;
     }
     e.meleeWindupTimer = 0;
     e.meleeLungeTimer = 0;
@@ -1608,6 +2003,27 @@ export class EnemyManager {
       e.bodyMats[m].color.setHex(e.baseColors[m]);
       e.bodyMats[m].emissive.setHex(0x000000);
     }
+
+    if (!suppressCallback) {
+      if (e.bossKind === 'twin_heavy' || e.bossKind === 'twin_grenadier') {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const o = this.enemies[i];
+          if (
+            o.alive &&
+            o.id !== e.id &&
+            (o.bossKind === 'twin_heavy' || o.bossKind === 'twin_grenadier')
+          ) {
+            o.bossEnraged = true;
+            o.bossPhase = 2;
+            o.suppression = 0;
+            o.fireCooldown = Math.min(o.fireCooldown, 0.2);
+            o.grenadeCooldown = Math.min(o.grenadeCooldown, 0.45);
+            this.callbacks.onBossBanner?.('DVYNIAI · SURVIVOR ENRAGED!', 3.2);
+          }
+        }
+      }
+      this.callbacks.onEnemyKilled?.(e);
+    }
   }
 
   findFinisherTarget(
@@ -1616,14 +2032,15 @@ export class EnemyManager {
     maxRange = 4.0
   ): { id: number; x: number; z: number; isElite: boolean } | null {
     let best: EnemyUnit | null = null;
-    let bestDistSq = maxRange * maxRange;
+    let bestDistSq = Infinity;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.alive || !e.finishable) continue;
+      const effRange = e.bossKind ? Math.max(maxRange, 4.6) : maxRange;
       const dx = e.x - playerX;
       const dz = e.z - playerZ;
       const dSq = dx * dx + dz * dz;
-      if (dSq <= bestDistSq) {
+      if (dSq <= effRange * effRange && dSq < bestDistSq) {
         bestDistSq = dSq;
         best = e;
       }
@@ -1677,13 +2094,14 @@ export class EnemyManager {
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings
-  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean; bossKind?: BossKind } {
     const best = enemyId >= 0 && enemyId < this.enemies.length ? this.enemies[enemyId] : null;
     if (!best || !best.alive || (!best.finishable && !best.executionLocked)) {
       return { executed: false, targetX: playerX, targetZ: playerZ, isElite: false };
     }
 
     const elite = isEliteArchetype(best.archetype);
+    const bossKind = best.bossKind;
     const targetX = best.x;
     const targetZ = best.z;
     const dx = targetX - playerX;
@@ -1692,6 +2110,7 @@ export class EnemyManager {
     const dirX = dist > 0.001 ? dx / dist : Math.sin(best.yaw);
     const dirZ = dist > 0.001 ? dz / dist : Math.cos(best.yaw);
 
+    best.bossFinalKneel = false;
     best.hp = 0;
     best.fallYaw = Math.atan2(dirX, dirZ);
     this.finalizeEnemyDeath(best);
@@ -1711,7 +2130,7 @@ export class EnemyManager {
 
     this.slideBody(best, dirX, dirZ, 0.72, spatialHash);
     this.onAllyCollapsed(best.x, best.z, settings);
-    return { executed: true, targetX, targetZ, isElite: elite };
+    return { executed: true, targetX, targetZ, isElite: elite, bossKind };
   }
 
   tryExecuteFinisher(
@@ -1720,7 +2139,7 @@ export class EnemyManager {
     spatialHash: SpatialHash,
     fx: FxPoolManager,
     settings: GameSettings
-  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean; bossKind?: BossKind } {
     const target = this.findFinisherTarget(playerX, playerZ, 4.0);
     if (!target) {
       return { executed: false, targetX: playerX, targetZ: playerZ, isElite: false };
@@ -1738,6 +2157,7 @@ export class EnemyManager {
     settings: GameSettings,
     fx: FxPoolManager
   ): void {
+    if (e.bossKind) return;
     e.shieldHeat = settings.shieldHeatCapacity;
     e.shieldHeatFrac = 1.0;
     e.shieldOverheated = true;
@@ -1773,10 +2193,15 @@ export class EnemyManager {
       return { effectiveDamage: 0, killed: false, shielded: false, armorBroke: false, isElite: elite };
     }
 
+    if (e.bossKind === 'budelis' && e.bossFinalKneel) {
+      fx.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0xffd884, 1.1);
+      return { effectiveDamage: 0, killed: false, shielded: true, armorBroke: false, isElite: true };
+    }
+
     this.alertEnemy(e, hitX - dirX * 4, hitZ - dirZ * 4);
     this.alertNearby(e.x, e.z, 15, hitX - dirX * 4, hitZ - dirZ * 4);
-    e.vx *= 0.08;
-    e.vz *= 0.08;
+    e.vx *= e.bossKind ? 0.65 : 0.08;
+    e.vz *= e.bossKind ? 0.65 : 0.08;
     e.hitFlashTimer = 0.11;
 
     const empowered = Boolean(options?.empowered);
@@ -1786,8 +2211,15 @@ export class EnemyManager {
     const flinchScale = settings.hitFlinchForce * impactScale;
 
     const isFrozen = e.freezeTimer > 0;
+    const isTaranas = e.bossKind === 'taranas';
     const bypassShield =
-      isFrozen || e.shieldOverheated || e.finishable || e.shieldStaggerTimer > 0 || empowered;
+      isFrozen ||
+      e.shieldOverheated ||
+      e.finishable ||
+      e.shieldStaggerTimer > 0 ||
+      empowered ||
+      e.bossShieldBroken ||
+      (isTaranas && e.bossSubState === 'stunned');
     if (e.archetype === 'shield' && !bypassShield) {
       const dot = dirX * Math.sin(e.yaw) + dirZ * Math.cos(e.yaw);
       if (dot < -0.35) {
@@ -1797,9 +2229,25 @@ export class EnemyManager {
         e.shieldHitDelay = 1.2;
         e.shoulderKick = Math.min(1.4, 0.45 * impactScale);
         e.shieldHeat += effDamageIn;
+        const shieldCap = isTaranas
+          ? settings.shieldHeatCapacity * 1.45
+          : settings.shieldHeatCapacity;
         let overheatedNow = false;
-        if (e.shieldHeat >= settings.shieldHeatCapacity) {
-          this.triggerShieldOverheat(e, hitX, hitY, hitZ, -dirX, -dirZ, settings, fx);
+        if (e.shieldHeat >= shieldCap) {
+          if (isTaranas) {
+            e.shieldHeat = 0;
+            e.shieldHeatFrac = 0;
+            e.shieldStaggerTimer = 2.0;
+            e.staggerTimer = Math.max(e.staggerTimer, 0.55);
+            e.flinchHunch = 0.85;
+            e.bossSubState = 'stunned';
+            e.bossSubTimer = 2.0;
+            if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+            fx.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, 12, 0xff9b4a, 1.25);
+            fx.spawnSmoke(e.x, 1.25, e.z, 0, 1.1, 0, 0.36, 0xbec6cc, 0.85, 1.2);
+          } else {
+            this.triggerShieldOverheat(e, hitX, hitY, hitZ, -dirX, -dirZ, settings, fx);
+          }
           overheatedNow = true;
         }
         return {
@@ -1876,12 +2324,26 @@ export class EnemyManager {
     const hasRemainingArmor = e.armor
       ? e.armor.chestHp > 0 || e.armor.leftHp > 0 || e.armor.rightHp > 0 || e.armor.helmetHp > 0
       : false;
-    const effectiveDamage = isFrozen
+    let effectiveDamage = isFrozen
       ? effDamageIn * 2.15
       : plateHit
         ? effDamageIn * (e.archetype === 'heavy' ? 0.25 : 0.58)
         : effDamageIn;
+    if (isTaranas && e.bossSubState === 'stunned') {
+      effectiveDamage *= 1.35;
+    }
     e.hp -= effectiveDamage;
+
+    if (this.enforceBudelisFinalKneel(e, fx)) {
+      fx.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 8, 0xffaa44, 1.2);
+      return {
+        effectiveDamage,
+        killed: false,
+        shielded: false,
+        armorBroke: true,
+        isElite: true
+      };
+    }
 
     // Interrupt mid-air Breacher lunges on high knockback / empowered hits
     if (e.archetype === 'rusher' && (knockback >= 1.0 || empowered)) {
@@ -1890,9 +2352,15 @@ export class EnemyManager {
       e.meleeCooldown = Math.max(e.meleeCooldown, 0.65);
     }
 
-    // Morale & Suppression timer spike (1.1 - 1.6s) for cover-using ranged units (Heavy is immune)
+    // Morale & Suppression timer spike (1.1 - 1.6s) for cover-using ranged units (Heavy/Bosses immune)
+    const suppressImmune =
+      e.archetype === 'rusher' ||
+      e.archetype === 'shield' ||
+      e.archetype === 'heavy' ||
+      e.bossKind === 'pirotechnikas' ||
+      (e.bossKind === 'twin_grenadier' && e.bossEnraged);
     const wasSuppressed = e.suppression > 0.25;
-    if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy') {
+    if (!suppressImmune) {
       const hitSpike = plateBroke
         ? 1.35 + Math.random() * 0.25
         : plateHit
@@ -1921,7 +2389,7 @@ export class EnemyManager {
       this.finalizeEnemyDeath(e);
 
       const deathSlide =
-        !elite && (options?.shotgunOrBlast || knockback >= 1.0)
+        !elite && !e.bossKind && (options?.shotgunOrBlast || knockback >= 1.0)
           ? (1.6 + Math.random() * 0.8) * Math.min(1.6, impactScale)
           : 0.45 * flinchScale;
       this.slideBody(e, dirX, dirZ, deathSlide, spatialHash);
@@ -1936,12 +2404,12 @@ export class EnemyManager {
       };
     }
 
-    // ONLY Elites can enter the [E] finishable state
+    // ONLY non-boss Elites can enter the [E] finishable state mid-fight
     const canFinish =
       e.archetype === 'heavy'
         ? (!hasRemainingArmor && (plateBroke || empowered)) || (!e.finishable && e.hp <= e.maxHp * 0.35)
         : chestBroke || empowered || (!e.finishable && e.hp <= e.maxHp * 0.32);
-    if (elite && canFinish) {
+    if (!e.bossKind && elite && canFinish) {
       e.finishable = true;
       e.finishableTimer = 4.5;
       e.meleeWindupTimer = 0;
@@ -1952,55 +2420,66 @@ export class EnemyManager {
       if (e.laserMesh) e.laserMesh.visible = false;
     }
 
-    if (empowered && elite && e.archetype === 'shield') {
+    if (!e.bossKind && empowered && elite && e.archetype === 'shield') {
       e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.3);
       e.shieldRecoil = 1.0;
       plateBroke = true;
     }
 
+    const bossKbScale = e.bossKind ? 0.18 : 1.0;
     if (plateHit) {
-      const pushDist = knockback * (e.archetype === 'heavy' ? 0.22 : 0.48) * flinchScale;
-      this.slideBody(e, dirX, dirZ, pushDist, spatialHash);
+      const pushDist = knockback * (e.archetype === 'heavy' ? 0.22 : 0.48) * flinchScale * bossKbScale;
+      if (pushDist > 0.01) {
+        this.slideBody(e, dirX, dirZ, pushDist, spatialHash);
+      }
 
-      e.staggerTimer = Math.max(
-        e.staggerTimer,
-        e.archetype === 'heavy' ? (empowered ? 0.25 : 0.12) : empowered ? 0.65 : 0.24
-      );
+      if (!e.bossKind) {
+        e.staggerTimer = Math.max(
+          e.staggerTimer,
+          e.archetype === 'heavy' ? (empowered ? 0.25 : 0.12) : empowered ? 0.65 : 0.24
+        );
+      }
       e.shoulderKick = Math.min(1.6, 1.0 * impactScale);
-      e.flinchTwist = twistSign * 0.52 * Math.min(2.0, flinchScale);
-      e.flinchHunch = 0.28 * Math.min(1.8, flinchScale);
+      e.flinchTwist = twistSign * 0.52 * Math.min(2.0, flinchScale) * (e.bossKind ? 0.45 : 1.0);
+      e.flinchHunch = 0.28 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.45 : 1.0);
       if (e.archetype === 'heavy') {
-        if (plateBroke) {
+        if (plateBroke && !e.bossKind) {
           e.fireCooldown = Math.max(e.fireCooldown, 0.14);
         }
-      } else {
+      } else if (!e.bossKind) {
         e.fireCooldown = Math.max(e.fireCooldown, 0.3);
       }
     } else {
-      const stumbleSpeed = knockback * (e.archetype === 'heavy' ? 2.6 : 5.2) * flinchScale;
+      const stumbleSpeed =
+        knockback * (e.archetype === 'heavy' ? 2.6 : 5.2) * flinchScale * bossKbScale;
       e.stumbleVelX = dirX * stumbleSpeed;
       e.stumbleVelZ = dirZ * stumbleSpeed;
-      e.staggerTimer = Math.max(
-        e.staggerTimer,
-        e.archetype === 'heavy' ? (empowered ? 0.35 : 0.18) : empowered && elite ? 0.75 : 0.34
-      );
-      e.flinchHunch = 0.95 * Math.min(1.8, flinchScale);
-      e.flinchTwist = twistSign * 0.85 * Math.min(2.0, flinchScale);
+      if (!e.bossKind) {
+        e.staggerTimer = Math.max(
+          e.staggerTimer,
+          e.archetype === 'heavy' ? (empowered ? 0.35 : 0.18) : empowered && elite ? 0.75 : 0.34
+        );
+      }
+      e.flinchHunch = 0.95 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.35 : 1.0);
+      e.flinchTwist = twistSign * 0.85 * Math.min(2.0, flinchScale) * (e.bossKind ? 0.4 : 1.0);
       e.shoulderKick = Math.min(1.5, 0.75 * impactScale);
-      e.fireCooldown = Math.max(e.fireCooldown, e.archetype === 'heavy' ? 0.14 : 0.4);
+      if (!e.bossKind) {
+        e.fireCooldown = Math.max(e.fireCooldown, e.archetype === 'heavy' ? 0.14 : 0.4);
+      }
     }
 
-    if (
-      e.archetype !== 'rusher' &&
-      e.archetype !== 'shield' &&
-      e.archetype !== 'heavy' &&
-      !e.finishable
-    ) {
+    if (!suppressImmune && !e.bossKind && !e.finishable) {
       e.hasAimLock = false;
       e.heavyAimLocked = false;
       e.aimGlintActive = false;
       e.burstLeft = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+      e.aimTelegraphDuration = this.getTelegraphDuration(
+        e.archetype,
+        e.squadRole,
+        settings,
+        e.bossKind,
+        e.bossEnraged
+      );
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
       if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
@@ -2067,11 +2546,15 @@ export class EnemyManager {
         continue;
       }
 
+      if (e.bossKind === 'budelis' && e.bossFinalKneel) {
+        continue;
+      }
+
       hitCount++;
       const elite = isEliteArchetype(e.archetype);
       this.alertEnemy(e, px, pz);
-      e.vx *= 0.08;
-      e.vz *= 0.08;
+      e.vx *= e.bossKind ? 0.6 : 0.08;
+      e.vz *= e.bossKind ? 0.6 : 0.08;
       e.hitFlashTimer = 0.11;
 
       if (e.archetype === 'rusher') {
@@ -2080,7 +2563,7 @@ export class EnemyManager {
         e.meleeCooldown = Math.max(e.meleeCooldown, 0.85);
       }
 
-      if (e.archetype === 'shield') {
+      if (e.archetype === 'shield' && !e.bossShieldBroken) {
         e.shieldHitDelay = 1.2;
         e.shieldRecoil = 1.0;
         e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 0.85);
@@ -2089,8 +2572,21 @@ export class EnemyManager {
         fx.triggerPointLight(e.x, 1.15, e.z, 0xffba5c, 4.4, 0.055);
         if (!e.shieldOverheated) {
           e.shieldHeat += 65;
-          if (e.shieldHeat >= settings.shieldHeatCapacity) {
-            this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+          const shieldCap =
+            e.bossKind === 'taranas'
+              ? settings.shieldHeatCapacity * 1.45
+              : settings.shieldHeatCapacity;
+          if (e.shieldHeat >= shieldCap) {
+            if (e.bossKind === 'taranas') {
+              e.shieldHeat = 0;
+              e.shieldHeatFrac = 0;
+              e.shieldStaggerTimer = 2.0;
+              e.bossSubState = 'stunned';
+              e.bossSubTimer = 2.0;
+              if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+            } else {
+              this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+            }
           }
         }
       }
@@ -2099,6 +2595,10 @@ export class EnemyManager {
       e.hp -= dmg;
       dealtDamage += dmg;
       fx.spawnChipBurst(e.x, 1.1, e.z, nx, nz, 6, 0xd8dcdf, 1.15);
+
+      if (this.enforceBudelisFinalKneel(e, fx)) {
+        continue;
+      }
 
       if (e.hp <= 0) {
         killCount++;
@@ -2110,14 +2610,19 @@ export class EnemyManager {
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
         const impactScale = settings.impactForceMul;
-        e.stumbleVelX = nx * 7.5 * Math.min(1.5, impactScale);
-        e.stumbleVelZ = nz * 7.5 * Math.min(1.5, impactScale);
-        e.staggerTimer = Math.max(e.staggerTimer, 0.55);
-        e.flinchHunch = 1.1;
-        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.65;
+        const bossKbScale = e.bossKind ? 0.25 : 1.0;
+        e.stumbleVelX = nx * 7.5 * Math.min(1.5, impactScale) * bossKbScale;
+        e.stumbleVelZ = nz * 7.5 * Math.min(1.5, impactScale) * bossKbScale;
+        if (!e.bossKind) {
+          e.staggerTimer = Math.max(e.staggerTimer, 0.55);
+        }
+        e.flinchHunch = 1.1 * (e.bossKind ? 0.4 : 1.0);
+        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.65 * (e.bossKind ? 0.4 : 1.0);
         e.shoulderKick = 0.85;
-        this.slideBody(e, nx, nz, 0.42, spatialHash);
-        if (elite && e.archetype !== 'shield' && !e.finishable && e.hp <= e.maxHp * 0.32) {
+        if (!e.bossKind) {
+          this.slideBody(e, nx, nz, 0.42, spatialHash);
+        }
+        if (!e.bossKind && elite && e.archetype !== 'shield' && !e.finishable && e.hp <= e.maxHp * 0.32) {
           e.finishable = true;
           e.finishableTimer = 4.5;
           e.aimGlintActive = false;
@@ -2162,6 +2667,10 @@ export class EnemyManager {
       const dz = e.z - cz;
       const dSq = dx * dx + dz * dz;
       if (dSq > rSq) continue;
+
+      if (e.bossKind === 'budelis' && e.bossFinalKneel) {
+        continue;
+      }
 
       hitCount++;
       const elite = isEliteArchetype(e.archetype);
@@ -2238,6 +2747,10 @@ export class EnemyManager {
 
       fx.spawnBloodSplatter(e.x, 1.05, e.z, nx, nz, e.hp <= 0 ? 1.6 : 1.1);
 
+      if (this.enforceBudelisFinalKneel(e, fx)) {
+        continue;
+      }
+
       if (e.hp <= 0) {
         killCount++;
         if (elite) eliteKillCount++;
@@ -2247,12 +2760,20 @@ export class EnemyManager {
         this.slideBody(e, nx, nz, pushDist, spatialHash);
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
-        if (e.archetype === 'shield') {
-          if (!e.shieldOverheated) {
-            this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+        if (e.archetype === 'shield' && !e.bossShieldBroken) {
+          if (e.bossKind === 'taranas') {
+            e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.4);
+            e.bossSubState = 'stunned';
+            e.bossSubTimer = Math.max(e.bossSubTimer, 1.4);
+            if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+            anyArmorBroke = true;
+          } else {
+            if (!e.shieldOverheated) {
+              this.triggerShieldOverheat(e, e.x, 1.15, e.z, nx, nz, settings, fx);
+            }
+            e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.0);
+            anyArmorBroke = true;
           }
-          e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 1.0);
-          anyArmorBroke = true;
         }
         const hasRemainingArmor = e.armor
           ? e.armor.chestHp > 0 || e.armor.leftHp > 0 || e.armor.rightHp > 0 || e.armor.helmetHp > 0
@@ -2261,8 +2782,8 @@ export class EnemyManager {
           e.archetype === 'heavy'
             ? (!hasRemainingArmor && (anyArmorBroke || fromFrag)) || (!e.finishable && e.hp <= e.maxHp * 0.35)
             : fromFrag || chestBroke || (!e.finishable && e.hp <= e.maxHp * 0.32);
-        // ONLY Elites become finishable
-        if (elite && e.archetype !== 'shield' && canFinishExpl) {
+        // ONLY non-boss Elites become finishable
+        if (!e.bossKind && elite && e.archetype !== 'shield' && canFinishExpl) {
           e.finishable = true;
           e.finishableTimer = 4.5;
           e.meleeWindupTimer = 0;
@@ -2274,22 +2795,37 @@ export class EnemyManager {
         }
         const effCourage = e.baseCourage * effCourageScale;
         const impactScale = settings.impactForceMul;
-        const kbSpeed = 8.5 * falloff * coverMul * flinchScale * impactScale;
+        const bossKbScale = e.bossKind ? 0.2 : 1.0;
+        const kbSpeed = 8.5 * falloff * coverMul * flinchScale * impactScale * bossKbScale;
         e.stumbleVelX = nx * kbSpeed;
         e.stumbleVelZ = nz * kbSpeed;
-        e.staggerTimer = Math.max(e.staggerTimer, 0.52);
-        e.flinchHunch = 1.25 * flinchScale;
-        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.75 * flinchScale;
+        if (!e.bossKind) {
+          e.staggerTimer = Math.max(e.staggerTimer, 0.52);
+        }
+        e.flinchHunch = 1.25 * flinchScale * (e.bossKind ? 0.4 : 1.0);
+        e.flinchTwist = (i % 2 === 0 ? 1 : -1) * 0.75 * flinchScale * (e.bossKind ? 0.4 : 1.0);
         e.shoulderKick = 0.8;
-        if (e.archetype === 'heavy' && !e.finishable) {
+        if (e.archetype === 'heavy' && !e.finishable && !e.bossKind) {
           e.hasAimLock = false;
           e.heavyAimLocked = false;
           e.aimGlintActive = false;
           e.burstLeft = 0;
-          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+          e.aimTelegraphDuration = this.getTelegraphDuration(
+            e.archetype,
+            e.squadRole,
+            settings,
+            e.bossKind,
+            e.bossEnraged
+          );
           e.aimTelegraphTimer = e.aimTelegraphDuration;
           e.fireCooldown = Math.max(e.fireCooldown, e.aimTelegraphDuration + 0.12);
-        } else if (e.archetype !== 'rusher' && e.archetype !== 'shield' && e.archetype !== 'heavy' && !e.finishable) {
+        } else if (
+          e.archetype !== 'rusher' &&
+          e.archetype !== 'shield' &&
+          e.archetype !== 'heavy' &&
+          !e.bossKind &&
+          !e.finishable
+        ) {
           e.suppression = 1.6;
           e.morale = Math.max(0.05, e.morale - 0.35 / effCourage);
           e.hasAimLock = false;
@@ -2297,7 +2833,13 @@ export class EnemyManager {
           e.aimGlintActive = false;
           e.burstLeft = 0;
           e.fireCooldown = Math.max(e.fireCooldown, 0.55);
-          e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+          e.aimTelegraphDuration = this.getTelegraphDuration(
+            e.archetype,
+            e.squadRole,
+            settings,
+            e.bossKind,
+            e.bossEnraged
+          );
           e.aimTelegraphTimer = e.aimTelegraphDuration;
           e.aiThinkTimer = Math.min(e.aiThinkTimer, 0.04);
           if (e.archetype !== 'grenadier' && this.getLivingCount() > 3) {
@@ -2735,7 +3277,8 @@ export class EnemyManager {
     dirZ: number,
     aimAng: number,
     spatialHash: SpatialHash,
-    settings: GameSettings
+    settings: GameSettings,
+    override?: { speed?: number; damage?: number; scale?: number; isHeavy?: boolean }
   ): void {
     let slot: EnemyProjectile | null = null;
     let oldestSlot = this.projectiles[0];
@@ -2759,17 +3302,73 @@ export class EnemyManager {
     slot.dirZ = dirZ;
     slot.yaw = aimAng;
     const baseProjSpeed =
-      e.archetype === 'heavy' ? 21.0 : e.archetype === 'shield' ? 11.5 : 12.5;
+      override?.speed ?? (e.archetype === 'heavy' ? 21.0 : e.archetype === 'shield' ? 11.5 : 12.5);
     slot.speed = baseProjSpeed * Math.max(0.25, settings.enemyProjectileSpeedMul);
-    slot.damage = e.archetype === 'heavy' ? 15 : 11;
-    slot.scale = e.archetype === 'heavy' ? 1.3 : 1.0;
-    slot.isHeavy = e.archetype === 'heavy';
+    slot.damage = override?.damage ?? (e.archetype === 'heavy' ? 15 : 11);
+    slot.scale = override?.scale ?? (e.archetype === 'heavy' ? 1.3 : 1.0);
+    slot.isHeavy = override?.isHeavy ?? (e.archetype === 'heavy');
     slot.suppressedPlayer = false;
     slot.shooterId = e.id;
     slot.life = 0;
     slot.maxLife = Math.min(5.0, 32.0 / Math.max(4.0, slot.speed));
     slot.ignoreLowIds.clear();
     spatialHash.collectAdjacentLowCoverIds(e.x, e.z, 1.55, slot.ignoreLowIds);
+  }
+
+  private spawnBossPelletBurst(
+    e: EnemyUnit,
+    centerYaw: number,
+    pelletCount: number,
+    halfSpreadRad: number,
+    speed: number,
+    damage: number,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings
+  ): void {
+    e.muzzleFlashTimer = 0.07;
+    e.shoulderKick = Math.max(e.shoulderKick, 0.55);
+    e.gunGroup.updateWorldMatrix(true, true);
+    e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+    const mx = this.tmpMuzzlePos.x;
+    const my = this.tmpMuzzlePos.y;
+    const mz = this.tmpMuzzlePos.z;
+
+    let spawnX = mx;
+    let spawnZ = mz;
+    const mdx = mx - e.x;
+    const mdz = mz - e.z;
+    const mDist = Math.hypot(mdx, mdz);
+    if (mDist > 0.05 && spatialHash.raycast2D(e.x, e.z, mdx / mDist, mdz / mDist, mDist, -1, true)) {
+      spawnX = e.x + Math.sin(centerYaw) * 0.35;
+      spawnZ = e.z + Math.cos(centerYaw) * 0.35;
+    }
+
+    for (let p = 0; p < pelletCount; p++) {
+      const frac = pelletCount > 1 ? p / (pelletCount - 1) - 0.5 : 0;
+      const ang = centerYaw + frac * halfSpreadRad * 2 + (Math.random() - 0.5) * 0.04;
+      const sx = Math.sin(ang);
+      const sz = Math.cos(ang);
+      this.spawnEnemyProjectile(e, spawnX, my, spawnZ, sx, sz, ang, spatialHash, settings, {
+        speed,
+        damage,
+        scale: 1.05,
+        isHeavy: false
+      });
+    }
+
+    fx.spawnSmoke(
+      mx,
+      my,
+      mz,
+      Math.sin(centerYaw) * 1.1,
+      0.38,
+      Math.cos(centerYaw) * 1.1,
+      0.24,
+      0xa2aab0,
+      0.55,
+      0.85
+    );
   }
 
   private fireEnemyShot(
@@ -2875,13 +3474,19 @@ export class EnemyManager {
     // Magazine empty -> seek cover / crouch and reload (Heavy/Shield stay aggressive)
     if (e.ammo <= 0) {
       e.reloading = true;
-      e.reloadTimer = e.reloadDuration;
+      e.reloadTimer = e.bossEnraged ? e.reloadDuration * 0.72 : e.reloadDuration;
       e.burstLeft = 0;
       e.hasAimLock = false;
       e.aimGlintActive = false;
       e.heavyAimLocked = false;
       e.telegraphLean = 0;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+      e.aimTelegraphDuration = this.getTelegraphDuration(
+        e.archetype,
+        e.squadRole,
+        settings,
+        e.bossKind,
+        e.bossEnraged
+      );
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       this.tryTriggerCallout(e, 'reload');
       if (e.archetype === 'shield' || e.archetype === 'heavy' || noCoverHunt) {
@@ -2889,16 +3494,16 @@ export class EnemyManager {
         e.coverColliderId = -1;
         e.hasOpenBoundPoint = false;
         e.aiThinkTimer = 0;
-        e.stateTimer = e.reloadDuration + 0.08;
+        e.stateTimer = e.reloadTimer + 0.08;
       } else if (e.coverColliderId >= 0 && Math.hypot(e.coverSpotX - e.x, e.coverSpotZ - e.z) < 4.2) {
         e.aiState = 'cover_duck';
-        e.stateTimer = e.reloadDuration + 0.08;
+        e.stateTimer = e.reloadTimer + 0.08;
       } else {
         e.aiState = 'seek_cover';
         e.coverColliderId = -1;
         e.hasOpenBoundPoint = false;
         e.aiThinkTimer = 0;
-        e.stateTimer = e.reloadDuration + 0.08;
+        e.stateTimer = e.reloadTimer + 0.08;
       }
       return;
     }
@@ -2906,7 +3511,13 @@ export class EnemyManager {
     if (e.archetype === 'shield') {
       e.burstLeft = 0;
       e.fireCooldown = 0.85 + Math.random() * 0.35;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+      e.aimTelegraphDuration = this.getTelegraphDuration(
+        e.archetype,
+        e.squadRole,
+        settings,
+        e.bossKind,
+        e.bossEnraged
+      );
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.hasAimLock = false;
       e.aimGlintActive = false;
@@ -2916,17 +3527,33 @@ export class EnemyManager {
 
     if (e.archetype === 'heavy') {
       if (e.burstLeft <= 0) {
-        e.burstLeft = 4;
+        e.burstLeft =
+          e.bossKind === 'twin_heavy' ? (e.bossEnraged ? 8 : 6) : e.bossKind === 'budelis' ? 7 : 4;
       } else {
         e.burstLeft--;
       }
 
       if (e.burstLeft > 0) {
-        e.fireCooldown = 0.11;
+        e.fireCooldown =
+          e.bossKind === 'twin_heavy'
+            ? e.bossEnraged
+              ? 0.075
+              : 0.095
+            : e.bossKind === 'budelis'
+              ? 0.085
+              : 0.11;
       } else {
-        e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+        e.aimTelegraphDuration = this.getTelegraphDuration(
+          e.archetype,
+          e.squadRole,
+          settings,
+          e.bossKind,
+          e.bossEnraged
+        );
         e.aimTelegraphTimer = e.aimTelegraphDuration;
-        e.fireCooldown = e.aimTelegraphDuration + 0.35;
+        e.fireCooldown =
+          e.aimTelegraphDuration +
+          (e.bossKind === 'twin_heavy' && e.bossEnraged ? 0.16 : e.bossKind ? 0.25 : 0.35);
         e.heavyAimLocked = false;
         e.hasAimLock = false;
         e.aimGlintActive = false;
@@ -2947,7 +3574,13 @@ export class EnemyManager {
     } else {
       // Crisp between-burst pause (0.55 - 0.95s)
       e.fireCooldown = 0.55 + Math.random() * 0.4;
-      e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+      e.aimTelegraphDuration = this.getTelegraphDuration(
+        e.archetype,
+        e.squadRole,
+        settings,
+        e.bossKind,
+        e.bossEnraged
+      );
       e.aimTelegraphTimer = e.aimTelegraphDuration;
       e.hasAimLock = false;
       e.aimGlintActive = false;
@@ -3097,36 +3730,46 @@ export class EnemyManager {
       }
 
       if (ffTarget && ffDist <= travelDist) {
+        if (ffTarget.bossKind === 'budelis' && ffTarget.bossFinalKneel) {
+          p.active = false;
+          continue;
+        }
         const hx = p.x + p.dirX * ffDist;
         const hz = p.z + p.dirZ * ffDist;
         ffTarget.hp -= 28;
         ffTarget.hitFlashTimer = 0.09;
-        ffTarget.stumbleVelX = p.dirX * 6.5;
-        ffTarget.stumbleVelZ = p.dirZ * 6.5;
-        ffTarget.staggerTimer = Math.max(ffTarget.staggerTimer, 0.35);
-        ffTarget.flinchHunch = 0.85;
+        const ffKbScale = ffTarget.bossKind ? 0.2 : 1.0;
+        ffTarget.stumbleVelX = p.dirX * 6.5 * ffKbScale;
+        ffTarget.stumbleVelZ = p.dirZ * 6.5 * ffKbScale;
+        if (!ffTarget.bossKind) {
+          ffTarget.staggerTimer = Math.max(ffTarget.staggerTimer, 0.35);
+        }
+        ffTarget.flinchHunch = 0.85 * (ffTarget.bossKind ? 0.4 : 1.0);
         this.alertEnemy(ffTarget, p.x, p.z);
         fx.spawnBloodSplatter(hx, p.y, hz, p.dirX, p.dirZ, ffTarget.hp <= 0 ? 1.45 : 1.0);
 
-        if (ffTarget.hp <= 0) {
-          ffTarget.fallYaw = Math.atan2(p.dirX, p.dirZ);
-          this.finalizeEnemyDeath(ffTarget);
-          const elite = isEliteArchetype(ffTarget.archetype);
-          if (!elite) {
-            this.slideBody(ffTarget, p.dirX, p.dirZ, 1.6 + Math.random() * 0.6, spatialHash);
+        if (!this.enforceBudelisFinalKneel(ffTarget, fx)) {
+          if (ffTarget.hp <= 0) {
+            ffTarget.fallYaw = Math.atan2(p.dirX, p.dirZ);
+            this.finalizeEnemyDeath(ffTarget);
+            const elite = isEliteArchetype(ffTarget.archetype);
+            if (!elite && !ffTarget.bossKind) {
+              this.slideBody(ffTarget, p.dirX, p.dirZ, 1.6 + Math.random() * 0.6, spatialHash);
+            }
+            this.onAllyCollapsed(ffTarget.x, ffTarget.z, settings);
+            if (onFriendlyFireKill) onFriendlyFireKill(elite);
+          } else if (
+            !ffTarget.bossKind &&
+            isEliteArchetype(ffTarget.archetype) &&
+            !ffTarget.finishable &&
+            ffTarget.hp <= ffTarget.maxHp * 0.32
+          ) {
+            ffTarget.finishable = true;
+            ffTarget.finishableTimer = 4.5;
+            ffTarget.aimGlintActive = false;
+            ffTarget.aimGlintMesh.visible = false;
+            if (ffTarget.laserMesh) ffTarget.laserMesh.visible = false;
           }
-          this.onAllyCollapsed(ffTarget.x, ffTarget.z, settings);
-          if (onFriendlyFireKill) onFriendlyFireKill(elite);
-        } else if (
-          isEliteArchetype(ffTarget.archetype) &&
-          !ffTarget.finishable &&
-          ffTarget.hp <= ffTarget.maxHp * 0.32
-        ) {
-          ffTarget.finishable = true;
-          ffTarget.finishableTimer = 4.5;
-          ffTarget.aimGlintActive = false;
-          ffTarget.aimGlintMesh.visible = false;
-          if (ffTarget.laserMesh) ffTarget.laserMesh.visible = false;
         }
 
         p.active = false;
@@ -3217,11 +3860,13 @@ export class EnemyManager {
     this.prevActiveProjectiles = activeCount;
   }
 
-  private launchEnemyGrenade(
+  private launchEnemyGrenadeTo(
     e: EnemyUnit,
-    playerX: number,
-    playerZ: number,
-    fx: FxPoolManager
+    targetX: number,
+    targetZ: number,
+    duration: number,
+    fx: FxPoolManager,
+    emitSmoke = true
   ): void {
     let slot: EnemyGrenade | null = null;
     let oldest = this.grenades[0];
@@ -3246,20 +3891,42 @@ export class EnemyManager {
     slot.startX = sx;
     slot.startY = sy;
     slot.startZ = sz;
-    slot.targetX = playerX;
-    slot.targetZ = playerZ;
+    slot.targetX = targetX;
+    slot.targetZ = targetZ;
     slot.elapsed = 0;
-    slot.duration = 1.25;
+    slot.duration = duration;
     slot.bodyMesh.position.set(sx, sy, sz);
     slot.bodyMesh.visible = true;
-    slot.ringMesh.position.set(playerX, 0.04, playerZ);
+    slot.ringMesh.position.set(targetX, 0.04, targetZ);
     slot.ringMesh.scale.setScalar(1);
     slot.ringMat.opacity = 0.38;
     slot.ringMesh.visible = true;
 
     e.muzzleFlashTimer = 0.06;
     e.shoulderKick = Math.max(e.shoulderKick, 0.55);
-    fx.spawnSmoke(sx, sy, sz, Math.sin(e.yaw) * 0.9, 0.65, Math.cos(e.yaw) * 0.9, 0.24, 0x9aa2a8, 0.55, 0.8);
+    if (emitSmoke) {
+      fx.spawnSmoke(
+        sx,
+        sy,
+        sz,
+        Math.sin(e.yaw) * 0.9,
+        0.65,
+        Math.cos(e.yaw) * 0.9,
+        0.24,
+        0x9aa2a8,
+        0.55,
+        0.8
+      );
+    }
+  }
+
+  private launchEnemyGrenade(
+    e: EnemyUnit,
+    playerX: number,
+    playerZ: number,
+    fx: FxPoolManager
+  ): void {
+    this.launchEnemyGrenadeTo(e, playerX, playerZ, 1.25, fx, true);
   }
 
   private stepGrenades(
@@ -3315,6 +3982,12 @@ export class EnemyManager {
         for (let j = 0; j < this.enemies.length; j++) {
           const o = this.enemies[j];
           if (!o.alive) continue;
+          if (
+            o.bossKind === 'pirotechnikas' ||
+            (o.bossKind === 'budelis' && o.bossFinalKneel)
+          ) {
+            continue;
+          }
           const edx = o.x - g.targetX;
           const edz = o.z - g.targetZ;
           const edSq = edx * edx + edz * edz;
@@ -3329,6 +4002,10 @@ export class EnemyManager {
           this.alertEnemy(o, g.targetX, g.targetZ);
           fx.spawnBloodSplatter(o.x, 1.05, o.z, enx, enz, o.hp <= 0 ? 1.45 : 1.0);
 
+          if (this.enforceBudelisFinalKneel(o, fx)) {
+            continue;
+          }
+
           if (o.hp <= 0) {
             o.fallYaw = Math.atan2(enx, enz);
             this.finalizeEnemyDeath(o);
@@ -3337,18 +4014,26 @@ export class EnemyManager {
             this.onAllyCollapsed(o.x, o.z, settings);
             if (onFriendlyFireKill) onFriendlyFireKill(elite);
           } else {
-            o.stumbleVelX = enx * 7.5 * falloff;
-            o.stumbleVelZ = enz * 7.5 * falloff;
-            o.staggerTimer = Math.max(o.staggerTimer, 0.45);
-            o.flinchHunch = 1.05;
+            const bossKbScale = o.bossKind ? 0.2 : 1.0;
+            o.stumbleVelX = enx * 7.5 * falloff * bossKbScale;
+            o.stumbleVelZ = enz * 7.5 * falloff * bossKbScale;
+            if (!o.bossKind) {
+              o.staggerTimer = Math.max(o.staggerTimer, 0.45);
+            }
+            o.flinchHunch = 1.05 * (o.bossKind ? 0.4 : 1.0);
             if (isEliteArchetype(o.archetype)) {
-              if (o.archetype === 'shield') {
-                if (!o.shieldOverheated) {
+              if (o.archetype === 'shield' && !o.bossShieldBroken) {
+                if (o.bossKind === 'taranas') {
+                  o.shieldStaggerTimer = Math.max(o.shieldStaggerTimer, 1.4);
+                  o.bossSubState = 'stunned';
+                  o.bossSubTimer = Math.max(o.bossSubTimer, 1.4);
+                  if (o.bossTelegraphMesh) o.bossTelegraphMesh.visible = false;
+                } else if (!o.shieldOverheated) {
                   this.triggerShieldOverheat(o, o.x, 1.15, o.z, enx, enz, settings, fx);
                 } else {
                   o.shieldStaggerTimer = Math.max(o.shieldStaggerTimer, 1.0);
                 }
-              } else if (!o.finishable && o.hp <= o.maxHp * 0.32) {
+              } else if (!o.bossKind && !o.finishable && o.hp <= o.maxHp * 0.32) {
                 o.finishable = true;
                 o.finishableTimer = 4.5;
                 o.aimGlintActive = false;
@@ -3455,9 +4140,16 @@ export class EnemyManager {
       this.updateSquadRoles(playerX, playerZ);
     }
 
+    this.leaderPositions.length = 0;
     let livingCount = 0;
     for (let i = 0; i < this.enemies.length; i++) {
-      if (this.enemies[i].alive) livingCount++;
+      const o = this.enemies[i];
+      if (o.alive) {
+        livingCount++;
+        if (o.isSquadLeader) {
+          this.leaderPositions.push({ x: o.x, z: o.z });
+        }
+      }
     }
     const noCoverHunt = livingCount <= 3;
 
@@ -3466,6 +4158,7 @@ export class EnemyManager {
 
       if (!e.alive) {
         if (e.laserMesh) e.laserMesh.visible = false;
+        if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
         if (e.collapsing) {
           e.collapseProgress = Math.min(1, e.collapseProgress + dt / 0.44);
           const p = e.collapseProgress;
@@ -3497,7 +4190,9 @@ export class EnemyManager {
             mat.emissive.setHex(0x000000);
           }
           if (e.shieldMat) {
-            e.shieldMat.color.setHex(0x22272d).lerp(this.corpseColor, e.corpseFade);
+            e.shieldMat.color
+              .setHex(e.bossKind === 'taranas' ? 0x2b2226 : 0x22272d)
+              .lerp(this.corpseColor, e.corpseFade);
             e.shieldMat.emissive.setHex(0x000000);
           }
         }
@@ -3509,6 +4204,22 @@ export class EnemyManager {
         continue;
       }
 
+      if (e.leaderBeaconMat) {
+        const lp = 0.72 + 0.28 * Math.sin(this.elapsedTime * 7.5 + e.id);
+        e.leaderBeaconMat.color.setRGB(1.0, 0.84 * lp, 0.28 * lp);
+      }
+
+      let suppDecayMul = 1.0;
+      for (let li = 0; li < this.leaderPositions.length; li++) {
+        const lpos = this.leaderPositions[li];
+        const ldx = e.x - lpos.x;
+        const ldz = e.z - lpos.z;
+        if (ldx * ldx + ldz * ldz <= 14.0 * 14.0) {
+          suppDecayMul = 2.0;
+          break;
+        }
+      }
+
       e.muzzleFlashTimer = Math.max(0, e.muzzleFlashTimer - dt);
       e.calloutCooldown = Math.max(0, e.calloutCooldown - dt);
       if (e.hitFlashTimer > 0) e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
@@ -3517,7 +4228,10 @@ export class EnemyManager {
         e.freezeTimer = Math.max(0, e.freezeTimer - dt);
         if (e.freezeTimer <= 0) e.iceOverlay.visible = false;
       }
-      if (e.finishable && !e.executionLocked) {
+      if (e.bossFinalKneel) {
+        e.finishable = true;
+        e.finishableTimer = 99;
+      } else if (e.finishable && !e.executionLocked) {
         e.finishableTimer = Math.max(0, e.finishableTimer - dt);
         if (e.finishableTimer <= 0) {
           e.finishable = false;
@@ -3538,6 +4252,9 @@ export class EnemyManager {
         } else if (e.freezeTimer > 0) {
           mat.color.lerp(this.frostColor, 0.55);
           mat.emissive.setHex(0x163847);
+        } else if (e.bossEnraged || (e.bossKind === 'budelis' && e.bossPhase >= 3)) {
+          const pulse = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(this.elapsedTime * 10.0 + e.id));
+          mat.emissive.copy(this.enrageEmissive).multiplyScalar(pulse);
         } else {
           mat.emissive.setHex(0x000000);
         }
@@ -3549,71 +4266,83 @@ export class EnemyManager {
       e.shoulderKick *= Math.max(0, 1 - dt * 10.0);
 
       if (e.archetype === 'shield') {
-        e.shieldRecoil *= Math.max(0, 1 - dt * 14.0);
-        if (e.shieldOverheated) {
-          if (!e.executionLocked) {
-            e.shieldRestTimer = Math.max(0, e.shieldRestTimer - dt);
-          }
-          e.shieldHeatFrac = Math.max(
-            0,
-            e.shieldRestTimer / Math.max(0.1, settings.shieldRestDuration)
-          );
-          if (e.shieldRestTimer > 0) {
-            e.finishable = true;
-            e.shieldSmokeAccum += dt;
-            if (e.shieldSmokeAccum >= 0.16 && e.freezeTimer <= 0) {
-              e.shieldSmokeAccum = 0;
-              const sx = e.x - Math.cos(e.yaw) * 0.36;
-              const sz = e.z + Math.sin(e.yaw) * 0.36;
-              fx.spawnSmoke(
-                sx + (Math.random() - 0.5) * 0.14,
-                1.28,
-                sz + (Math.random() - 0.5) * 0.14,
-                (Math.random() - 0.5) * 0.35,
-                0.85 + Math.random() * 0.35,
-                (Math.random() - 0.5) * 0.35,
-                0.22,
-                0xb5bec4,
-                0.62,
-                1.1
-              );
+        if (e.bossShieldBroken) {
+          if (e.shieldGroup) e.shieldGroup.visible = false;
+          e.shieldHeat = 0;
+          e.shieldHeatFrac = 0;
+          e.shieldRecoil = 0;
+        } else {
+          const shieldCap =
+            e.bossKind === 'taranas'
+              ? settings.shieldHeatCapacity * 1.45
+              : settings.shieldHeatCapacity;
+          e.shieldRecoil *= Math.max(0, 1 - dt * 14.0);
+          if (e.shieldOverheated) {
+            if (!e.executionLocked) {
+              e.shieldRestTimer = Math.max(0, e.shieldRestTimer - dt);
+            }
+            e.shieldHeatFrac = Math.max(
+              0,
+              e.shieldRestTimer / Math.max(0.1, settings.shieldRestDuration)
+            );
+            if (e.shieldRestTimer > 0) {
+              e.finishable = true;
+              e.shieldSmokeAccum += dt;
+              if (e.shieldSmokeAccum >= 0.16 && e.freezeTimer <= 0) {
+                e.shieldSmokeAccum = 0;
+                const sx = e.x - Math.cos(e.yaw) * 0.36;
+                const sz = e.z + Math.sin(e.yaw) * 0.36;
+                fx.spawnSmoke(
+                  sx + (Math.random() - 0.5) * 0.14,
+                  1.28,
+                  sz + (Math.random() - 0.5) * 0.14,
+                  (Math.random() - 0.5) * 0.35,
+                  0.85 + Math.random() * 0.35,
+                  (Math.random() - 0.5) * 0.35,
+                  0.22,
+                  0xb5bec4,
+                  0.62,
+                  1.1
+                );
+              }
+            } else {
+              e.shieldOverheated = false;
+              e.shieldHeat = 0;
+              e.shieldHeatFrac = 0;
+              e.finishable = false;
+              e.finishableTimer = 0;
+              e.shieldStaggerTimer = 0;
             }
           } else {
-            e.shieldOverheated = false;
-            e.shieldHeat = 0;
-            e.shieldHeatFrac = 0;
-            e.finishable = false;
-            e.finishableTimer = 0;
-            e.shieldStaggerTimer = 0;
+            if (e.shieldHitDelay > 0) {
+              e.shieldHitDelay = Math.max(0, e.shieldHitDelay - dt);
+            } else if (e.shieldHeat > 0) {
+              e.shieldHeat = Math.max(0, e.shieldHeat - 28.0 * dt);
+            }
+            e.shieldHeatFrac = Math.min(1.0, e.shieldHeat / Math.max(1, shieldCap));
           }
-        } else {
-          if (e.shieldHitDelay > 0) {
-            e.shieldHitDelay = Math.max(0, e.shieldHitDelay - dt);
-          } else if (e.shieldHeat > 0) {
-            e.shieldHeat = Math.max(0, e.shieldHeat - 28.0 * dt);
-          }
-          e.shieldHeatFrac = Math.min(1.0, e.shieldHeat / Math.max(1, settings.shieldHeatCapacity));
-        }
 
-        if (e.shieldMat) {
-          if (e.freezeTimer > 0) {
-            e.shieldMat.color.setHex(0x22272d).lerp(this.frostColor, 0.55);
-            e.shieldMat.emissive.setHex(0x163847);
-          } else {
-            e.shieldMat.color.setHex(0x22272d);
-            const hf = e.shieldHeatFrac;
-            if (hf <= 0.005) {
-              e.shieldMat.emissive.setHex(0x000000);
-            } else if (hf < 0.5) {
-              this.shieldEmissiveScratch
-                .copy(this.shieldHeatCold)
-                .lerp(this.shieldHeatMid, hf * 2.0);
-              e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+          if (e.shieldMat) {
+            const baseShieldHex = e.bossKind === 'taranas' ? 0x2b2226 : 0x22272d;
+            if (e.freezeTimer > 0) {
+              e.shieldMat.color.setHex(baseShieldHex).lerp(this.frostColor, 0.55);
+              e.shieldMat.emissive.setHex(0x163847);
             } else {
-              this.shieldEmissiveScratch
-                .copy(this.shieldHeatMid)
-                .lerp(this.shieldHeatHot, (hf - 0.5) * 2.0);
-              e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+              e.shieldMat.color.setHex(baseShieldHex);
+              const hf = e.shieldHeatFrac;
+              if (hf <= 0.005) {
+                e.shieldMat.emissive.setHex(0x000000);
+              } else if (hf < 0.5) {
+                this.shieldEmissiveScratch
+                  .copy(this.shieldHeatCold)
+                  .lerp(this.shieldHeatMid, hf * 2.0);
+                e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+              } else {
+                this.shieldEmissiveScratch
+                  .copy(this.shieldHeatMid)
+                  .lerp(this.shieldHeatHot, (hf - 0.5) * 2.0);
+                e.shieldMat.emissive.copy(this.shieldEmissiveScratch);
+              }
             }
           }
         }
@@ -3632,6 +4361,7 @@ export class EnemyManager {
         e.aimGlintActive = false;
         e.aimGlintMesh.visible = false;
         if (e.laserMesh) e.laserMesh.visible = false;
+        if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
         e.crouchAmount = 0.45;
         this.applyPose(e, 0);
         continue;
@@ -3643,7 +4373,7 @@ export class EnemyManager {
           e.z,
           e.x + e.stumbleVelX * dt,
           e.z + e.stumbleVelZ * dt,
-          0.44,
+          e.collisionRadius,
           moveOut
         );
         e.x = moveOut.x;
@@ -3680,6 +4410,7 @@ export class EnemyManager {
         e.meleeLungeTimer = 0;
         e.heavyAimLocked = false;
         if (e.laserMesh) e.laserMesh.visible = false;
+        if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
         this.applyPose(e, 0);
         continue;
       }
@@ -3695,9 +4426,10 @@ export class EnemyManager {
         e.aimGlintActive = false;
         e.aimGlintMesh.visible = false;
         if (e.laserMesh) e.laserMesh.visible = false;
+        if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
         e.telegraphLean = 0;
         e.aimRaiseAmount = 0;
-        e.crouchAmount = 0.45;
+        e.crouchAmount = e.bossFinalKneel ? 0.68 : 0.45;
         this.applyPose(e, 0);
         continue;
       }
@@ -4025,17 +4757,17 @@ export class EnemyManager {
         }
 
         if (e.archetype === 'shield') {
-          e.suppression = Math.max(0, e.suppression - dt);
+          e.suppression = Math.max(0, e.suppression - dt * suppDecayMul);
           e.fireCooldown = Math.max(0, e.fireCooldown - dt);
           e.avoidTimer = Math.max(0, e.avoidTimer - dt);
           e.coverColliderId = -1;
-          e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
           e.telegraphLean = 0;
           e.aimGlintActive = false;
           e.aimGlintMesh.visible = false;
           e.lastKnownPlayerX = playerX;
           e.lastKnownPlayerZ = playerZ;
-          e.onScreen = distP <= 16.5 && isWorldOnScreen(e.x, 1.1, e.z);
+          const isTaranas = e.bossKind === 'taranas';
+          e.onScreen = distP <= (isTaranas ? 19.0 : 16.5) && isWorldOnScreen(e.x, 1.1, e.z);
           if (!e.hasSpottedPlayer && e.onScreen) {
             e.hasSpottedPlayer = true;
             this.tryTriggerCallout(e, 'spot');
@@ -4050,18 +4782,243 @@ export class EnemyManager {
             }
           }
 
-          // Slow turn rate (2.6 rad/s) so Dash flanking is rewarded
+          if (isTaranas) {
+            if (e.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
+              e.bossPhase = 2;
+              e.bossShieldBroken = true;
+              e.bossSubState = 'none';
+              e.bossSubTimer = 0;
+              e.shieldOverheated = false;
+              e.shieldHeat = 0;
+              e.shieldHeatFrac = 0;
+              e.shieldStaggerTimer = 0;
+              if (e.shieldGroup) e.shieldGroup.visible = false;
+              if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+              fx.spawnShardBurst(
+                e.x,
+                1.2,
+                e.z,
+                Math.sin(e.yaw),
+                Math.cos(e.yaw),
+                18,
+                0xff8a3d,
+                1.5
+              );
+              fx.spawnFlame(e.x, 1.1, e.z, 0, 2.2, 0, 1.1, 0xff6a24, 0.42);
+              fx.spawnBlastRing(e.x, e.z, 3.6, 0xff5a28, 0.55);
+              this.pendingSummons.push({
+                boss: e,
+                units: [{ archetype: 'rusher', count: 4 }],
+                bannerText: 'TARANAS · PHASE 2 · SHIELD SHATTERED'
+              });
+              e.fireCooldown = 0.5;
+            }
+
+            if (e.bossPhase === 1) {
+              if (e.bossSubState === 'stunned') {
+                e.bossSubTimer -= dt;
+                e.vx = 0;
+                e.vz = 0;
+                e.planted = true;
+                e.sprinting = false;
+                e.crouchAmount += (0.38 - e.crouchAmount) * Math.min(1, dt * 10);
+                e.shieldStaggerTimer = Math.max(e.shieldStaggerTimer, 0.15);
+                if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+                if (e.bossSubTimer <= 0) {
+                  e.bossSubState = 'none';
+                  e.shieldStaggerTimer = 0;
+                  e.bossAbilityTimer = 4.6;
+                }
+                this.applyPose(e, 0);
+                continue;
+              }
+
+              if (e.bossSubState === 'charge_telegraph') {
+                e.bossSubTimer -= dt;
+                e.vx = 0;
+                e.vz = 0;
+                e.planted = true;
+                e.sprinting = false;
+                e.crouchAmount += (0.28 - e.crouchAmount) * Math.min(1, dt * 12);
+                if (e.bossSubTimer > 0.4) {
+                  e.bossDirX = dirPX;
+                  e.bossDirZ = dirPZ;
+                }
+                const chargeYaw = Math.atan2(e.bossDirX, e.bossDirZ);
+                e.yaw = wrapAngle(e.yaw + wrapAngle(chargeYaw - e.yaw) * Math.min(1, dt * 14));
+                const highWallHit = spatialHash.raycast2D(
+                  e.x,
+                  e.z,
+                  e.bossDirX,
+                  e.bossDirZ,
+                  16.5,
+                  -1,
+                  true
+                );
+                const chargeLen = Math.max(2.0, highWallHit ? highWallHit.dist : 16.5);
+                if (e.bossTelegraphMesh) {
+                  e.bossTelegraphMesh.position.set(
+                    e.x + e.bossDirX * (chargeLen * 0.5),
+                    0.06,
+                    e.z + e.bossDirZ * (chargeLen * 0.5)
+                  );
+                  e.bossTelegraphMesh.rotation.set(0, chargeYaw, 0);
+                  e.bossTelegraphMesh.scale.set(1, 1, chargeLen);
+                  e.bossTelegraphMesh.visible = true;
+                }
+                if (e.bossTelegraphMat) {
+                  e.bossTelegraphMat.opacity =
+                    0.36 + 0.34 * (0.5 + 0.5 * Math.sin(this.elapsedTime * 24));
+                }
+                if (e.bossSubTimer <= 0) {
+                  e.bossSubState = 'charging';
+                  e.bossSubTimer = 1.15;
+                  e.bossChargeHitPlayer = false;
+                  if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
+                  fx.spawnChipBurst(e.x, 0.2, e.z, -e.bossDirX, -e.bossDirZ, 8, 0xc7a45b, 1.2);
+                }
+                this.applyPose(e, 0);
+                continue;
+              }
+
+              if (e.bossSubState === 'charging') {
+                e.bossSubTimer -= dt;
+                const chargeSpd = 14.5;
+                e.vx = e.bossDirX * chargeSpd;
+                e.vz = e.bossDirZ * chargeSpd;
+                moveSpeed = chargeSpd;
+                e.sprinting = true;
+                e.planted = false;
+                e.crouchAmount += (0.16 - e.crouchAmount) * Math.min(1, dt * 12);
+                e.yaw = Math.atan2(e.bossDirX, e.bossDirZ);
+
+                const nearbyCols = spatialHash.queryRadius(
+                  e.x + e.bossDirX * 0.85,
+                  e.z + e.bossDirZ * 0.85,
+                  1.35,
+                  this.queryScratch
+                );
+                for (let ci = 0; ci < nearbyCols.length; ci++) {
+                  const col = nearbyCols[ci];
+                  if (col.disabled) continue;
+                  if (col.kind === 'prop' || (col.kind === 'wall' && col.heightType === 'low')) {
+                    const hitInfo = world.hitStructure(
+                      col,
+                      col.x,
+                      0.85,
+                      col.z,
+                      e.bossDirX,
+                      e.bossDirZ,
+                      260
+                    );
+                    if (hitInfo.destroyed || hitInfo.stageChanged) {
+                      fx.spawnStructureHitEffects(
+                        col.x,
+                        0.85,
+                        col.z,
+                        e.bossDirX,
+                        e.bossDirZ,
+                        hitInfo,
+                        true
+                      );
+                    }
+                  }
+                }
+
+                const prevX = e.x;
+                const prevZ = e.z;
+                const stepDist = chargeSpd * dt;
+                spatialHash.resolveCircleMove(
+                  e.x,
+                  e.z,
+                  e.x + e.bossDirX * stepDist,
+                  e.z + e.bossDirZ * stepDist,
+                  e.collisionRadius,
+                  moveOut
+                );
+                e.x = moveOut.x;
+                e.z = moveOut.z;
+                e.walkPhase += dt * 22;
+                const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+
+                const hitPlayerDist = Math.hypot(playerX - e.x, playerZ - e.z);
+                if (!e.bossChargeHitPlayer && hitPlayerDist <= 1.38) {
+                  e.bossChargeHitPlayer = true;
+                  if (!playerInvulnerable) {
+                    onPlayerHit(28, e.bossDirX, e.bossDirZ);
+                  } else if (onPerfectDodge) {
+                    onPerfectDodge();
+                  }
+                }
+
+                const wallAhead = spatialHash.raycast2D(
+                  e.x,
+                  e.z,
+                  e.bossDirX,
+                  e.bossDirZ,
+                  e.collisionRadius + 0.28,
+                  -1,
+                  true
+                );
+                if (wallAhead !== null || moved < stepDist * 0.45) {
+                  e.bossSubState = 'stunned';
+                  e.bossSubTimer = 2.0;
+                  e.shieldStaggerTimer = 2.0;
+                  e.flinchHunch = 1.1;
+                  e.vx = 0;
+                  e.vz = 0;
+                  fx.spawnConcreteImpact(
+                    e.x + e.bossDirX * 0.65,
+                    1.05,
+                    e.z + e.bossDirZ * 0.65,
+                    -e.bossDirX,
+                    -e.bossDirZ
+                  );
+                  fx.spawnBlastRing(e.x, e.z, 2.4, 0xf2a64d, 0.45);
+                } else if (e.bossSubTimer <= 0) {
+                  e.bossSubState = 'none';
+                  e.bossAbilityTimer = 4.8;
+                }
+                this.applyPose(e, moveSpeed);
+                continue;
+              }
+
+              e.bossAbilityTimer = Math.max(0, e.bossAbilityTimer - dt);
+              if (
+                e.bossAbilityTimer <= 0 &&
+                e.onScreen &&
+                distP <= 17.5 &&
+                e.shieldStaggerTimer <= 0
+              ) {
+                e.bossSubState = 'charge_telegraph';
+                e.bossSubTimer = 0.95;
+                e.bossDirX = dirPX;
+                e.bossDirZ = dirPZ;
+                this.applyPose(e, 0);
+                continue;
+              }
+            }
+          }
+
+          e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
+
+          // Slow turn rate for shield users (fast when Taranas shield breaks in Phase 2)
           const desiredYaw = Math.atan2(dirPX, dirPZ);
           const yawDiff = wrapAngle(desiredYaw - e.yaw);
-          const maxTurn = 2.6 * dt;
+          const maxTurn = (isTaranas && e.bossPhase >= 2 ? 8.5 : 2.6) * dt;
           e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
 
-          const shieldSpd = 1.95 * (1.0 - 0.55 * e.shieldHeatFrac);
+          const shieldSpd = isTaranas
+            ? e.bossPhase >= 2
+              ? 4.1
+              : 2.35 * (1.0 - 0.45 * e.shieldHeatFrac)
+            : 1.95 * (1.0 - 0.55 * e.shieldHeatFrac);
+          const stopDist = isTaranas && e.bossPhase >= 2 ? 3.5 : 2.35;
           let targetVx = 0;
           let targetVz = 0;
-          if (distP > 2.35) {
+          if (distP > stopDist) {
             e.planted = false;
-            e.sprinting = false;
+            e.sprinting = isTaranas && e.bossPhase >= 2;
             let marchX = dirPX;
             let marchZ = dirPZ;
             if (e.avoidTimer > 0) {
@@ -4103,7 +5060,7 @@ export class EnemyManager {
                 e.z,
                 e.x + e.vx * dt,
                 e.z + e.vz * dt,
-                0.48,
+                e.collisionRadius,
                 moveOut
               );
               e.x = moveOut.x;
@@ -4129,7 +5086,8 @@ export class EnemyManager {
           }
 
           let hasClearLos = false;
-          if (distP <= 11.0) {
+          const maxShieldFireRange = isTaranas && e.bossPhase >= 2 ? 13.5 : 11.0;
+          if (distP <= maxShieldFireRange) {
             const highBlock = spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, distP - 0.3, -1, true);
             if (!highBlock) {
               if (!playerCrouching) {
@@ -4146,7 +5104,29 @@ export class EnemyManager {
           const facingDot = Math.sin(e.yaw) * dirPX + Math.cos(e.yaw) * dirPZ;
           e.aimRaiseAmount += ((hasClearLos ? 0.92 : 0.45) - e.aimRaiseAmount) * Math.min(1, dt * 10);
 
-          if (
+          if (isTaranas && e.bossPhase >= 2) {
+            if (
+              distP <= 13.5 &&
+              facingDot > 0.65 &&
+              e.onScreen &&
+              hasClearLos &&
+              e.fireCooldown <= 0
+            ) {
+              this.applyPose(e, moveSpeed);
+              this.spawnBossPelletBurst(
+                e,
+                desiredYaw,
+                5,
+                0.27,
+                14.5,
+                10,
+                spatialHash,
+                fx,
+                settings
+              );
+              e.fireCooldown = 1.45;
+            }
+          } else if (
             distP <= 11.0 &&
             facingDot > 0.65 &&
             e.onScreen &&
@@ -4164,7 +5144,13 @@ export class EnemyManager {
         }
 
         if (e.archetype === 'grenadier') {
-          e.suppression = Math.max(0, e.suppression - dt);
+          const isPiro = e.bossKind === 'pirotechnikas';
+          const isTwinGren = e.bossKind === 'twin_grenadier';
+          if (isPiro || (isTwinGren && e.bossEnraged)) {
+            e.suppression = 0;
+          } else {
+            e.suppression = Math.max(0, e.suppression - dt * suppDecayMul);
+          }
           e.grenadeCooldown = Math.max(0, e.grenadeCooldown - dt);
           e.avoidTimer = Math.max(0, e.avoidTimer - dt);
           e.coverColliderId = -1;
@@ -4173,10 +5159,140 @@ export class EnemyManager {
           e.aimGlintMesh.visible = false;
           e.lastKnownPlayerX = playerX;
           e.lastKnownPlayerZ = playerZ;
-          e.onScreen = distP <= 17.5 && isWorldOnScreen(e.x, 1.1, e.z);
+          e.onScreen =
+            distP <= (isPiro ? 20.5 : isTwinGren ? 19.0 : 17.5) && isWorldOnScreen(e.x, 1.1, e.z);
           if (!e.hasSpottedPlayer && e.onScreen) {
             e.hasSpottedPlayer = true;
             this.tryTriggerCallout(e, 'spot');
+          }
+
+          if (isPiro) {
+            if (
+              e.bossSubState !== 'smoke_reposition' &&
+              ((e.bossSmokeCount === 0 && e.hp <= e.maxHp * 0.65) ||
+                (e.bossSmokeCount === 1 && e.hp <= e.maxHp * 0.3))
+            ) {
+              e.bossSmokeCount++;
+              e.bossPhase = e.bossSmokeCount + 1;
+              for (let sp = 0; sp < 14; sp++) {
+                const ang = (sp / 14) * Math.PI * 2;
+                const rad = 0.4 + (sp % 3) * 0.55;
+                fx.spawnSmoke(
+                  e.x + Math.cos(ang) * rad,
+                  0.75 + (sp % 2) * 0.4,
+                  e.z + Math.sin(ang) * rad,
+                  Math.cos(ang) * 0.9,
+                  0.65,
+                  Math.sin(ang) * 0.9,
+                  1.1,
+                  0x9aa4ac,
+                  2.0,
+                  1.4
+                );
+              }
+              fx.spawnBlastRing(e.x, e.z, 3.4, 0xf2a64d, 0.5);
+
+              const centerX = 0;
+              const centerZ = 1.5;
+              const oppAngBase = Math.atan2(centerX - e.x, centerZ - e.z);
+              const radii = [13.5, 11.0, 16.0, 9.0];
+              const angOffsets = [0, 0.3, -0.3, 0.6, -0.6, 1.0, -1.0];
+              let destX = e.x;
+              let destZ = e.z;
+              let foundDest = false;
+              for (let ri = 0; ri < radii.length && !foundDest; ri++) {
+                const r = radii[ri];
+                for (let ai = 0; ai < angOffsets.length; ai++) {
+                  const a = oppAngBase + angOffsets[ai];
+                  const tx = centerX + Math.sin(a) * r;
+                  const tz = centerZ + Math.cos(a) * r;
+                  if (!spatialHash.isWalkableCell(tx, tz) || spatialHash.isPointBlocked(tx, tz, 0.78)) {
+                    continue;
+                  }
+                  const dp = Math.hypot(tx - playerX, tz - playerZ);
+                  if (dp >= 7.5 && dp <= 21.0) {
+                    destX = tx;
+                    destZ = tz;
+                    foundDest = true;
+                    break;
+                  }
+                }
+              }
+              if (!foundDest) {
+                destX = Math.max(-22, Math.min(22, -e.x));
+                destZ = Math.max(-22, Math.min(22, 3.0 - e.z));
+              }
+              e.bossSubState = 'smoke_reposition';
+              e.bossSubTimer = 1.25;
+              e.bossTargetX = destX;
+              e.bossTargetZ = destZ;
+              e.bossSweepShotAccum = 0;
+              this.pendingSummons.push({
+                boss: e,
+                units: [{ archetype: 'trooper', count: 3 }],
+                bannerText:
+                  e.bossSmokeCount === 1
+                    ? 'PIROTECHNIKAS · SMOKE REDEPLOY · ESCORTS INBOUND'
+                    : 'PIROTECHNIKAS · FINAL BARRAGE · ESCORTS INBOUND'
+              });
+            }
+
+            if (e.bossSubState === 'smoke_reposition') {
+              e.bossSubTimer -= dt;
+              e.bossSweepShotAccum -= dt;
+              const rdx = e.bossTargetX - e.x;
+              const rdz = e.bossTargetZ - e.z;
+              const rDist = Math.hypot(rdx, rdz);
+              if (rDist > 1.15 && e.bossSubTimer > 0) {
+                const rnx = rdx / rDist;
+                const rnz = rdz / rDist;
+                const repoSpd = 17.5;
+                e.vx = rnx * repoSpd;
+                e.vz = rnz * repoSpd;
+                e.sprinting = true;
+                e.planted = false;
+                e.crouchAmount += (0.24 - e.crouchAmount) * Math.min(1, dt * 12);
+                e.yaw = wrapAngle(Math.atan2(rnx, rnz));
+                spatialHash.resolveCircleMove(
+                  e.x,
+                  e.z,
+                  e.x + e.vx * dt,
+                  e.z + e.vz * dt,
+                  e.collisionRadius,
+                  moveOut
+                );
+                e.x = moveOut.x;
+                e.z = moveOut.z;
+                e.walkPhase += dt * repoSpd * 1.4;
+                if (e.bossSweepShotAccum <= 0) {
+                  e.bossSweepShotAccum = 0.08;
+                  fx.spawnSmoke(e.x, 0.85, e.z, 0, 0.7, 0, 0.95, 0xa2acb2, 1.5, 1.35);
+                }
+                this.applyPose(e, repoSpd);
+                continue;
+              } else {
+                e.bossSubState = 'none';
+                e.bossSubTimer = 0;
+                e.grenadeCooldown = 0.55;
+                e.vx = 0;
+                e.vz = 0;
+                for (let sp = 0; sp < 8; sp++) {
+                  const ang = (sp / 8) * Math.PI * 2;
+                  fx.spawnSmoke(
+                    e.x + Math.cos(ang) * 0.55,
+                    0.8,
+                    e.z + Math.sin(ang) * 0.55,
+                    Math.cos(ang) * 0.7,
+                    0.6,
+                    Math.sin(ang) * 0.7,
+                    0.95,
+                    0x9aa4ac,
+                    1.6,
+                    1.3
+                  );
+                }
+              }
+            }
           }
 
           const suppressed = e.suppression > 0.05;
@@ -4190,7 +5306,7 @@ export class EnemyManager {
           e.planted = false;
           e.sprinting = false;
 
-          if (distP > 14.5 || !e.onScreen) {
+          if (distP > (isPiro ? 16.0 : 14.5) || !e.onScreen) {
             e.sprinting = true;
             let mx = dirPX;
             let mz = dirPZ;
@@ -4200,7 +5316,7 @@ export class EnemyManager {
             }
             targetVx = mx * speeds.sprint;
             targetVz = mz * speeds.sprint;
-          } else if (distP < 8.5) {
+          } else if (distP < (isPiro ? 9.5 : 8.5)) {
             let mx = -dirPX;
             let mz = -dirPZ;
             if (e.avoidTimer > 0) {
@@ -4239,7 +5355,7 @@ export class EnemyManager {
                 e.z,
                 e.x + e.vx * dt,
                 e.z + e.vz * dt,
-                0.44,
+                e.collisionRadius,
                 moveOut
               );
               e.x = moveOut.x;
@@ -4266,7 +5382,36 @@ export class EnemyManager {
           const raiseTarget = e.onScreen && !suppressed && e.grenadeCooldown <= 0.45 ? 1.0 : 0.55;
           e.aimRaiseAmount += (raiseTarget - e.aimRaiseAmount) * Math.min(1, dt * 10);
 
-          if (e.onScreen && !suppressed && e.grenadeCooldown <= 0 && distP <= 17.5) {
+          if (isPiro) {
+            if (e.onScreen && e.grenadeCooldown <= 0 && distP <= 20.5) {
+              const salvoCount = e.bossPhase >= 2 ? 5 : 4;
+              const perpX = -dirPZ;
+              const perpZ = dirPX;
+              const axisX = e.flankSign > 0 ? perpX : perpX * 0.72 + dirPX * 0.69;
+              const axisZ = e.flankSign > 0 ? perpZ : perpZ * 0.72 + dirPZ * 0.69;
+              for (let k = 0; k < salvoCount; k++) {
+                const offset = (k - (salvoCount - 1) * 0.5) * 2.65;
+                const tx = Math.max(-36, Math.min(36, playerX + axisX * offset));
+                const tz = Math.max(-36, Math.min(36, playerZ + axisZ * offset));
+                this.launchEnemyGrenadeTo(e, tx, tz, 1.05 + k * 0.16, fx, k === 0);
+              }
+              e.flankSign = -e.flankSign;
+              e.grenadeCooldown = e.bossPhase >= 3 ? 2.5 : e.bossPhase === 2 ? 3.0 : 3.6;
+            }
+          } else if (isTwinGren) {
+            if (e.onScreen && !suppressed && e.grenadeCooldown <= 0 && distP <= 19.0) {
+              const perpX = -dirPZ;
+              const perpZ = dirPX;
+              const fanOffsets = [-3.0, 0, 3.0];
+              for (let k = 0; k < 3; k++) {
+                const tx = Math.max(-36, Math.min(36, playerX + perpX * fanOffsets[k]));
+                const tz = Math.max(-36, Math.min(36, playerZ + perpZ * fanOffsets[k]));
+                const dur = (e.bossEnraged ? 1.0 : 1.15) + k * 0.1;
+                this.launchEnemyGrenadeTo(e, tx, tz, dur, fx, k === 1);
+              }
+              e.grenadeCooldown = e.bossEnraged ? 2.1 : 3.4;
+            }
+          } else if (e.onScreen && !suppressed && e.grenadeCooldown <= 0 && distP <= 17.5) {
             this.launchEnemyGrenade(e, playerX, playerZ, fx);
             e.grenadeCooldown = 3.6;
           }
@@ -4275,12 +5420,361 @@ export class EnemyManager {
           continue;
         }
 
-        // ALERTED COMBAT AI (Trooper & Heavy — Relentless Gunner vs Cover Shooter)
+        // ALERTED COMBAT AI (Trooper, Heavy & Rotuses Budelis)
+        if (e.bossKind === 'budelis') {
+          e.suppression = 0;
+          e.onScreen = distP <= 21.0 && isWorldOnScreen(e.x, 1.1, e.z);
+          e.grenadeCooldown = Math.max(0, e.grenadeCooldown - dt);
+          e.bossAbilityTimer = Math.max(0, e.bossAbilityTimer - dt);
+          e.fireCooldown = Math.max(0, e.fireCooldown - dt);
+
+          if (e.bossPhase < 2 && e.hp <= e.maxHp * 0.65) {
+            e.bossPhase = 2;
+            e.bossSubState = 'none';
+            e.bossSubTimer = 0;
+            e.heavyAimLocked = false;
+            e.burstLeft = 0;
+            if (e.laserMesh) e.laserMesh.visible = false;
+            this.shatterBudelisArmor(e, false, fx);
+            e.bossAbilityTimer = 2.6;
+            e.grenadeCooldown = 2.0;
+            this.pendingSummons.push({
+              boss: e,
+              units: [
+                { archetype: 'shield', count: 2 },
+                { archetype: 'rusher', count: 6 }
+              ],
+              bannerText: 'ROTUŠĖS BUDELIS · PHASE 2 · ESCORTS DEPLOYED'
+            });
+          }
+          if (e.bossPhase < 3 && e.hp <= e.maxHp * 0.3) {
+            e.bossPhase = 3;
+            e.bossSubState = 'none';
+            e.bossSubTimer = 0;
+            e.heavyAimLocked = false;
+            e.burstLeft = 0;
+            if (e.laserMesh) e.laserMesh.visible = false;
+            this.shatterBudelisArmor(e, true, fx);
+            e.bossAbilityTimer = 2.4;
+            e.fireCooldown = 0.65;
+            this.callbacks.onBossBanner?.('ROTUŠĖS BUDELIS · PHASE 3 · ARMOR SHATTERED!', 3.2);
+          }
+
+          if (e.bossPhase <= 2) {
+            if (e.bossSubState === 'sweep_telegraph') {
+              e.bossSubTimer -= dt;
+              e.vx = 0;
+              e.vz = 0;
+              e.planted = true;
+              e.sprinting = false;
+              e.yaw = wrapAngle(
+                e.yaw + wrapAngle(e.bossSweepStartYaw - e.yaw) * Math.min(1, dt * 14)
+              );
+              e.aimRaiseAmount = 1.0;
+              e.telegraphLean = 0.65;
+              e.crouchAmount += (0.08 - e.crouchAmount) * Math.min(1, dt * 10);
+              this.applyPose(e, 0);
+
+              if (e.laserMesh) {
+                e.gunGroup.updateWorldMatrix(true, true);
+                e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+                const mx = this.tmpMuzzlePos.x;
+                const my = this.tmpMuzzlePos.y;
+                const mz = this.tmpMuzzlePos.z;
+                const lnx = Math.sin(e.bossSweepStartYaw);
+                const lnz = Math.cos(e.bossSweepStartYaw);
+                const highHit = spatialHash.raycast2D(mx, mz, lnx, lnz, 20.0, -1, true);
+                const laserLen = Math.max(0.2, highHit ? highHit.dist : 20.0);
+                e.laserMesh.position.set(
+                  mx + lnx * (laserLen * 0.5),
+                  my,
+                  mz + lnz * (laserLen * 0.5)
+                );
+                e.laserMesh.rotation.set(0, e.bossSweepStartYaw, 0);
+                e.laserMesh.scale.set(1.45, 1.45, laserLen);
+                e.laserMesh.visible = true;
+                if (e.laserMat) {
+                  e.laserMat.opacity = 0.62 + 0.32 * Math.sin(this.elapsedTime * 36.0);
+                }
+              }
+
+              if (e.bossSubTimer <= 0) {
+                e.bossSubState = 'sweeping';
+                e.bossSubTimer = e.bossPhase === 2 ? 1.35 : 1.65;
+                e.bossSweepProgress = 0;
+                e.bossSweepShotAccum = 0;
+              }
+              continue;
+            }
+
+            if (e.bossSubState === 'sweeping') {
+              const totalSweepDur = e.bossPhase === 2 ? 1.35 : 1.65;
+              e.bossSubTimer -= dt;
+              e.bossSweepProgress = Math.min(1, 1 - e.bossSubTimer / totalSweepDur);
+              const sweepYaw =
+                e.bossSweepStartYaw +
+                (e.bossSweepEndYaw - e.bossSweepStartYaw) * e.bossSweepProgress;
+              e.yaw = wrapAngle(sweepYaw);
+              e.vx = 0;
+              e.vz = 0;
+              e.planted = true;
+              e.sprinting = false;
+              e.aimRaiseAmount = 1.0;
+              e.telegraphLean = 0.8;
+              this.applyPose(e, 0);
+
+              e.gunGroup.updateWorldMatrix(true, true);
+              e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+              const mx = this.tmpMuzzlePos.x;
+              const my = this.tmpMuzzlePos.y;
+              const mz = this.tmpMuzzlePos.z;
+              const lnx = Math.sin(sweepYaw);
+              const lnz = Math.cos(sweepYaw);
+              if (e.laserMesh) {
+                const highHit = spatialHash.raycast2D(mx, mz, lnx, lnz, 20.0, -1, true);
+                const laserLen = Math.max(0.2, highHit ? highHit.dist : 20.0);
+                e.laserMesh.position.set(
+                  mx + lnx * (laserLen * 0.5),
+                  my,
+                  mz + lnz * (laserLen * 0.5)
+                );
+                e.laserMesh.rotation.set(0, sweepYaw, 0);
+                e.laserMesh.scale.set(1.45, 1.45, laserLen);
+                e.laserMesh.visible = true;
+                if (e.laserMat) {
+                  e.laserMat.opacity = 0.88;
+                }
+              }
+
+              e.bossSweepShotAccum -= dt;
+              while (e.bossSweepShotAccum <= 0) {
+                e.bossSweepShotAccum += 0.095;
+                const ang = sweepYaw + (Math.random() - 0.5) * 0.025;
+                const sx = Math.sin(ang);
+                const sz = Math.cos(ang);
+                let spawnX = mx;
+                let spawnZ = mz;
+                const mdx = mx - e.x;
+                const mdz = mz - e.z;
+                const mDist = Math.hypot(mdx, mdz);
+                if (
+                  mDist > 0.05 &&
+                  spatialHash.raycast2D(e.x, e.z, mdx / mDist, mdz / mDist, mDist, -1, true)
+                ) {
+                  spawnX = e.x + sx * 0.35;
+                  spawnZ = e.z + sz * 0.35;
+                }
+                this.spawnEnemyProjectile(e, spawnX, my, spawnZ, sx, sz, ang, spatialHash, settings, {
+                  speed: 19.5,
+                  damage: 13,
+                  scale: 1.25,
+                  isHeavy: true
+                });
+                e.muzzleFlashTimer = 0.045;
+                e.shoulderKick = 0.35;
+              }
+
+              if (e.bossSubTimer <= 0) {
+                e.bossSubState = 'none';
+                e.bossAbilityTimer = e.bossPhase === 2 ? 3.8 : 4.4;
+                if (e.laserMesh) e.laserMesh.visible = false;
+              }
+              continue;
+            }
+
+            if (
+              e.bossAbilityTimer <= 0 &&
+              e.onScreen &&
+              distP <= 19.5 &&
+              !e.reloading
+            ) {
+              const baseYaw = Math.atan2(dirPX, dirPZ);
+              e.bossSweepStartYaw = wrapAngle(baseYaw - e.flankSign * 0.48);
+              e.bossSweepEndYaw = wrapAngle(baseYaw + e.flankSign * 0.48);
+              e.flankSign = -e.flankSign;
+              e.bossSubState = 'sweep_telegraph';
+              e.bossSubTimer = 0.75;
+              e.heavyAimLocked = false;
+              e.burstLeft = 0;
+              this.applyPose(e, 0);
+              continue;
+            }
+
+            if (e.bossPhase === 2 && e.grenadeCooldown <= 0 && e.onScreen && distP <= 19.5) {
+              const perpX = -dirPZ;
+              const perpZ = dirPX;
+              const offsets = [-2.7, 0, 2.7];
+              for (let k = 0; k < 3; k++) {
+                const tx = Math.max(-36, Math.min(36, playerX + perpX * offsets[k]));
+                const tz = Math.max(-36, Math.min(36, playerZ + perpZ * offsets[k]));
+                this.launchEnemyGrenadeTo(e, tx, tz, 1.1 + k * 0.14, fx, k === 1);
+              }
+              e.grenadeCooldown = 4.6;
+            }
+          } else {
+            // Phase 3 (<30% HP): Fast, unarmored close-range spread bursts + short lunges
+            if (e.laserMesh) e.laserMesh.visible = false;
+            e.reloading = false;
+            e.ammo = e.maxAmmo;
+            e.heavyAimLocked = false;
+            e.aimGlintActive = false;
+            e.aimGlintMesh.visible = false;
+
+            if (e.bossSubState === 'lunge_windup') {
+              e.bossSubTimer -= dt;
+              e.vx = 0;
+              e.vz = 0;
+              e.planted = true;
+              e.sprinting = false;
+              e.crouchAmount += (0.55 - e.crouchAmount) * Math.min(1, dt * 15);
+              e.bossDirX = dirPX;
+              e.bossDirZ = dirPZ;
+              e.yaw = wrapAngle(
+                e.yaw + wrapAngle(Math.atan2(dirPX, dirPZ) - e.yaw) * Math.min(1, dt * 15)
+              );
+              if (e.bossSubTimer <= 0) {
+                e.bossSubState = 'lunging';
+                e.bossSubTimer = 0.28;
+                e.bossChargeHitPlayer = false;
+                e.shoulderKick = 0.8;
+              }
+              this.applyPose(e, 0);
+              continue;
+            }
+
+            if (e.bossSubState === 'lunging') {
+              e.bossSubTimer -= dt;
+              const lungeSpd = 12.8;
+              e.vx = e.bossDirX * lungeSpd;
+              e.vz = e.bossDirZ * lungeSpd;
+              moveSpeed = lungeSpd;
+              e.sprinting = true;
+              e.planted = false;
+              e.crouchAmount += (0.12 - e.crouchAmount) * Math.min(1, dt * 14);
+              e.yaw = Math.atan2(e.bossDirX, e.bossDirZ);
+              spatialHash.resolveCircleMove(
+                e.x,
+                e.z,
+                e.x + e.vx * dt,
+                e.z + e.vz * dt,
+                e.collisionRadius,
+                moveOut
+              );
+              e.x = moveOut.x;
+              e.z = moveOut.z;
+              e.walkPhase += dt * 22;
+
+              const postDist = Math.hypot(playerX - e.x, playerZ - e.z);
+              if (!e.bossChargeHitPlayer && postDist <= 1.42) {
+                e.bossChargeHitPlayer = true;
+                if (!playerInvulnerable) {
+                  onPlayerHit(22, e.bossDirX, e.bossDirZ);
+                } else if (onPerfectDodge) {
+                  onPerfectDodge();
+                }
+              }
+
+              if (e.bossSubTimer <= 0) {
+                e.bossSubState = 'none';
+                e.bossAbilityTimer = 3.2;
+              }
+              this.applyPose(e, moveSpeed);
+              continue;
+            }
+
+            const desiredYaw = Math.atan2(dirPX, dirPZ);
+            e.yaw = wrapAngle(e.yaw + wrapAngle(desiredYaw - e.yaw) * Math.min(1, dt * 11.0));
+            e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 10);
+            e.aimRaiseAmount += (0.95 - e.aimRaiseAmount) * Math.min(1, dt * 10);
+
+            if (
+              e.bossAbilityTimer <= 0 &&
+              distP <= 8.8 &&
+              e.onScreen &&
+              !spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, Math.max(0.3, distP - 0.3), -1, true)
+            ) {
+              e.bossSubState = 'lunge_windup';
+              e.bossSubTimer = 0.36;
+              e.bossDirX = dirPX;
+              e.bossDirZ = dirPZ;
+              this.applyPose(e, 0);
+              continue;
+            }
+
+            if (distP > 3.6) {
+              e.planted = false;
+              e.sprinting = true;
+              const spd = 4.6;
+              let mx = dirPX;
+              let mz = dirPZ;
+              if (e.avoidTimer > 0) {
+                mx = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
+                mz = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+              }
+              e.vx = mx * spd;
+              e.vz = mz * spd;
+              moveSpeed = spd;
+              const prevX = e.x;
+              const prevZ = e.z;
+              spatialHash.resolveCircleMove(
+                e.x,
+                e.z,
+                e.x + e.vx * dt,
+                e.z + e.vz * dt,
+                e.collisionRadius,
+                moveOut
+              );
+              e.x = moveOut.x;
+              e.z = moveOut.z;
+              e.walkPhase += dt * moveSpeed * 3.0;
+              if (Math.hypot(e.x - prevX, e.z - prevZ) < moveSpeed * dt * 0.25) {
+                e.stuckAccum += dt;
+                if (e.stuckAccum > 0.22) {
+                  e.avoidTimer = 0.65;
+                  e.avoidSign = -e.avoidSign;
+                  e.stuckAccum = 0;
+                }
+              } else {
+                e.stuckAccum = Math.max(0, e.stuckAccum - dt * 2);
+              }
+            } else {
+              e.vx = 0;
+              e.vz = 0;
+              e.planted = true;
+              e.sprinting = false;
+              moveSpeed = 0;
+            }
+
+            if (
+              e.onScreen &&
+              distP <= 13.0 &&
+              e.fireCooldown <= 0 &&
+              !spatialHash.raycast2D(e.x, e.z, dirPX, dirPZ, Math.max(0.3, distP - 0.3), -1, true)
+            ) {
+              this.applyPose(e, moveSpeed);
+              this.spawnBossPelletBurst(
+                e,
+                desiredYaw,
+                5,
+                0.28,
+                16.5,
+                11,
+                spatialHash,
+                fx,
+                settings
+              );
+              e.fireCooldown = 1.15;
+            }
+            this.applyPose(e, moveSpeed);
+            continue;
+          }
+        }
+
         let showHeavyLaser = false;
         const isHeavy = e.archetype === 'heavy';
         if (isHeavy) {
           e.suppression = 0;
-          if (e.armor && Math.abs(e.armor.capacityApplied - settings.heavyArmorCapacity) > 0.5) {
+          if (!e.bossKind && e.armor && Math.abs(e.armor.capacityApplied - settings.heavyArmorCapacity) > 0.5) {
             const nextCap = Math.max(40, settings.heavyArmorCapacity);
             const scale = nextCap / Math.max(1, e.armor.capacityApplied);
             if (e.armor.chestHp > 0) e.armor.chestHp = Math.max(1, e.armor.chestHp * scale);
@@ -4289,7 +5783,13 @@ export class EnemyManager {
             if (e.armor.helmetHp > 0) e.armor.helmetHp = Math.max(1, e.armor.helmetHp * scale);
             e.armor.capacityApplied = nextCap;
           }
-          const desiredAim = this.getTelegraphDuration('heavy', e.squadRole, settings);
+          const desiredAim = this.getTelegraphDuration(
+            'heavy',
+            e.squadRole,
+            settings,
+            e.bossKind,
+            e.bossEnraged
+          );
           if (Math.abs(e.aimTelegraphDuration - desiredAim) > 0.005) {
             const frac =
               e.aimTelegraphDuration > 0.01 ? e.aimTelegraphTimer / e.aimTelegraphDuration : 1;
@@ -4300,9 +5800,9 @@ export class EnemyManager {
             }
           }
         } else {
-          e.suppression = Math.max(0, e.suppression - dt);
+          e.suppression = Math.max(0, e.suppression - dt * suppDecayMul);
         }
-        e.morale = Math.min(1.0, e.morale + dt * 0.07 * effCourage);
+        e.morale = Math.min(1.0, e.morale + dt * 0.07 * effCourage * (suppDecayMul > 1 ? 1.5 : 1.0));
         e.repositionTimer -= dt;
         e.fireCooldown = Math.max(0, e.fireCooldown - dt);
         e.avoidTimer = Math.max(0, e.avoidTimer - dt);
@@ -4436,7 +5936,13 @@ export class EnemyManager {
               if (e.aiState !== 'cover_peek') {
                 e.aiState = 'cover_peek';
                 e.stateTimer = 2.4;
-                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                e.aimTelegraphDuration = this.getTelegraphDuration(
+                  e.archetype,
+                  e.squadRole,
+                  settings,
+                  e.bossKind,
+                  e.bossEnraged
+                );
                 e.aimTelegraphTimer = e.aimTelegraphDuration;
                 if (isHeavy) {
                   e.fireCooldown = Math.min(e.fireCooldown, e.aimTelegraphDuration);
@@ -4524,7 +6030,7 @@ export class EnemyManager {
               } else if (!found) {
                 if (e.onScreen && hasClearLos && distP >= 7.0 && distP <= 14.0) {
                   e.aiState = 'cover_peek';
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4558,7 +6064,7 @@ export class EnemyManager {
                 } else if (e.onScreen && hasClearLos) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4571,7 +6077,7 @@ export class EnemyManager {
               } else if (e.onScreen && hasClearLos) {
                 e.aiState = 'cover_peek';
                 e.stateTimer = e.squadRole === 'suppressor' ? 2.4 : 2.1;
-                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                 e.aimTelegraphTimer = e.aimTelegraphDuration;
                 e.hasAimLock = false;
                 e.aimGlintActive = false;
@@ -4719,7 +6225,7 @@ export class EnemyManager {
                 } else if (e.onScreen && hasClearLos && !outsideLeash) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4760,7 +6266,7 @@ export class EnemyManager {
                 if (!outsideLeash && e.onScreen && hasClearLos) {
                   e.aiState = 'cover_peek';
                   e.stateTimer = 2.2;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
@@ -4903,7 +6409,7 @@ export class EnemyManager {
                 e.aimRaiseAmount += ((steppingToPeek ? 0.55 : 0.3) - e.aimRaiseAmount) * Math.min(1, dt * 8);
                 if (e.lostLosTimer > 0.3) {
                   e.hasAimLock = false;
-                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings);
+                  e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                 }
               }
@@ -5057,6 +6563,14 @@ export class EnemyManager {
       }
     }
 
+    if (this.pendingSummons.length > 0) {
+      for (let si = 0; si < this.pendingSummons.length; si++) {
+        const s = this.pendingSummons[si];
+        this.callbacks.onBossSummon?.(s.boss, s.units, s.bannerText);
+      }
+      this.pendingSummons.length = 0;
+    }
+
     this.stepProjectiles(
       dt,
       playerX,
@@ -5098,28 +6612,43 @@ export class EnemyManager {
     const shieldStaggered = e.shieldStaggerTimer > 0 && e.alive;
 
     if (e.shieldGroup) {
-      if (shieldExposed) {
-        e.shieldGroup.rotation.set(0.14, -1.25, 0);
-        e.shieldGroup.position.set(-0.42, 0.36, 0.24);
-      } else if (shieldStaggered) {
-        e.shieldGroup.rotation.set(0.08, -0.95, 0);
-        e.shieldGroup.position.set(-0.34, 0.4, 0.28);
+      if (e.bossShieldBroken) {
+        e.shieldGroup.visible = false;
       } else {
-        const wobbleAmp = e.shieldHeatFrac * 0.085;
-        const wobbleZ =
-          wobbleAmp > 0.002 ? Math.sin(this.elapsedTime * 28.0 + e.id) * wobbleAmp : 0;
-        const wobbleY =
-          wobbleAmp > 0.002 ? Math.cos(this.elapsedTime * 19.0 + e.id) * wobbleAmp * 0.55 : 0;
-        e.shieldGroup.rotation.set(-e.shieldRecoil * 0.28, wobbleY, wobbleZ);
-        e.shieldGroup.position.set(
-          0.1,
-          0.42 - e.shieldRecoil * 0.03,
-          0.44 - e.shieldRecoil * 0.18
-        );
+        e.shieldGroup.visible = true;
+        if (shieldExposed) {
+          e.shieldGroup.rotation.set(0.14, -1.25, 0);
+          e.shieldGroup.position.set(-0.42, 0.36, 0.24);
+        } else if (shieldStaggered) {
+          e.shieldGroup.rotation.set(0.08, -0.95, 0);
+          e.shieldGroup.position.set(-0.34, 0.4, 0.28);
+        } else {
+          const wobbleAmp = e.shieldHeatFrac * 0.085;
+          const wobbleZ =
+            wobbleAmp > 0.002 ? Math.sin(this.elapsedTime * 28.0 + e.id) * wobbleAmp : 0;
+          const wobbleY =
+            wobbleAmp > 0.002 ? Math.cos(this.elapsedTime * 19.0 + e.id) * wobbleAmp * 0.55 : 0;
+          e.shieldGroup.rotation.set(-e.shieldRecoil * 0.28, wobbleY, wobbleZ);
+          e.shieldGroup.position.set(
+            0.1,
+            0.42 - e.shieldRecoil * 0.03,
+            0.44 - e.shieldRecoil * 0.18
+          );
+        }
       }
     }
 
-    const maxStride = isHeavy ? 0.34 : isShield ? 0.36 : isRusher ? 0.68 : 0.54;
+    const maxStride = isHeavy
+      ? e.bossKind === 'budelis' && e.bossPhase >= 3
+        ? 0.58
+        : 0.34
+      : isShield
+        ? e.bossKind === 'taranas' && e.bossPhase >= 2
+          ? 0.58
+          : 0.36
+        : isRusher
+          ? 0.68
+          : 0.54;
     const strideAmp =
       e.planted || moveSpeed <= 0.1
         ? 0
@@ -5389,7 +6918,7 @@ export class EnemyManager {
       const e = this.enemies[i];
       if (e.alive) {
         e.hp = 0;
-        this.finalizeEnemyDeath(e);
+        this.finalizeEnemyDeath(e, true);
       }
       e.collapsing = false;
       e.corpseFade = 1;
@@ -5406,6 +6935,8 @@ export class EnemyManager {
       for (const m of e.bodyMats) m.dispose();
       if (e.shieldMat) e.shieldMat.dispose();
       if (e.laserMat) e.laserMat.dispose();
+      if (e.bossTelegraphMat) e.bossTelegraphMat.dispose();
+      if (e.leaderBeaconMat) e.leaderBeaconMat.dispose();
     }
   }
 }
