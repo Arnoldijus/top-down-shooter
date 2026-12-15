@@ -5,7 +5,9 @@ import { PlayerController } from './player';
 import { PixelRenderer } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
+  clearPlayerSave,
   CombatFeedback,
+  countEchoStackTotal,
   createScarFromEcho,
   DEFAULT_SCAR_CONFIG,
   DEFAULT_SETTINGS,
@@ -15,17 +17,23 @@ import {
   GameSettings,
   getLiveEchoById,
   HitMarkerKind,
+  HubCalloutView,
+  HubInteractAnchor,
+  loadPlayerSave,
   loadSavedDefaults,
+  LocationId,
   rollWeightedEcho,
+  savePlayerSave,
   ScarTuningConfig,
   SUBAREA_NAMES,
+  WEAPON_ECHO_POOL,
   WeaponEchoDef,
   WeaponId
 } from './types';
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
-import { generateWorld, INDEX_TO_SUBAREA } from './worldGen';
+import { generateTownHallHub, generateWorld, INDEX_TO_SUBAREA } from './worldGen';
 
-type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
+type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'CHECKPOINT' | 'GAME_OVER';
 
 const gameRootEl = document.getElementById('game-root')!;
 const diagDot = document.getElementById('diag-webgl-dot')!;
@@ -40,6 +48,7 @@ const wavePips = Array.from(document.querySelectorAll<HTMLElement>('#wave-pips .
 const waveBannerEl = document.getElementById('wave-banner')!;
 const echoToastEl = document.getElementById('echo-toast')!;
 const enemyRemainingEl = document.getElementById('enemy-remaining')!;
+const hudHintsEl = document.getElementById('hud-hints')!;
 const coverBadgeEl = document.getElementById('cover-badge')!;
 const momentumBadgeEl = document.getElementById('momentum-badge')!;
 const weaponNameEl = document.getElementById('weapon-name')!;
@@ -61,8 +70,19 @@ const hpContestedFillEl = document.getElementById('hp-contested-fill')!;
 const damageVignetteEl = document.getElementById('damage-vignette')!;
 const calloutLayerEl = document.getElementById('callout-layer')!;
 const finisherPromptEl = document.getElementById('finisher-prompt')!;
+const hubPromptEl = document.getElementById('hub-prompt')!;
 const mainMenuOverlayEl = document.getElementById('main-menu-overlay')!;
 const btnPlayGameEl = document.getElementById('btn-play-game')!;
+const checkpointOverlayEl = document.getElementById('checkpoint-overlay')!;
+const checkpointTitleEl = document.getElementById('checkpoint-title')!;
+const checkpointSubtitleEl = document.getElementById('checkpoint-subtitle')!;
+const cpStatWavesEl = document.getElementById('cp-stat-waves')!;
+const cpStatKillsEl = document.getElementById('cp-stat-kills')!;
+const cpStatEchoesEl = document.getElementById('cp-stat-echoes')!;
+const cpStatTimeEl = document.getElementById('cp-stat-time')!;
+const cpEchoListEl = document.getElementById('cp-echo-list')!;
+const btnCheckpointExtractEl = document.getElementById('btn-checkpoint-extract') as HTMLButtonElement;
+const btnCheckpointContinueEl = document.getElementById('btn-checkpoint-continue') as HTMLButtonElement;
 const endScreenOverlayEl = document.getElementById('end-screen-overlay')!;
 const endScreenTitleEl = document.getElementById('end-screen-title')!;
 const endScreenSubtitleEl = document.getElementById('end-screen-subtitle')!;
@@ -88,12 +108,17 @@ const btnEvolveWeaponEl = document.getElementById('btn-evolve-weapon') as HTMLBu
 const invZoneFeedbackEl = document.getElementById('inv-zone-feedback')!;
 const invScarsCountEl = document.getElementById('inv-scars-count')!;
 const invScarsListEl = document.getElementById('inv-scars-list')!;
+const invStashTitleEl = document.getElementById('inv-stash-title')!;
 const invStashCountEl = document.getElementById('inv-stash-count')!;
 const invStashTargetEl = document.getElementById('inv-stash-target')!;
 const invStashGridEl = document.getElementById('inv-stash-grid')!;
 
 let finisherPromptVisible = false;
 let finisherPromptInRange = false;
+let hubPromptVisible = false;
+let hubPromptLastText = '';
+let hubPromptLastLocked = false;
+let latestHubCallouts: readonly HubCalloutView[] = [];
 
 const CALLOUT_POOL_SIZE = 4;
 const calloutEls: HTMLDivElement[] = [];
@@ -110,6 +135,16 @@ for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
   calloutVisible.push(false);
 }
 
+function hideHubPrompt(): void {
+  if (hubPromptVisible) {
+    hubPromptEl.classList.add('hidden');
+    hubPromptEl.classList.remove('interactable', 'locked');
+    hubPromptVisible = false;
+    hubPromptLastText = '';
+    hubPromptLastLocked = false;
+  }
+}
+
 function hideAllCallouts(): void {
   for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
     if (calloutVisible[i]) {
@@ -123,6 +158,7 @@ function hideAllCallouts(): void {
     finisherPromptVisible = false;
     finisherPromptInRange = false;
   }
+  hideHubPrompt();
 }
 
 const reticleSvg = document.getElementById('reticle-svg') as unknown as SVGSVGElement;
@@ -168,10 +204,20 @@ try {
   throw err;
 }
 
+let sceneHemiLight: THREE.HemisphereLight | null = null;
+let sceneDirLight: THREE.DirectionalLight | null = null;
+for (let i = 0; i < pixelRenderer.scene.children.length; i++) {
+  const ch = pixelRenderer.scene.children[i];
+  if (ch instanceof THREE.HemisphereLight) sceneHemiLight = ch;
+  else if (ch instanceof THREE.DirectionalLight) sceneDirLight = ch;
+}
+
 const fx = new FxPoolManager();
 pixelRenderer.scene.add(fx.group);
 
 let currentSeed = 20261211;
+let currentLocation: LocationId = 'HUB';
+let loadedInitialSave = false;
 let builtWorld!: BuiltWorld;
 let enemyMgr!: EnemyManager;
 let player!: PlayerController;
@@ -184,6 +230,75 @@ let hitMarkerTimer = 0;
 let hitMarkerKind: HitMarkerKind = 'normal';
 let reticleGoldFlashTimer = 0;
 let hitstopTimer = 0;
+
+const EXECUTION_LUNGE_DURATION = 0.18;
+const EXECUTION_SLOWMO_SCALE = 0.3;
+const EXECUTION_HITSTOP_DURATION = 0.08;
+const EXECUTION_RECOVER_DURATION = 0.08;
+
+let timeScale = 1.0;
+const executionState = {
+  active: false,
+  targetId: -1,
+  elapsedReal: 0,
+  durationReal: EXECUTION_LUNGE_DURATION,
+  startX: 0,
+  startZ: 0,
+  endX: 0,
+  endZ: 0,
+  dirX: 0,
+  dirZ: 1,
+  impactDone: false,
+  recovering: false,
+  recoverElapsed: 0,
+  recoverDuration: EXECUTION_RECOVER_DURATION
+};
+
+function cancelExecutionSequence(): void {
+  if (executionState.targetId >= 0 && enemyMgr) {
+    enemyMgr.setExecutionLock(executionState.targetId, false);
+  }
+  executionState.active = false;
+  executionState.targetId = -1;
+  executionState.elapsedReal = 0;
+  executionState.impactDone = false;
+  executionState.recovering = false;
+  executionState.recoverElapsed = 0;
+  timeScale = 1.0;
+  if (player) {
+    player.setExecutionPose('none', 0);
+  }
+}
+
+function applyLocationLighting(loc: LocationId): void {
+  if (loc === 'HUB') {
+    if (sceneHemiLight) {
+      sceneHemiLight.color.setHex(0x6c7482);
+      sceneHemiLight.groundColor.setHex(0x2d241c);
+      sceneHemiLight.intensity = 0.56;
+    }
+    if (sceneDirLight) {
+      sceneDirLight.color.setHex(0x9fb8d2);
+      sceneDirLight.intensity = 0.42;
+    }
+    pixelRenderer.scene.background = new THREE.Color(0x121519);
+    pixelRenderer.scene.fog = new THREE.FogExp2(0x121519, 0.0075);
+    pixelRenderer.renderer.setClearColor(0x121519, 1);
+  } else {
+    if (sceneHemiLight) {
+      sceneHemiLight.color.setHex(0xb2c5d1);
+      sceneHemiLight.groundColor.setHex(0x454d44);
+      sceneHemiLight.intensity = 1.32;
+    }
+    if (sceneDirLight) {
+      sceneDirLight.color.setHex(0xdce6ec);
+      sceneDirLight.intensity = 1.12;
+    }
+    pixelRenderer.scene.background = new THREE.Color(0x242c32);
+    pixelRenderer.scene.fog = new THREE.FogExp2(0x242c32, 0.0105);
+    pixelRenderer.renderer.setClearColor(0x232b31, 1);
+  }
+}
 
 function syncVignetteTheme(hpFrac: number): void {
   const key = Math.max(0, Math.min(100, Math.round(hpFrac * 100)));
@@ -376,6 +491,12 @@ function spawnRandomEchoNearPlayer(): void {
   exposeDebugState();
 }
 
+function persistPlayerProgress(): void {
+  if (player) {
+    savePlayerSave(player.exportSaveData());
+  }
+}
+
 function updateGroundEchoes(dt: number): void {
   const collectRadiusSq = 1.65 * 1.65;
   for (let i = groundEchoes.length - 1; i >= 0; i--) {
@@ -387,12 +508,12 @@ function updateGroundEchoes(dt: number): void {
     const dx = item.x - player.x;
     const dz = item.z - player.z;
     if (dx * dx + dz * dz <= collectRadiusSq) {
-      player.echoStash.push(item.echo);
+      player.addRunEcho(item.echo.id, 1);
       pixelRenderer.scene.remove(item.mesh);
       groundEchoes.splice(i, 1);
       const colorHex = item.echo.category === 'long_range' ? 0x7be0e8 : 0xf4ae52;
       fx.spawnChipBurst(item.x, 0.55, item.z, 0, 1, 8, colorHex, 0.9);
-      showEchoToast(`ECHO ACQUIRED: ${item.echo.name} [Press I]`, 3.0);
+      showEchoToast(`RUN ECHO ACQUIRED: ${item.echo.name} [Press I]`, 3.0);
     }
   }
 }
@@ -407,6 +528,7 @@ function renderSlotCard(
   el.replaceChildren();
   if (echo) {
     el.className = `inv-slot-card occupied ${themeClass}`;
+    el.disabled = true;
     const top = document.createElement('div');
     top.className = 'inv-slot-top';
     const lbl = document.createElement('span');
@@ -423,12 +545,13 @@ function renderSlotCard(
     desc.textContent = echo.description;
 
     const hint = document.createElement('div');
-    hint.className = 'inv-slot-hint';
-    hint.textContent = 'Click to unequip';
+    hint.className = 'inv-slot-hint locked-hint';
+    hint.textContent = 'LOCKED UNTIL EVOLVED';
 
     el.append(top, name, desc, hint);
   } else {
     el.className = `inv-slot-card empty ${themeClass}`;
+    el.disabled = false;
     const top = document.createElement('div');
     top.className = 'inv-slot-top';
     const lbl = document.createElement('span');
@@ -514,22 +637,43 @@ function renderInventoryUI(): void {
     }
   }
 
+  const inHub = currentLocation === 'HUB';
+  const source: 'vault' | 'run' = inHub ? 'vault' : 'run';
+  const sourceMap = inHub ? player.vaultEchoes : player.runEchoes;
+  const totalCount = countEchoStackTotal(sourceMap);
+
   const targetName = selectedInventoryWeapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE';
-  invStashCountEl.textContent = String(player.echoStash.length);
+  invStashTitleEl.textContent = inHub ? 'ECHO VAULT (ROTUŠĖ)' : 'RUN ECHOES (UNBANKED)';
+  invStashCountEl.textContent = String(totalCount);
   invStashTargetEl.className = `inv-stash-target ${themeClass}`;
   invStashTargetEl.textContent = `Click Echo to slot into: ${targetName}`;
   invStashGridEl.replaceChildren();
-  if (player.echoStash.length === 0) {
+
+  const stackedItems: Array<{ echo: WeaponEchoDef; qty: number; compatible: boolean }> = [];
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    const echo = WEAPON_ECHO_POOL[i];
+    const qty = Math.floor(sourceMap[echo.id] ?? 0);
+    if (qty > 0) {
+      stackedItems.push({
+        echo,
+        qty,
+        compatible: player.isEchoCompatible(selectedInventoryWeapon, echo)
+      });
+    }
+  }
+  stackedItems.sort((a, b) => Number(b.compatible) - Number(a.compatible));
+
+  if (stackedItems.length === 0) {
     const emptyStash = document.createElement('div');
     emptyStash.className = 'inv-stash-empty';
-    emptyStash.textContent = 'Echo Stash is empty. Press J -> Spawn Random Echo and walk over the drop.';
+    emptyStash.textContent = inHub
+      ? 'Echo Vault is empty. Extract from Rotušės aikštė after Wave 4 to bank Echoes!'
+      : 'No unbanked Run Echoes yet. Clear waves or press J -> Spawn Random Echo!';
     invStashGridEl.appendChild(emptyStash);
   } else {
-    for (let i = 0; i < player.echoStash.length; i++) {
-      const rawEcho = player.echoStash[i];
-      const echo = getLiveEchoById(rawEcho.id) ?? rawEcho;
+    for (let i = 0; i < stackedItems.length; i++) {
+      const { echo, qty, compatible } = stackedItems[i];
       const echoTheme = echo.category === 'short_range' ? 'theme-shotgun' : 'theme-rifle';
-      const compatible = player.isEchoCompatible(selectedInventoryWeapon, echo);
       const card = document.createElement('button');
       card.type = 'button';
       card.className = compatible
@@ -542,7 +686,12 @@ function renderInventoryUI(): void {
       const name = document.createElement('span');
       name.className = 'inv-stash-card-name';
       name.textContent = echo.name;
-      top.appendChild(name);
+
+      const qtyBadge = document.createElement('span');
+      qtyBadge.className = 'inv-stash-qty-badge';
+      qtyBadge.textContent = `x${qty}`;
+
+      top.append(name, qtyBadge);
 
       const desc = document.createElement('div');
       desc.className = 'inv-stash-card-desc';
@@ -551,11 +700,12 @@ function renderInventoryUI(): void {
       card.append(top, desc);
       card.addEventListener('click', () => {
         if (!compatible) return;
-        const slotted = player.equipEcho(selectedInventoryWeapon, i, settings);
+        const slotted = player.equipEchoFromSource(selectedInventoryWeapon, echo.id, source, settings);
         if (slotted) {
-          invFeedbackMsg = `Slotted ${echo.name} into ${targetName}.`;
+          persistPlayerProgress();
+          invFeedbackMsg = `Slotted ${echo.name} into ${targetName} (Locked until Evolved).`;
         } else {
-          invFeedbackMsg = `${targetName} slots are full (2/2). Unequip a slot or Evolve first.`;
+          invFeedbackMsg = `${targetName} slots are full (2/2). Evolve weapon to fuse them into a Scar!`;
         }
         renderInventoryUI();
         updateHudAndReticle();
@@ -850,40 +1000,59 @@ function stepWaveSpawner(dt: number): void {
 }
 
 function startWave(waveNum: number): void {
-  if (waveNum > 4) {
-    wavesCleared = 4;
-    enterEndState('VICTORY');
-    return;
-  }
   currentWave = Math.max(1, waveNum);
+  const cycle = Math.floor((currentWave - 1) / 4);
+  const archetypeIdx = (currentWave - 1) % 4;
   sandboxWaveHold = false;
   waveQueue = [];
 
-  if (currentWave === 1) {
-    // Wave 1: 12 Rushers total, 1 every 1.5s alternating Streets 0 & 1
-    for (let i = 0; i < 12; i++) {
+  if (archetypeIdx === 0) {
+    // Wave 1 archetype: Rushers (scales smoothly across cycles)
+    const count = 12 + Math.min(20, cycle * 4);
+    const interval = Math.max(0.95, 1.5 - cycle * 0.12);
+    for (let i = 0; i < count; i++) {
+      const units: WaveUnitSpec[] = [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }];
+      if (cycle > 0 && i === Math.floor(count * 0.5)) {
+        const extraGren = Math.min(2, cycle);
+        for (let g = 0; g < extraGren; g++) {
+          units.push({ archetype: 'grenadier', street: ((g + 1) % 3) as 0 | 1 | 2 });
+        }
+      }
       waveQueue.push({
-        delay: i === 0 ? 0 : 1.5,
-        units: [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }]
+        delay: i === 0 ? 0 : interval,
+        units
       });
     }
-    showWaveBanner('WAVE 1/4 · THE FIRST SWARM');
-  } else if (currentWave === 2) {
-    // Wave 2: 24 Rushers total, 2 simultaneously every 1.5s across Streets 0, 1 & 2
-    for (let i = 0; i < 12; i++) {
+    showWaveBanner(
+      cycle === 0
+        ? `WAVE ${currentWave} · THE FIRST SWARM`
+        : `WAVE ${currentWave} · CYCLE ${cycle + 1} SWARM`
+    );
+  } else if (archetypeIdx === 1) {
+    // Wave 2 archetype: Paired Rushers across all 3 streets
+    const pairs = 12 + Math.min(8, cycle * 2);
+    const interval = Math.max(1.0, 1.5 - cycle * 0.1);
+    for (let i = 0; i < pairs; i++) {
       const sA = (i % 3) as 0 | 1 | 2;
       const sB = ((i + 1) % 3) as 0 | 1 | 2;
+      const units: WaveUnitSpec[] = [
+        { archetype: 'rusher', street: sA },
+        { archetype: 'rusher', street: sB }
+      ];
+      if (cycle > 0 && i === Math.floor(pairs * 0.5)) {
+        const extraGren = Math.min(3, cycle);
+        for (let g = 0; g < extraGren; g++) {
+          units.push({ archetype: 'grenadier', street: (g % 3) as 0 | 1 | 2 });
+        }
+      }
       waveQueue.push({
-        delay: i === 0 ? 0 : 1.5,
-        units: [
-          { archetype: 'rusher', street: sA },
-          { archetype: 'rusher', street: sB }
-        ]
+        delay: i === 0 ? 0 : interval,
+        units
       });
     }
-    showWaveBanner('WAVE 2/4 · ESCALATED PRESSURE');
-  } else if (currentWave === 3) {
-    // Wave 3: 16 Rushers + 2 Riot Shields (Shields at t=0s and t=9.0s frontally; continuous 1.5s Rushers with 2-packs midway)
+    showWaveBanner(`WAVE ${currentWave} · ESCALATED PRESSURE`);
+  } else if (archetypeIdx === 2) {
+    // Wave 3 archetype: Rushers + Riot Shields
     waveQueue.push({
       delay: 0,
       units: [
@@ -932,22 +1101,51 @@ function startWave(waveNum: number): void {
     waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 0 }] });
     waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 1 }] });
     waveQueue.push({ delay: 1.5, units: [{ archetype: 'rusher', street: 2 }] });
-    showWaveBanner('WAVE 3/4 · ENTER THE RIOT SHIELDS');
+
+    if (cycle > 0) {
+      const extraShields = Math.min(4, cycle);
+      const extraRushers = Math.min(12, cycle * 4);
+      for (let es = 0; es < extraShields; es++) {
+        waveQueue.push({
+          delay: 1.5,
+          units: [
+            { archetype: 'shield', street: (es % 3) as 0 | 1 | 2 },
+            { archetype: 'rusher', street: ((es + 1) % 3) as 0 | 1 | 2 }
+          ]
+        });
+      }
+      for (let er = 0; er < extraRushers; er += 2) {
+        waveQueue.push({
+          delay: 1.4,
+          units: [
+            { archetype: 'rusher', street: (er % 3) as 0 | 1 | 2 },
+            { archetype: 'rusher', street: ((er + 2) % 3) as 0 | 1 | 2 }
+          ]
+        });
+      }
+    }
+    showWaveBanner(`WAVE ${currentWave} · ENTER THE RIOT SHIELDS`);
   } else {
-    // Wave 4 (Final Wave): 3 Riot Shields + 1 Heavy, ZERO Rushers
-    waveQueue.push({
-      delay: 0,
-      units: [
-        { archetype: 'shield', street: 0 },
-        { archetype: 'shield', street: 1 },
-        { archetype: 'heavy', street: 2 }
-      ]
-    });
-    waveQueue.push({
-      delay: 4.0,
-      units: [{ archetype: 'shield', street: 0 }]
-    });
-    showWaveBanner('WAVE 4/4 · THE HEAVY SUPPRESSOR');
+    // Wave 4 archetype: Riot Shields + Heavy Suppressors (zero Rushers)
+    const firstBatch: WaveUnitSpec[] = [
+      { archetype: 'shield', street: 0 },
+      { archetype: 'shield', street: 1 },
+      { archetype: 'heavy', street: 2 }
+    ];
+    const extraHeavies = Math.min(3, cycle);
+    for (let h = 0; h < extraHeavies; h++) {
+      firstBatch.push({ archetype: 'heavy', street: (h % 2) as 0 | 1 });
+    }
+    waveQueue.push({ delay: 0, units: firstBatch });
+
+    const secondBatch: WaveUnitSpec[] = [{ archetype: 'shield', street: 0 }];
+    const extraShields = Math.min(4, cycle);
+    for (let sh = 0; sh < extraShields; sh++) {
+      secondBatch.push({ archetype: 'shield', street: ((sh + 1) % 3) as 0 | 1 | 2 });
+    }
+    waveQueue.push({ delay: 4.0, units: secondBatch });
+
+    showWaveBanner(`WAVE ${currentWave} · THE HEAVY SUPPRESSOR`);
   }
 
   wavePendingSpawns = countWavePendingSpawns();
@@ -955,7 +1153,15 @@ function startWave(waveNum: number): void {
   stepWaveSpawner(0);
 }
 
-function buildOrRebuildWorld(seed: number, startCombat = true): void {
+function loadLocation(
+  location: LocationId,
+  options: { seed?: number; startCombat?: boolean; clearRunEchoes?: boolean } = {}
+): void {
+  cancelExecutionSequence();
+  const seed = options.seed ?? currentSeed;
+  const startCombat = options.startCombat ?? false;
+  const clearRunEchoes = options.clearRunEchoes ?? false;
+
   if (builtWorld) {
     pixelRenderer.scene.remove(builtWorld.group);
     builtWorld.dispose();
@@ -966,13 +1172,22 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
     enemyMgr.dispose();
   }
   hideAllCallouts();
+  latestHubCallouts = [];
   clearGroundEchoes();
   echoToastEl.classList.add('hidden');
   echoToastTimer = 0;
   invFeedbackMsg = '';
   fx.clearPersistentClutter();
 
-  const grid = generateWorld(seed, settings.arenaSize);
+  currentLocation = location;
+  applyLocationLighting(location);
+  gameRootEl.classList.toggle('in-hub', location === 'HUB');
+  hudHintsEl.textContent =
+    location === 'HUB'
+      ? 'WASD Move · Space Dash · E Interact · I Echo Vault / Inventory · J Settings'
+      : 'WASD Move · Space Dash · F/Shift Shove · E Finisher · LMB Fire · RMB/G Frag · R Reload · 1/2 Weapon · C Crouch · I Inventory · J Settings';
+
+  const grid = location === 'HUB' ? generateTownHallHub(seed) : generateWorld(seed, settings.arenaSize);
   builtWorld = buildWorldScene(grid, settings);
   pixelRenderer.scene.add(builtWorld.group);
 
@@ -989,12 +1204,20 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
     );
     pixelRenderer.scene.add(player.root);
     playerMaxHp = Math.max(1, player.hp);
+    if (!loadedInitialSave) {
+      loadedInitialSave = true;
+      const saved = loadPlayerSave();
+      if (saved) {
+        player.importSaveData(saved, settings);
+      }
+    }
   } else {
     player.resetForNewMap(
       grid.playerSpawn.x,
       grid.playerSpawn.z,
       grid.playerSpawn.yaw,
-      settings
+      settings,
+      clearRunEchoes
     );
     player.hp = playerMaxHp;
   }
@@ -1009,36 +1232,42 @@ function buildOrRebuildWorld(seed: number, startCombat = true): void {
   hitMarkerTimer = 0;
   reticleGoldFlashTimer = 0;
   hitstopTimer = 0;
-  runTimeSeconds = 0;
-  runKills = 0;
-  runExecutions = 0;
-  wavesCleared = 0;
+  if (location === 'SQUARE' && startCombat) {
+    runTimeSeconds = 0;
+    runKills = 0;
+    runExecutions = 0;
+    wavesCleared = 0;
+  }
+
   pixelRenderer.snapFocus(player.x, player.z);
-  if (startCombat) {
+  if (location === 'SQUARE' && startCombat) {
     startWave(1);
   } else {
     waveBannerEl.classList.add('hidden');
     waveBannerTimer = 0;
   }
+
   damageVignetteOpacity = 0;
   lastVignetteOpacity = 0;
   lastVignetteHpKey = -1;
   syncVignetteTheme(1);
   damageVignetteEl.style.opacity = '0';
   endScreenOverlayEl.classList.add('hidden');
-  if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
-    gameState = 'PLAYING';
-  }
+  checkpointOverlayEl.classList.add('hidden');
   if (inventoryOpen) {
     renderInventoryUI();
   }
 }
 
-buildOrRebuildWorld(currentSeed, false);
+loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: true });
 
 function regenerateMap(startCombat = true): void {
+  if (currentLocation !== 'SQUARE') {
+    showEchoToast('MAP REGENERATION AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
+    return;
+  }
   currentSeed = ((currentSeed * 1664525 + 1013904223) >>> 0) || 1337;
-  buildOrRebuildWorld(currentSeed, startCombat);
+  loadLocation('SQUARE', { seed: currentSeed, startCombat, clearRunEchoes: false });
 }
 
 const settingsUI = new SettingsUI(settings, scarConfig, {
@@ -1049,8 +1278,12 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
       pixelRenderer.setRenderHeight(settings.renderHeight);
     } else if (key === 'rusherHp') {
       enemyMgr.syncRusherHp(settings.rusherHp);
-    } else if (needsRegen) {
-      buildOrRebuildWorld(currentSeed, gameState === 'PLAYING' || gameState === 'PAUSED');
+    } else if (needsRegen && currentLocation === 'SQUARE') {
+      loadLocation('SQUARE', {
+        seed: currentSeed,
+        startCombat: gameState === 'PLAYING' || gameState === 'PAUSED',
+        clearRunEchoes: false
+      });
     }
   },
   onTuningChanged: () => {
@@ -1067,9 +1300,17 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
   onReset: () => {
     builtWorld.updateGrassDensity(settings.dirtGrassDensity);
     pixelRenderer.setRenderHeight(settings.renderHeight);
-    buildOrRebuildWorld(currentSeed, gameState === 'PLAYING' || gameState === 'PAUSED');
+    loadLocation(currentLocation, {
+      seed: currentSeed,
+      startCombat: currentLocation === 'SQUARE' && (gameState === 'PLAYING' || gameState === 'PAUSED'),
+      clearRunEchoes: false
+    });
   },
   onSandboxSpawn: (archetype, count) => {
+    if (currentLocation !== 'SQUARE') {
+      showEchoToast('SANDBOX COMBAT TOOLS AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
+      return;
+    }
     const units: WaveUnitSpec[] = [];
     for (let i = 0; i < count; i++) {
       units.push({
@@ -1084,19 +1325,29 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     exposeDebugState();
   },
   onSandboxNextWave: () => {
+    if (currentLocation !== 'SQUARE') {
+      showEchoToast('WAVE CONTROLS AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
+      return;
+    }
     enemyMgr.clearAllLiving();
     waveQueue = [];
     waveSpawnTimer = 0;
     wavePendingSpawns = 0;
     betweenWaveTimer = 0;
     lastIntermissionSec = -1;
-    const nextWave = currentWave >= 4 ? 1 : currentWave + 1;
-    wavesCleared = Math.max(0, nextWave - 1);
+    const nextWave = currentWave + 1;
+    wavesCleared = Math.max(wavesCleared, currentWave);
     startWave(nextWave);
     updateHudAndReticle();
     exposeDebugState();
   },
   onSandboxClearAll: () => {
+    if (currentLocation !== 'SQUARE') {
+      showEchoToast('SANDBOX COMBAT TOOLS AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
+      return;
+    }
+    cancelExecutionSequence();
+    hitstopTimer = 0;
     enemyMgr.clearAllLiving();
     waveQueue = [];
     waveSpawnTimer = 0;
@@ -1119,14 +1370,39 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     lastVignetteHpKey = -1;
     damageVignetteEl.style.opacity = '0';
     endScreenOverlayEl.classList.add('hidden');
-    if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
+    checkpointOverlayEl.classList.add('hidden');
+    if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT') {
       gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
     }
     updateHudAndReticle();
     exposeDebugState();
   },
   onSandboxSpawnEcho: () => {
+    if (currentLocation !== 'SQUARE') {
+      showEchoToast('ECHO DROPS AVAILABLE IN ROTUŠĖS AIKŠTĖ', 2.2);
+      return;
+    }
     spawnRandomEchoNearPlayer();
+  },
+  onResetEverything: () => {
+    cancelExecutionSequence();
+    hitstopTimer = 0;
+    clearPlayerSave();
+    player.resetAllProgression(settings);
+    keys.clear();
+    leftMouseDown = false;
+    inventoryOpen = false;
+    runTimeSeconds = 0;
+    runKills = 0;
+    runExecutions = 0;
+    wavesCleared = 0;
+    gameState = 'PLAYING';
+    loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: true });
+    syncOverlayUi();
+    updateHudAndReticle();
+    showEchoToast('NEW GAME · ALL PROGRESS RESET', 3.0);
+    debugStateAccum = 0;
+    exposeDebugState();
   }
 });
 
@@ -1160,11 +1436,13 @@ const finisherLungeOut = { x: 0, z: 0 };
 
 function syncOverlayUi(): void {
   const onMenu = gameState === 'MAIN_MENU';
-  const onEnd = gameState === 'GAME_OVER' || gameState === 'VICTORY';
+  const onCheckpoint = gameState === 'CHECKPOINT';
+  const onEnd = gameState === 'GAME_OVER';
   mainMenuOverlayEl.classList.toggle('hidden', !onMenu);
+  checkpointOverlayEl.classList.toggle('hidden', !onCheckpoint);
   endScreenOverlayEl.classList.toggle('hidden', !onEnd);
   inventoryOverlayEl.classList.toggle('hidden', !inventoryOpen);
-  gameRootEl.classList.toggle('menu-open', onMenu || onEnd || inventoryOpen);
+  gameRootEl.classList.toggle('menu-open', onMenu || onCheckpoint || onEnd || inventoryOpen);
 }
 
 function syncGameState(): void {
@@ -1202,9 +1480,55 @@ function formatRunTime(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
-  if (gameState === result) return;
-  gameState = result;
+function formatRunEchoSummary(): string {
+  const parts: string[] = [];
+  for (let i = 0; i < WEAPON_ECHO_POOL.length; i++) {
+    const echo = WEAPON_ECHO_POOL[i];
+    const qty = Math.floor(player.runEchoes[echo.id] ?? 0);
+    if (qty > 0) {
+      parts.push(`${echo.name} x${qty}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'None';
+}
+
+function enterCheckpointState(bonusEchoName?: string): void {
+  if (gameState === 'CHECKPOINT') return;
+  cancelExecutionSequence();
+  hitstopTimer = 0;
+  gameState = 'CHECKPOINT';
+  leftMouseDown = false;
+  keys.clear();
+  inventoryOpen = false;
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  hideAllCallouts();
+  waveBannerEl.classList.add('hidden');
+  waveBannerTimer = 0;
+
+  const runTotal = player.getRunEchoTotal();
+  checkpointTitleEl.textContent = `WAVE ${wavesCleared} CLEARED`;
+  checkpointSubtitleEl.textContent = bonusEchoName
+    ? `BONUS ECHO EARNED: ${bonusEchoName.toUpperCase()} · EXTRACT TO VAULT OR CONTINUE`
+    : 'BANK RUN ECHOES AT TOWN HALL OR CONTINUE INTO NEXT 4 WAVES';
+  cpStatWavesEl.textContent = String(wavesCleared);
+  cpStatKillsEl.textContent = String(runKills);
+  cpStatEchoesEl.textContent = String(runTotal);
+  cpStatTimeEl.textContent = formatRunTime(runTimeSeconds);
+  cpEchoListEl.textContent = `UNBANKED RUN ECHOES: ${formatRunEchoSummary()}`;
+
+  syncOverlayUi();
+  updateHudAndReticle();
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function enterEndState(): void {
+  if (gameState === 'GAME_OVER') return;
+  cancelExecutionSequence();
+  hitstopTimer = 0;
+  gameState = 'GAME_OVER';
   leftMouseDown = false;
   keys.clear();
   inventoryOpen = false;
@@ -1217,23 +1541,22 @@ function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
   echoToastEl.classList.add('hidden');
   echoToastTimer = 0;
 
-  if (result === 'VICTORY') {
-    wavesCleared = 4;
-    endScreenTitleEl.textContent = 'VICTORY // SQUARE SECURED';
-    endScreenTitleEl.classList.add('victory');
-    endScreenTitleEl.classList.remove('gameover');
-    endScreenSubtitleEl.textContent = 'ALL 4 WAVES NEUTRALIZED';
-  } else {
-    endScreenTitleEl.textContent = 'GAME OVER // DOWN';
-    endScreenTitleEl.classList.remove('victory');
-    endScreenTitleEl.classList.add('gameover');
-    endScreenSubtitleEl.textContent = `FELL ON WAVE ${Math.max(1, Math.min(4, currentWave))} OF 4`;
-  }
+  const lostEchoCount = player.getRunEchoTotal();
+  player.clearRunEchoes();
+  persistPlayerProgress();
+
+  endScreenTitleEl.textContent = 'GAME OVER // DOWN';
+  endScreenTitleEl.classList.remove('victory');
+  endScreenTitleEl.classList.add('gameover');
+  endScreenSubtitleEl.textContent =
+    lostEchoCount > 0
+      ? `FELL ON WAVE ${currentWave} · ${lostEchoCount} UNBANKED ECHO${lostEchoCount === 1 ? '' : 'ES'} LOST (VAULT SAFE)`
+      : `FELL ON WAVE ${currentWave} · TOWN HALL VAULT & SCARS PRESERVED`;
 
   statTimeEl.textContent = formatRunTime(runTimeSeconds);
   statKillsEl.textContent = String(runKills);
   statExecutionsEl.textContent = String(runExecutions);
-  statWavesEl.textContent = `${Math.max(0, Math.min(4, wavesCleared))} / 4`;
+  statWavesEl.textContent = String(wavesCleared);
 
   syncOverlayUi();
   updateHudAndReticle();
@@ -1241,7 +1564,25 @@ function enterEndState(result: 'GAME_OVER' | 'VICTORY'): void {
   exposeDebugState();
 }
 
-function startNewRun(): void {
+function startPlayFromMenu(): void {
+  keys.clear();
+  leftMouseDown = false;
+  inventoryOpen = false;
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  gameState = 'PLAYING';
+  if (currentLocation !== 'HUB') {
+    loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: true });
+  }
+  syncOverlayUi();
+  updateHudAndReticle();
+  showWaveBanner('VILNIUS TOWN HALL · SAFE HUB', 2.6);
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function enterSquareCombat(): void {
   keys.clear();
   leftMouseDown = false;
   inventoryOpen = false;
@@ -1250,14 +1591,28 @@ function startNewRun(): void {
   }
   echoToastEl.classList.add('hidden');
   echoToastTimer = 0;
-  runTimeSeconds = 0;
-  runKills = 0;
-  runExecutions = 0;
-  wavesCleared = 0;
   gameState = 'PLAYING';
-  buildOrRebuildWorld(currentSeed, true);
+  loadLocation('SQUARE', { seed: currentSeed, startCombat: true, clearRunEchoes: true });
+  aimWorld.x = player.x;
+  aimWorld.z = player.z + 6;
   syncOverlayUi();
   updateHudAndReticle();
+  debugStateAccum = 0;
+  exposeDebugState();
+}
+
+function returnToTownHall(): void {
+  keys.clear();
+  leftMouseDown = false;
+  inventoryOpen = false;
+  if (settingsUI.isOpen) {
+    settingsUI.setOpen(false);
+  }
+  gameState = 'PLAYING';
+  loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: false });
+  syncOverlayUi();
+  updateHudAndReticle();
+  showWaveBanner('VILNIUS TOWN HALL · SAFE HUB', 2.6);
   debugStateAccum = 0;
   exposeDebugState();
 }
@@ -1276,7 +1631,7 @@ function returnToMainMenu(): void {
   runExecutions = 0;
   wavesCleared = 0;
   gameState = 'MAIN_MENU';
-  buildOrRebuildWorld(currentSeed, false);
+  loadLocation('HUB', { seed: currentSeed, startCombat: false, clearRunEchoes: false });
   waveBannerEl.classList.add('hidden');
   waveBannerTimer = 0;
   syncOverlayUi();
@@ -1286,15 +1641,42 @@ function returnToMainMenu(): void {
 }
 
 btnPlayGameEl.addEventListener('click', () => {
-  startNewRun();
+  startPlayFromMenu();
 });
 
 btnRetryGameEl.addEventListener('click', () => {
-  startNewRun();
+  returnToTownHall();
 });
 
 btnMainMenuEl.addEventListener('click', () => {
   returnToMainMenu();
+});
+
+for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) {
+  checkpointOverlayEl.addEventListener(ev, (e) => e.stopPropagation());
+}
+
+btnCheckpointExtractEl.addEventListener('click', () => {
+  const banked = player.bankRunEchoesToVault();
+  persistPlayerProgress();
+  returnToTownHall();
+  showEchoToast(
+    banked > 0
+      ? `EXTRACTED! BANKED ${banked} ECHO${banked === 1 ? '' : 'ES'} TO VAULT`
+      : 'EXTRACTED TO TOWN HALL · PROGRESS SAVED',
+    3.2
+  );
+});
+
+btnCheckpointContinueEl.addEventListener('click', () => {
+  gameState = 'PLAYING';
+  keys.clear();
+  leftMouseDown = false;
+  syncOverlayUi();
+  startWave(currentWave + 1);
+  updateHudAndReticle();
+  debugStateAccum = 0;
+  exposeDebugState();
 });
 
 for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) {
@@ -1319,20 +1701,10 @@ invTabRifleEl.addEventListener('click', () => {
   exposeDebugState();
 });
 
-const handleSlotClick = (slotIdx: 0 | 1): void => {
-  if (!player.weaponProg[selectedInventoryWeapon].slots[slotIdx]) return;
-  player.unequipEcho(selectedInventoryWeapon, slotIdx, settings);
-  invFeedbackMsg = 'Returned Echo to Stash.';
-  renderInventoryUI();
-  updateHudAndReticle();
-  exposeDebugState();
-};
-invSlot0El.addEventListener('click', () => handleSlotClick(0));
-invSlot1El.addEventListener('click', () => handleSlotClick(1));
-
 btnEvolveWeaponEl.addEventListener('click', () => {
   const scar = player.evolveWeapon(selectedInventoryWeapon, settings);
   if (scar) {
+    persistPlayerProgress();
     invFeedbackMsg = `EVOLVED! Permanent Scar fused: ${scar.name} (${scar.description})`;
     renderInventoryUI();
     updateHudAndReticle();
@@ -1357,6 +1729,7 @@ window.addEventListener('pointermove', (e) => {
 window.addEventListener('pointerdown', (e) => {
   syncGameState();
   if (gameState !== 'PLAYING') return;
+  if (currentLocation === 'HUB' || executionState.active) return;
   if (e.button === 0) {
     leftMouseDown = true;
   } else if (e.button === 2) {
@@ -1375,22 +1748,43 @@ window.addEventListener('contextmenu', (e) => {
 
 window.addEventListener('wheel', (e) => {
   syncGameState();
-  if (gameState !== 'PLAYING') return;
+  if (gameState !== 'PLAYING' || executionState.active) return;
   if (Math.abs(e.deltaY) > 4) {
     player.switchWeapon(player.weapon === 'pistol' ? 'rifle' : 'pistol');
   }
 });
 
+function findNearestHubAnchorInRange(): HubInteractAnchor | null {
+  const anchors = builtWorld.grid.hubMeta?.anchors;
+  if (!anchors || anchors.length === 0) return null;
+  let best: HubInteractAnchor | null = null;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
+    const dx = a.x - player.x;
+    const dz = a.z - player.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= a.radius * a.radius && dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = a;
+    }
+  }
+  return best;
+}
+
 window.addEventListener('keydown', (e) => {
   const code = e.code;
-  if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
+  if (gameState === 'GAME_OVER') {
     if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
       e.preventDefault();
-      startNewRun();
+      returnToTownHall();
     } else if (code === 'Escape' && !e.repeat) {
       e.preventDefault();
       returnToMainMenu();
     }
+    return;
+  }
+  if (gameState === 'CHECKPOINT') {
     return;
   }
   if (code === 'KeyI' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
@@ -1432,7 +1826,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (code === 'KeyN') {
+  if (code === 'KeyN' && currentLocation === 'SQUARE' && !executionState.active) {
     regenerateMap(gameState === 'PLAYING' || gameState === 'PAUSED');
     return;
   }
@@ -1441,12 +1835,14 @@ window.addEventListener('keydown', (e) => {
 
   if (code === 'Space') {
     e.preventDefault();
+    if (executionState.active) return;
     const mv = getMoveInput();
     player.triggerDash(mv.moveX, mv.moveZ, settings, fx);
     return;
   }
 
   if ((code === 'KeyF' || code === 'ShiftLeft' || code === 'ShiftRight') && !e.repeat) {
+    if (currentLocation === 'HUB' || executionState.active) return;
     player.triggerShove(
       enemyMgr,
       builtWorld.spatialHash,
@@ -1461,68 +1857,85 @@ window.addEventListener('keydown', (e) => {
   keys.add(code);
 
   if (code === 'KeyR') {
-    player.startReload(settings, fx);
+    if (currentLocation === 'SQUARE' && !executionState.active) {
+      player.startReload(settings, fx);
+    }
   } else if (code === 'KeyE' && !e.repeat) {
-    const res = enemyMgr.tryExecuteFinisher(
-      player.x,
-      player.z,
-      builtWorld.spatialHash,
-      fx,
-      settings
-    );
-    if (res.executed) {
-      const dx = res.targetX - player.x;
-      const dz = res.targetZ - player.z;
+    if (currentLocation === 'HUB') {
+      const anchor = findNearestHubAnchorInRange();
+      if (anchor) {
+        if (anchor.kind === 'exit_square') {
+          enterSquareCombat();
+        } else if (anchor.kind === 'echo_vault') {
+          setInventoryOpen(true);
+        } else if (anchor.locked) {
+          showEchoToast('UŽRAKINTA · STAIRS LOCKED', 1.8);
+        }
+      }
+      return;
+    }
+    if (executionState.active) return;
+    const target = enemyMgr.findFinisherTarget(player.x, player.z, 4.0);
+    if (target) {
+      const dx = target.x - player.x;
+      const dz = target.z - player.z;
       const dist = Math.hypot(dx, dz);
-      const nx = dist > 0.001 ? dx / dist : Math.sin(player.torsoYaw);
-      const nz = dist > 0.001 ? dz / dist : Math.cos(player.torsoYaw);
-      if (dist > 0.9) {
-        const lungeDist = dist - 0.9;
+      const dirX = dist > 0.001 ? dx / dist : Math.sin(player.torsoYaw);
+      const dirZ = dist > 0.001 ? dz / dist : Math.cos(player.torsoYaw);
+      const desiredDist = Math.max(0, dist - 0.9);
+      let endX = player.x;
+      let endZ = player.z;
+      const stepDist = desiredDist / 4;
+      for (let s = 0; s < 4; s++) {
         builtWorld.spatialHash.resolveCircleMove(
-          player.x,
-          player.z,
-          player.x + nx * lungeDist,
-          player.z + nz * lungeDist,
+          endX,
+          endZ,
+          endX + dirX * stepDist,
+          endZ + dirZ * stepDist,
           0.46,
           finisherLungeOut
         );
-        player.x = finisherLungeOut.x;
-        player.z = finisherLungeOut.z;
-        player.root.position.set(player.x, 0, player.z);
+        endX = finisherLungeOut.x;
+        endZ = finisherLungeOut.z;
       }
-      player.torsoYaw = Math.atan2(nx, nz);
+
+      enemyMgr.setExecutionLock(target.id, true);
+      executionState.active = true;
+      executionState.targetId = target.id;
+      executionState.elapsedReal = 0;
+      executionState.durationReal = EXECUTION_LUNGE_DURATION;
+      executionState.startX = player.x;
+      executionState.startZ = player.z;
+      executionState.endX = endX;
+      executionState.endZ = endZ;
+      executionState.dirX = dirX;
+      executionState.dirZ = dirZ;
+      executionState.impactDone = false;
+      executionState.recovering = false;
+      executionState.recoverElapsed = 0;
+
+      leftMouseDown = false;
+      player.torsoYaw = Math.atan2(dirX, dirZ);
       player.legYaw = player.torsoYaw;
-      player.hp = Math.min(playerMaxHp, player.hp + 25 + player.contestedHp);
-      player.contestedHp = 0;
-      player.contestedDecayDelay = 0;
-      player.refillActiveMagazine(settings);
-      runExecutions++;
-      runKills++;
-      if (res.isElite) {
-        player.grantFinisherFragCharge();
-      } else {
-        player.recordKills(1);
-      }
-      triggerHitMarker('kill');
-      triggerHitstop(0.03);
-      player.dashIframeTimer = Math.max(player.dashIframeTimer, 0.35);
-      pixelRenderer.addDirectionalKick(
-        nx,
-        nz,
-        0.45 * Math.max(0.5, settings.cameraKickback)
-      );
+      player.aimYaw = player.torsoYaw;
+      player.dashIframeTimer = Math.max(player.dashIframeTimer, 0.55);
+      player.setExecutionPose('lunge', 0);
+      player.syncVisualPose(8);
+      fx.spawnChipBurst(player.x, 0.14, player.z, -dirX, -dirZ, 6, 0xc4c9ce, 0.85);
     }
   } else if (code === 'Digit1') {
-    player.switchWeapon('pistol');
+    if (!executionState.active) player.switchWeapon('pistol');
   } else if (code === 'Digit2') {
-    player.switchWeapon('rifle');
+    if (!executionState.active) player.switchWeapon('rifle');
   } else if (code === 'KeyQ') {
-    player.switchWeapon(player.weapon === 'pistol' ? 'rifle' : 'pistol');
+    if (!executionState.active) player.switchWeapon(player.weapon === 'pistol' ? 'rifle' : 'pistol');
   } else if (code === 'KeyC') {
-    player.manualCrouch = !player.manualCrouch;
+    if (!executionState.active) player.manualCrouch = !player.manualCrouch;
   } else if (code === 'KeyG') {
-    pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
-    player.throwCryoGrenade(aimWorld.x, aimWorld.z, fx);
+    if (currentLocation === 'SQUARE' && !executionState.active) {
+      pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+      player.throwCryoGrenade(aimWorld.x, aimWorld.z, fx);
+    }
   }
 });
 
@@ -1670,8 +2083,8 @@ function updateHudAndReticle(): void {
     retHitMarkerEl.classList.add('hidden');
   }
 
-  // Unified spread reticle at projected barrel aim point + subtle cursor dot
-  if (gameState === 'PLAYING') {
+  // Unified spread reticle at projected barrel aim point + subtle cursor dot (Square combat only)
+  if (gameState === 'PLAYING' && currentLocation === 'SQUARE') {
     const aimDist = Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z);
     const maxEffRange = player.getEffectiveRange(player.weapon, settings);
     const bp = player.getBarrelPointAtDistance(aimDist, maxEffRange);
@@ -1685,23 +2098,30 @@ function updateHudAndReticle(): void {
     barrelMarkerEl.style.display = 'none';
   }
 
-  // Sub-area name, 4-wave indicator + pips & remaining hostiles
-  const g = builtWorld.grid;
-  const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
-  const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
-  const cIdx = gz * g.gridSize + gx;
-  const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
-  subareaLabelEl.textContent = SUBAREA_NAMES[subId];
-  const displayWave = Math.max(1, Math.min(4, currentWave));
-  waveLabelEl.textContent = `WAVE ${displayWave}/4`;
-  for (let i = 0; i < wavePips.length; i++) {
-    const wNum = i + 1;
-    const isCleared = wNum <= wavesCleared || gameState === 'VICTORY';
-    const isActive = !isCleared && wNum === displayWave;
-    wavePips[i].classList.toggle('cleared', isCleared);
-    wavePips[i].classList.toggle('active', isActive);
+  // Sub-area name, 4-wave block progress indicator & remaining hostiles
+  if (currentLocation === 'HUB') {
+    subareaLabelEl.textContent = 'VILNIUS TOWN HALL · INTERIOR';
+  } else {
+    const g = builtWorld.grid;
+    const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
+    const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
+    const cIdx = gz * g.gridSize + gx;
+    const subId = INDEX_TO_SUBAREA[g.subAreas[cIdx]] || 'rotuses_plaza';
+    subareaLabelEl.textContent = SUBAREA_NAMES[subId];
+
+    waveLabelEl.textContent = `WAVE ${currentWave}`;
+    const blockStart = Math.floor((currentWave - 1) / 4) * 4;
+    const clearedInBlock = Math.max(0, Math.min(4, wavesCleared - blockStart));
+    const activeInBlock = ((currentWave - 1) % 4) + 1;
+    for (let i = 0; i < wavePips.length; i++) {
+      const wNum = i + 1;
+      const isCleared = wNum <= clearedInBlock;
+      const isActive = !isCleared && wNum === activeInBlock;
+      wavePips[i].classList.toggle('cleared', isCleared);
+      wavePips[i].classList.toggle('active', isActive);
+    }
+    enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + wavePendingSpawns}`;
   }
-  enemyRemainingEl.textContent = `HOSTILES: ${enemyMgr.getLivingCount() + wavePendingSpawns}`;
 }
 
 function updateEnemyCallouts(): void {
@@ -1712,7 +2132,7 @@ function updateEnemyCallouts(): void {
 
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const list = enemyMgr.callouts;
+  const list = currentLocation === 'HUB' ? latestHubCallouts : enemyMgr.callouts;
 
   for (let i = 0; i < CALLOUT_POOL_SIZE; i++) {
     const c = list[i];
@@ -1749,6 +2169,52 @@ function updateEnemyCallouts(): void {
     }
     el.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
     el.style.opacity = alpha.toFixed(2);
+  }
+
+  if (currentLocation === 'HUB') {
+    if (finisherPromptVisible) {
+      finisherPromptVisible = false;
+      finisherPromptInRange = false;
+      finisherPromptEl.classList.add('hidden');
+      finisherPromptEl.classList.remove('in-range');
+    }
+
+    const anchor = findNearestHubAnchorInRange();
+    if (anchor && pixelRenderer.isWorldPointOnScreen(anchor.x, anchor.y, anchor.z, 0.99)) {
+      pixelRenderer.worldToScreen(anchor.x, anchor.y, anchor.z, calloutScreen);
+      const sx = Math.max(80, Math.min(vw - 80, Math.round(calloutScreen.x)));
+      const sy = Math.max(26, Math.min(vh - 26, Math.round(calloutScreen.y - 8)));
+      hubPromptEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+      if (hubPromptLastText !== anchor.promptText) {
+        hubPromptEl.textContent = anchor.promptText;
+        hubPromptLastText = anchor.promptText;
+      }
+      const isLocked = Boolean(anchor.locked);
+      if (!hubPromptVisible || hubPromptLastLocked !== isLocked) {
+        hubPromptEl.classList.toggle('locked', isLocked);
+        hubPromptEl.classList.toggle('interactable', !isLocked);
+        hubPromptLastLocked = isLocked;
+      }
+      if (!hubPromptVisible) {
+        hubPromptVisible = true;
+        hubPromptEl.classList.remove('hidden');
+      }
+    } else {
+      hideHubPrompt();
+    }
+    return;
+  }
+
+  hideHubPrompt();
+
+  if (executionState.active) {
+    if (finisherPromptVisible) {
+      finisherPromptVisible = false;
+      finisherPromptInRange = false;
+      finisherPromptEl.classList.add('hidden');
+      finisherPromptEl.classList.remove('in-range');
+    }
+    return;
   }
 
   // Project pooled [E] prompt over closest alive finishable enemy within 9.5 units
@@ -1840,7 +2306,13 @@ function exposeDebugState(): void {
     else if (st === 'exploded') carsExploded++;
   }
 
+  const vaultEchoCount = player.getVaultEchoTotal();
+  const runEchoCount = player.getRunEchoTotal();
+
   (window as unknown as Record<string, unknown>).__GAME_DEBUG__ = {
+    currentLocation,
+    vaultEchoCount,
+    runEchoCount,
     worldSize: g.worldSize,
     gridSize: g.gridSize,
     seed: g.seed,
@@ -1864,7 +2336,8 @@ function exposeDebugState(): void {
       dashCooldownTimer: Number(player.dashCooldownTimer.toFixed(2)),
       dashActive: player.dashTimer > 0,
       invulnerable: player.isInvulnerable(),
-      echoStashCount: player.echoStash.length,
+      vaultEchoCount,
+      runEchoCount,
       pistolProg: {
         slots: (player.weaponProg.pistol.slots[0] ? 1 : 0) + (player.weaponProg.pistol.slots[1] ? 1 : 0),
         scars: player.weaponProg.pistol.scars.length,
@@ -1924,6 +2397,8 @@ function exposeDebugState(): void {
     scarConfig: { ...scarConfig },
     fxActive: fx.getActiveCount(),
     groundEchoCount: groundEchoes.length,
+    timeScale: Number(timeScale.toFixed(2)),
+    executionActive: executionState.active,
     gameState,
     settingsOpen: settingsUI.isOpen,
     inventoryOpen,
@@ -1980,7 +2455,7 @@ function applyPlayerDamage(
   if (player.hp <= 0) {
     player.contestedHp = 0;
     player.contestedDecayDelay = 0;
-    enterEndState('GAME_OVER');
+    enterEndState();
   }
 }
 
@@ -2253,88 +2728,122 @@ function tick(now: number): void {
     if (hitstopTimer > 0) {
       hitstopTimer = Math.max(0, hitstopTimer - dt);
       pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
-    } else {
-      runTimeSeconds += dt;
-      stepWaveSpawner(dt);
-
-      // Wave banner fadeout, 3.5-second between-wave intermission, or Wave 4 Victory
-      if (!sandboxWaveHold && waveQueue.length === 0 && wavePendingSpawns === 0 && enemyMgr.getLivingCount() === 0) {
-        if (currentWave >= 4) {
-          wavesCleared = 4;
-          enterEndState('VICTORY');
-        } else if (betweenWaveTimer <= 0) {
-          wavesCleared = Math.max(wavesCleared, currentWave);
-          betweenWaveTimer = 3.5;
-          lastIntermissionSec = Math.ceil(betweenWaveTimer);
-          waveBannerTimer = 0;
-          waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
-          waveBannerEl.classList.remove('hidden');
-        } else {
-          betweenWaveTimer -= dt;
-          if (betweenWaveTimer <= 0) {
-            betweenWaveTimer = 0;
-            lastIntermissionSec = -1;
-            startWave(currentWave + 1);
-          } else {
-            const secs = Math.max(1, Math.ceil(betweenWaveTimer));
-            if (secs !== lastIntermissionSec) {
-              lastIntermissionSec = secs;
-              waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${secs}s`;
-            }
-            waveBannerEl.classList.remove('hidden');
-          }
-        }
-      } else if (waveBannerTimer > 0) {
+      if (hitstopTimer <= 0 && executionState.active && executionState.impactDone) {
+        executionState.active = false;
+        executionState.targetId = -1;
+        executionState.impactDone = false;
+        executionState.recovering = true;
+        executionState.recoverElapsed = 0;
+        player.setExecutionPose('none', 0);
+      }
+    } else if (currentLocation === 'HUB') {
+      if (waveBannerTimer > 0) {
         waveBannerTimer = Math.max(0, waveBannerTimer - dt);
         if (waveBannerTimer <= 0) {
           waveBannerEl.classList.add('hidden');
         }
       }
 
-      if (gameState === 'PLAYING') {
-        // Project cursor onto aim plane every frame
-        pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+      pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+      const { moveX, moveZ } = getMoveInput();
 
-        const { moveX, moveZ } = getMoveInput();
+      player.update(
+        dt,
+        {
+          moveX,
+          moveZ,
+          firing: false,
+          aimWorldX: aimWorld.x,
+          aimWorldZ: aimWorld.z
+        },
+        settings,
+        builtWorld,
+        builtWorld.spatialHash,
+        enemyMgr,
+        fx,
+        pixelRenderer,
+        combatFeedback,
+        true
+      );
 
-        // Update player & weapons
-        player.update(
-          dt,
-          {
-            moveX,
-            moveZ,
-            firing: leftMouseDown,
-            aimWorldX: aimWorld.x,
-            aimWorldZ: aimWorld.z
-          },
-          settings,
-          builtWorld,
-          builtWorld.spatialHash,
-          enemyMgr,
-          fx,
-          pixelRenderer,
-          combatFeedback
+      pixelRenderer.updateFollow(
+        dt,
+        player.x,
+        player.z,
+        aimWorld.x,
+        aimWorld.z,
+        settings.cameraLookAhead * 0.5
+      );
+
+      latestHubCallouts = builtWorld.updateHub ? builtWorld.updateHub(dt, player.x, player.z) : [];
+      fx.update(dt, handleFragDetonation);
+    } else {
+      if (executionState.active) {
+        const status = enemyMgr.getFinisherTargetStatus(executionState.targetId);
+        if (!status.valid) {
+          cancelExecutionSequence();
+        }
+      }
+
+      if (executionState.active && !executionState.impactDone) {
+        const status = enemyMgr.getFinisherTargetStatus(executionState.targetId);
+        executionState.elapsedReal += dt;
+        const rawT = Math.min(
+          1,
+          executionState.elapsedReal / Math.max(0.01, executionState.durationReal)
         );
+        const rampIn = Math.min(1, executionState.elapsedReal / 0.035);
+        timeScale = 1.0 + (EXECUTION_SLOWMO_SCALE - 1.0) * rampIn;
+        const scaledDt = dt * timeScale;
 
-        updateGroundEchoes(dt);
+        const easeT = 1 - Math.pow(1 - rawT, 2.4);
+        const desiredX =
+          executionState.startX + (executionState.endX - executionState.startX) * easeT;
+        const desiredZ =
+          executionState.startZ + (executionState.endZ - executionState.startZ) * easeT;
+        builtWorld.spatialHash.resolveCircleMove(
+          player.x,
+          player.z,
+          desiredX,
+          desiredZ,
+          0.46,
+          finisherLungeOut
+        );
+        player.x = finisherLungeOut.x;
+        player.z = finisherLungeOut.z;
 
-        // Update smooth follow camera BEFORE enemy viewport visibility checks
+        const toTx = status.x - player.x;
+        const toTz = status.z - player.z;
+        if (toTx * toTx + toTz * toTz > 0.0001) {
+          const faceYaw = Math.atan2(toTx, toTz);
+          player.torsoYaw = faceYaw;
+          player.legYaw = faceYaw;
+          player.aimYaw = faceYaw;
+        }
+        player.dashIframeTimer = Math.max(player.dashIframeTimer, 0.35);
+        player.setExecutionPose('lunge', easeT);
+        player.syncVisualPose(14 * (1 - rawT * 0.5), dt * 22);
+
+        pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
         pixelRenderer.updateFollow(
           dt,
           player.x,
           player.z,
-          aimWorld.x,
-          aimWorld.z,
-          settings.cameraLookAhead
+          status.x,
+          status.z,
+          settings.cameraLookAhead * 0.75
         );
 
-        // Update enemies & tactical AI
+        runTimeSeconds += scaledDt;
+        stepWaveSpawner(scaledDt);
+        updateGroundEchoes(scaledDt);
+
         enemyMgr.update(
-          dt,
+          scaledDt,
           player.x,
           player.z,
-          player.crouchAmount > 0.5 && player.peekAmount < 0.25,
-          player.isInvulnerable(),
+          false,
+          true,
           builtWorld,
           builtWorld.spatialHash,
           fx,
@@ -2353,15 +2862,193 @@ function tick(now: number): void {
           }
         );
 
-        // Update cars (wobble, smoking, fire, burnout & 100% explosions)
-        builtWorld.updateCars(dt, carUpdateCallbacks);
+        builtWorld.updateCars(scaledDt, carUpdateCallbacks);
+        fx.update(scaledDt, handleFragDetonation);
 
-        // Update FX pools & handle Frag grenade detonations
-        fx.update(dt, handleFragDetonation);
+        if (rawT >= 1) {
+          player.setExecutionPose('strike', 1.0);
+          player.syncVisualPose(0);
+          const res = enemyMgr.executeFinisherTarget(
+            executionState.targetId,
+            player.x,
+            player.z,
+            builtWorld.spatialHash,
+            fx,
+            settings
+          );
+          if (res.executed) {
+            const nx = executionState.dirX;
+            const nz = executionState.dirZ;
+            player.torsoYaw = Math.atan2(nx, nz);
+            player.legYaw = player.torsoYaw;
+            player.aimYaw = player.torsoYaw;
+            player.hp = Math.min(playerMaxHp, player.hp + 25 + player.contestedHp);
+            player.contestedHp = 0;
+            player.contestedDecayDelay = 0;
+            player.refillActiveMagazine(settings);
+            runExecutions++;
+            runKills++;
+            if (res.isElite) {
+              player.grantFinisherFragCharge();
+            } else {
+              player.recordKills(1);
+            }
+            triggerHitMarker('kill');
+            triggerHitstop(EXECUTION_HITSTOP_DURATION);
+            player.dashIframeTimer = Math.max(player.dashIframeTimer, 0.45);
+            pixelRenderer.addDirectionalKick(
+              nx,
+              nz,
+              0.58 * Math.max(0.5, settings.cameraKickback)
+            );
+            fx.triggerPointLight(res.targetX, 1.2, res.targetZ, 0xffae62, 5.2, 0.09);
+            executionState.impactDone = true;
+          } else {
+            cancelExecutionSequence();
+          }
+        }
+      } else {
+        if (executionState.recovering) {
+          executionState.recoverElapsed += dt;
+          const recT = Math.min(
+            1,
+            executionState.recoverElapsed / Math.max(0.01, executionState.recoverDuration)
+          );
+          timeScale = EXECUTION_SLOWMO_SCALE + (1.0 - EXECUTION_SLOWMO_SCALE) * recT;
+          if (recT >= 1) {
+            executionState.recovering = false;
+            timeScale = 1.0;
+          }
+        } else {
+          timeScale = 1.0;
+        }
+
+        const scaledDt = dt * timeScale;
+        runTimeSeconds += scaledDt;
+        stepWaveSpawner(scaledDt);
+
+        // Wave banner fadeout, 3.5-second between-wave intermission, or 4-Wave Extraction Checkpoint
+        if (
+          !sandboxWaveHold &&
+          waveQueue.length === 0 &&
+          wavePendingSpawns === 0 &&
+          enemyMgr.getLivingCount() === 0
+        ) {
+          if (currentWave % 4 === 0) {
+            wavesCleared = Math.max(wavesCleared, currentWave);
+            for (let i = groundEchoes.length - 1; i >= 0; i--) {
+              player.addRunEcho(groundEchoes[i].echo.id, 1);
+              pixelRenderer.scene.remove(groundEchoes[i].mesh);
+            }
+            groundEchoes.length = 0;
+            const bonusEcho = rollWeightedEcho();
+            player.addRunEcho(bonusEcho.id, 1);
+            enterCheckpointState(bonusEcho.name);
+          } else if (betweenWaveTimer <= 0) {
+            wavesCleared = Math.max(wavesCleared, currentWave);
+            spawnRandomEchoNearPlayer();
+            betweenWaveTimer = 3.5;
+            lastIntermissionSec = Math.ceil(betweenWaveTimer);
+            waveBannerTimer = 0;
+            waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
+            waveBannerEl.classList.remove('hidden');
+          } else {
+            betweenWaveTimer -= scaledDt;
+            if (betweenWaveTimer <= 0) {
+              betweenWaveTimer = 0;
+              lastIntermissionSec = -1;
+              startWave(currentWave + 1);
+            } else {
+              const secs = Math.max(1, Math.ceil(betweenWaveTimer));
+              if (secs !== lastIntermissionSec) {
+                lastIntermissionSec = secs;
+                waveBannerEl.textContent = `WAVE ${currentWave} CLEARED · NEXT WAVE IN ${secs}s`;
+              }
+              waveBannerEl.classList.remove('hidden');
+            }
+          }
+        } else if (waveBannerTimer > 0) {
+          waveBannerTimer = Math.max(0, waveBannerTimer - dt);
+          if (waveBannerTimer <= 0) {
+            waveBannerEl.classList.add('hidden');
+          }
+        }
+
+        if (gameState === 'PLAYING') {
+          // Project cursor onto aim plane every frame
+          pixelRenderer.screenToAimWorld(mouseScreenX, mouseScreenY, aimWorld);
+
+          const { moveX, moveZ } = getMoveInput();
+
+          // Update player & weapons
+          player.update(
+            scaledDt,
+            {
+              moveX,
+              moveZ,
+              firing: leftMouseDown,
+              aimWorldX: aimWorld.x,
+              aimWorldZ: aimWorld.z
+            },
+            settings,
+            builtWorld,
+            builtWorld.spatialHash,
+            enemyMgr,
+            fx,
+            pixelRenderer,
+            combatFeedback,
+            false
+          );
+
+          updateGroundEchoes(scaledDt);
+
+          // Update smooth follow camera BEFORE enemy viewport visibility checks
+          pixelRenderer.updateFollow(
+            dt,
+            player.x,
+            player.z,
+            aimWorld.x,
+            aimWorld.z,
+            settings.cameraLookAhead
+          );
+
+          // Update enemies & tactical AI
+          enemyMgr.update(
+            scaledDt,
+            player.x,
+            player.z,
+            player.crouchAmount > 0.5 && player.peekAmount < 0.25,
+            player.isInvulnerable(),
+            builtWorld,
+            builtWorld.spatialHash,
+            fx,
+            settings,
+            (wx, wy, wz) => pixelRenderer.isWorldPointOnScreen(wx, wy, wz, 0.96),
+            (damage, dirX, dirZ) => applyPlayerDamage(damage, dirX, dirZ, 0.28),
+            handlePerfectDodge,
+            (_isElite) => {
+              player.recordKills(1);
+              if (gameState === 'PLAYING') {
+                runKills++;
+              }
+            },
+            (amount) => {
+              player.addSuppression(amount);
+            }
+          );
+
+          // Update cars (wobble, smoking, fire, burnout & 100% explosions)
+          builtWorld.updateCars(scaledDt, carUpdateCallbacks);
+
+          // Update FX pools & handle Frag grenade detonations
+          fx.update(scaledDt, handleFragDetonation);
+        }
       }
     }
-  } else if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
-    builtWorld.updateCars(dt, carUpdateCallbacks);
+  } else if (gameState === 'GAME_OVER' || gameState === 'CHECKPOINT') {
+    if (currentLocation === 'SQUARE') {
+      builtWorld.updateCars(dt, carUpdateCallbacks);
+    }
     fx.update(dt, handleFragDetonation);
   }
 

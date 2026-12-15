@@ -165,6 +165,50 @@ export interface EcologicalAudit {
   carArchetypesCount: number;
 }
 
+export type LocationId = 'HUB' | 'SQUARE';
+export type EchoStackMap = Record<string, number>;
+export type HubInteractKind = 'exit_square' | 'echo_vault' | 'stairs_up' | 'stairs_down';
+
+export interface HubInteractAnchor {
+  kind: HubInteractKind;
+  x: number;
+  z: number;
+  y: number;
+  radius: number;
+  promptText: string;
+  locked?: boolean;
+}
+
+export interface HubNpcSpec {
+  id: string;
+  x: number;
+  z: number;
+  defaultYaw: number;
+  jacketColor: number;
+  pantsColor: number;
+  hairColor: number;
+  callouts: readonly string[];
+}
+
+export interface HubCalloutView {
+  active: boolean;
+  anchorX: number;
+  anchorY: number;
+  anchorZ: number;
+  text: string;
+  age: number;
+  duration: number;
+}
+
+export interface HubMetadata {
+  anchors: HubInteractAnchor[];
+  npcs: HubNpcSpec[];
+  vaultPos: { x: number; z: number };
+  doorwayPos: { x: number; z: number; width: number };
+  stairsUpPos: { x: number; z: number };
+  stairsDownPos: { x: number; z: number };
+}
+
 export interface WorldGrid {
   seed: number;
   gridSize: number;
@@ -197,6 +241,7 @@ export interface WorldGrid {
   streetSpawns: [StreetSpawnPoint[], StreetSpawnPoint[], StreetSpawnPoint[]];
   fountainCenter: { x: number; z: number; radius: number };
   audit: EcologicalAudit;
+  hubMeta?: HubMetadata;
 }
 
 export interface GameSettings {
@@ -798,4 +843,131 @@ export function clearSavedDefaults(): boolean {
   }
 }
 
+export const PLAYER_SAVE_STORAGE_KEY = 'vilnius_shooter_save_v1';
+
+export interface SerializedWeaponProg {
+  slotIds: [string | null, string | null];
+  scarIds: string[];
+  evolutions: number;
+  resonanceLevel: number;
+}
+
+export interface PlayerSaveData {
+  version: 1;
+  vaultEchoes: EchoStackMap;
+  weaponProg: Record<WeaponId, SerializedWeaponProg>;
+}
+
+export function normalizeEchoBaseId(id: string): string {
+  return id.endsWith('_scar') ? id.slice(0, -5) : id;
+}
+
+export function countEchoStackTotal(map: EchoStackMap): number {
+  let total = 0;
+  for (const val of Object.values(map)) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      total += Math.floor(val);
+    }
+  }
+  return total;
+}
+
+function createEmptySerializedWeaponProg(): SerializedWeaponProg {
+  return {
+    slotIds: [null, null],
+    scarIds: [],
+    evolutions: 0,
+    resonanceLevel: 0
+  };
+}
+
+function parseSerializedWeaponProg(raw: unknown): SerializedWeaponProg {
+  const out = createEmptySerializedWeaponProg();
+  if (!raw || typeof raw !== 'object') return out;
+  const obj = raw as Record<string, unknown>;
+
+  if (Array.isArray(obj.slotIds)) {
+    for (let i = 0; i < 2; i++) {
+      const s = obj.slotIds[i];
+      if (typeof s === 'string') {
+        const norm = normalizeEchoBaseId(s);
+        if (getLiveEchoById(norm)) {
+          out.slotIds[i] = norm;
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(obj.scarIds)) {
+    for (let i = 0; i < obj.scarIds.length; i++) {
+      const s = obj.scarIds[i];
+      if (typeof s === 'string') {
+        const norm = normalizeEchoBaseId(s);
+        if (getLiveEchoById(norm)) {
+          out.scarIds.push(norm);
+        }
+      }
+    }
+  }
+
+  if (typeof obj.evolutions === 'number' && Number.isFinite(obj.evolutions)) {
+    out.evolutions = Math.max(0, Math.floor(obj.evolutions));
+  }
+  if (typeof obj.resonanceLevel === 'number' && Number.isFinite(obj.resonanceLevel)) {
+    out.resonanceLevel = Math.max(0, Math.floor(obj.resonanceLevel));
+  }
+  return out;
+}
+
+export function loadPlayerSave(): PlayerSaveData | null {
+  try {
+    const raw = window.localStorage.getItem(PLAYER_SAVE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlayerSaveData> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const cleanVault: EchoStackMap = {};
+    if (parsed.vaultEchoes && typeof parsed.vaultEchoes === 'object') {
+      for (const [k, v] of Object.entries(parsed.vaultEchoes)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        const count = Math.floor(v);
+        if (count <= 0) continue;
+        const norm = normalizeEchoBaseId(k);
+        if (getLiveEchoById(norm)) {
+          cleanVault[norm] = (cleanVault[norm] ?? 0) + count;
+        }
+      }
+    }
+
+    const wp = parsed.weaponProg as Partial<Record<WeaponId, unknown>> | undefined;
+    return {
+      version: 1,
+      vaultEchoes: cleanVault,
+      weaponProg: {
+        pistol: parseSerializedWeaponProg(wp?.pistol),
+        rifle: parseSerializedWeaponProg(wp?.rifle)
+      }
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePlayerSave(data: PlayerSaveData): boolean {
+  try {
+    window.localStorage.setItem(PLAYER_SAVE_STORAGE_KEY, JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPlayerSave(): boolean {
+  try {
+    window.localStorage.removeItem(PLAYER_SAVE_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
 

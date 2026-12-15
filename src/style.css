@@ -39,8 +39,13 @@ body {
 }
 
 #game-root.settings-open,
-#game-root.menu-open {
+#game-root.menu-open,
+#game-root.in-hub {
   cursor: default;
+}
+
+#game-root.in-hub .combat-only {
+  display: none !important;
 }
 
 #canvas-mount {
@@ -139,6 +144,39 @@ body {
   border-color: #ff9c42;
   color: #ffd59e;
   box-shadow: 0 0 8px rgba(232, 120, 42, 0.55);
+}
+
+.hub-prompt {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 3px;
+  background: rgba(14, 18, 22, 0.9);
+  border: 1px solid rgba(162, 178, 184, 0.45);
+  color: #dde3e5;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.hub-prompt.interactable {
+  background: rgba(13, 27, 34, 0.94);
+  border-color: #7be0e8;
+  color: #cbf6f8;
+  box-shadow: 0 0 10px rgba(123, 224, 232, 0.35);
+}
+
+.hub-prompt.locked {
+  background: rgba(24, 16, 17, 0.9);
+  border-color: rgba(212, 106, 92, 0.58);
+  color: #f0b2a9;
 }
 
 .hidden {
@@ -1463,6 +1501,7 @@ body {
   background: rgba(26, 34, 40, 0.9);
   border: 1px solid rgba(162, 178, 184, 0.36);
   color: var(--text-main);
+  cursor: default;
 }
 
 .inv-slot-card.occupied.theme-shotgun {
@@ -1481,11 +1520,6 @@ body {
 
 .inv-slot-card.occupied.theme-rifle .inv-slot-name {
   color: #7be0e8;
-}
-
-.inv-slot-card.occupied:hover {
-  border-color: rgba(212, 106, 92, 0.72);
-  background: rgba(38, 28, 28, 0.85);
 }
 
 .inv-slot-top {
@@ -1517,6 +1551,12 @@ body {
   font-size: 9px;
   letter-spacing: 0.05em;
   color: var(--text-muted);
+}
+
+.inv-slot-hint.locked-hint {
+  color: rgba(230, 186, 122, 0.78);
+  font-weight: 700;
+  letter-spacing: 0.08em;
 }
 
 .echo-tag {
@@ -1833,3 +1873,91 @@ body {
   border-radius: 4px;
 }
 
+.inv-stash-qty-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #f3f6f7;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.inv-stash-card.theme-shotgun .inv-stash-qty-badge {
+  background: rgba(244, 174, 82, 0.22);
+  border-color: rgba(244, 174, 82, 0.65);
+  color: #ffe3ad;
+}
+
+.inv-stash-card.theme-rifle .inv-stash-qty-badge {
+  background: rgba(123, 224, 232, 0.22);
+  border-color: rgba(123, 224, 232, 0.65);
+  color: #d6fbff;
+}
+
+/* 4-Wave Extraction Checkpoint Modal */
+.checkpoint-card {
+  width: min(580px, 94vw);
+}
+
+.cp-echo-list {
+  margin: -6px 0 18px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: rgba(18, 24, 28, 0.8);
+  border: 1px solid rgba(123, 224, 232, 0.26);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #bde8ee;
+  word-break: break-word;
+}
+
+.checkpoint-actions {
+  flex-wrap: wrap;
+}
+
+.checkpoint-actions .overlay-btn {
+  flex: 1 1 220px;
+}
+
+/* Prominent High-Contrast Red RESET EVERYTHING Danger Zone in J Settings */
+.settings-danger-zone {
+  flex-shrink: 0;
+  border-top: 1px solid rgba(224, 49, 49, 0.45);
+  background: rgba(34, 12, 13, 0.84);
+  padding: 9px 12px 11px;
+}
+
+.danger-reset-btn {
+  appearance: none;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-align: center;
+  background: #c92a2a;
+  border: 1px solid #ff6b6b;
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(201, 42, 42, 0.35);
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.danger-reset-btn:hover {
+  background: #e03131;
+  border-color: #ff8787;
+  box-shadow: 0 3px 14px rgba(224, 49, 49, 0.5);
+}
+
+.danger-reset-btn.confirming {
+  background: #ff2e2e;
+  border-color: #ffd8d8;
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 59, 59, 0.72);
+}

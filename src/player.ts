@@ -6,14 +6,19 @@ import { SpatialHash } from './spatialHash';
 import {
   ColliderBox,
   CombatFeedback,
+  countEchoStackTotal,
   createInitialWeaponProgression,
   createScarFromEcho,
   DEFAULT_SCAR_CONFIG,
+  EchoStackMap,
   EffectiveWeaponMods,
   GameSettings,
   getLiveEchoById,
   HitMarkerKind,
+  normalizeEchoBaseId,
+  PlayerSaveData,
   ScarTuningConfig,
+  SerializedWeaponProg,
   WEAPON_SPECS,
   WeaponEchoDef,
   WeaponId,
@@ -32,14 +37,20 @@ function wrapAngle(a: number): number {
 
 export class PlayerController {
   readonly root = new THREE.Group();
-  private readonly legsGroup = new THREE.Group();
+  private readonly pelvisGroup = new THREE.Group();
+  private readonly leftHipPivot = new THREE.Group();
+  private readonly leftKneePivot = new THREE.Group();
+  private readonly rightHipPivot = new THREE.Group();
+  private readonly rightKneePivot = new THREE.Group();
   private readonly torsoGroup = new THREE.Group();
-  private readonly leftLeg: THREE.Mesh;
-  private readonly rightLeg: THREE.Mesh;
-  private readonly rightArmGroup = new THREE.Group();
-  private readonly leftArmGroup = new THREE.Group();
-  private readonly pistolMesh: THREE.Mesh;
-  private readonly rifleMesh: THREE.Mesh;
+  private readonly chestMesh: THREE.Mesh;
+  private readonly headGroup = new THREE.Group();
+  private readonly leftShoulderPivot = new THREE.Group();
+  private readonly leftElbowPivot = new THREE.Group();
+  private readonly rightShoulderPivot = new THREE.Group();
+  private readonly rightElbowPivot = new THREE.Group();
+  private readonly pistolGroup = new THREE.Group();
+  private readonly rifleGroup = new THREE.Group();
   private readonly pistolMuzzleAnchor = new THREE.Object3D();
   private readonly pistolEjectAnchor = new THREE.Object3D();
   private readonly rifleMuzzleAnchor = new THREE.Object3D();
@@ -62,7 +73,8 @@ export class PlayerController {
   aimYaw = 0;
   weapon: WeaponId = 'pistol';
 
-  echoStash: WeaponEchoDef[] = [];
+  runEchoes: EchoStackMap = {};
+  vaultEchoes: EchoStackMap = {};
   weaponProg: Record<WeaponId, WeaponProgressionState> = {
     pistol: createInitialWeaponProgression(),
     rifle: createInitialWeaponProgression()
@@ -117,6 +129,12 @@ export class PlayerController {
   hitFlinchX = 0;
   hitFlinchZ = 0;
   hitFlinchTimer = 0;
+  private moveLeanFwd = 0;
+  private moveLeanSide = 0;
+  private idleBreathPhase = 0;
+  private lastBreathScale = 0;
+  executionPhase: 'none' | 'lunge' | 'strike' = 'none';
+  executionProgress = 0;
 
   // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
   dashTimer = 0;
@@ -181,80 +199,202 @@ export class PlayerController {
     this.root.add(this.shadowMesh);
 
     const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x38414b }));
+    const bootMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1d2025 }));
+    const beltMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1b1f23 }));
     // Lighter muted slate-blue upper-body jacket + shoulder highlight for clear readability on dark tiles/asphalt
     const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x6f8ba3 }));
+    const jacketDarkMat = addMat(new THREE.MeshLambertMaterial({ color: 0x577087 }));
     const shoulderMat = addMat(new THREE.MeshLambertMaterial({ color: 0x8da9bf }));
+    const collarMat = addMat(new THREE.MeshLambertMaterial({ color: 0x445668 }));
+    const gloveMat = addMat(new THREE.MeshLambertMaterial({ color: 0x24282d }));
     const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x564e41 }));
     const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
     const hairMat = addMat(new THREE.MeshLambertMaterial({ color: 0x3a2d24 }));
-    const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262a2e }));
+    const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262b30 }));
+    const gunMetalMat = addMat(new THREE.MeshLambertMaterial({ color: 0x384047 }));
+    const gunWoodMat = addMat(new THREE.MeshLambertMaterial({ color: 0x4a3829 }));
     const flashMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffe49e }));
 
-    this.root.add(this.legsGroup);
-    const legGeo = addGeo(new THREE.BoxGeometry(0.22, 0.72, 0.24));
-    this.leftLeg = new THREE.Mesh(legGeo, pantsMat);
-    this.leftLeg.position.set(0.14, 0.36, 0);
-    this.rightLeg = new THREE.Mesh(legGeo, pantsMat);
-    this.rightLeg.position.set(-0.14, 0.36, 0);
-    this.legsGroup.add(this.leftLeg, this.rightLeg);
+    // Pelvis & Articulated Legs (Hip -> Knee -> Boot, standing height boot bottom at y = 0.0)
+    this.pelvisGroup.rotation.order = 'YXZ';
+    this.pelvisGroup.position.set(0, 0.74, 0);
+    this.root.add(this.pelvisGroup);
 
-    this.torsoGroup.position.set(0, 0.72, 0);
+    const pelvisMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.38, 0.14, 0.24)), pantsMat);
+    pelvisMesh.position.set(0, -0.02, 0);
+    const beltMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.41, 0.065, 0.265)), beltMat);
+    beltMesh.position.set(0, 0.055, 0);
+    this.pelvisGroup.add(pelvisMesh, beltMesh);
+
+    const thighGeo = addGeo(new THREE.CylinderGeometry(0.088, 0.075, 0.36, 7));
+    const shinGeo = addGeo(new THREE.CylinderGeometry(0.072, 0.06, 0.34, 7));
+    const bootGeo = addGeo(new THREE.BoxGeometry(0.15, 0.1, 0.24));
+
+    this.leftHipPivot.position.set(0.115, -0.04, 0);
+    const leftThigh = new THREE.Mesh(thighGeo, pantsMat);
+    leftThigh.position.set(0, -0.18, 0);
+    this.leftKneePivot.position.set(0, -0.35, 0);
+    const leftShin = new THREE.Mesh(shinGeo, pantsMat);
+    leftShin.position.set(0, -0.16, 0);
+    const leftBoot = new THREE.Mesh(bootGeo, bootMat);
+    leftBoot.position.set(0, -0.3, 0.045);
+    this.leftKneePivot.add(leftShin, leftBoot);
+    this.leftHipPivot.add(leftThigh, this.leftKneePivot);
+
+    this.rightHipPivot.position.set(-0.115, -0.04, 0);
+    const rightThigh = new THREE.Mesh(thighGeo, pantsMat);
+    rightThigh.position.set(0, -0.18, 0);
+    this.rightKneePivot.position.set(0, -0.35, 0);
+    const rightShin = new THREE.Mesh(shinGeo, pantsMat);
+    rightShin.position.set(0, -0.16, 0);
+    const rightBoot = new THREE.Mesh(bootGeo, bootMat);
+    rightBoot.position.set(0, -0.3, 0.045);
+    this.rightKneePivot.add(rightShin, rightBoot);
+    this.rightHipPivot.add(rightThigh, this.rightKneePivot);
+
+    this.pelvisGroup.add(this.leftHipPivot, this.rightHipPivot);
+
+    // Two-Part Tapered Torso, Neck & Rounded Low-Poly Head
+    this.torsoGroup.rotation.order = 'YXZ';
+    this.torsoGroup.position.set(0, 0.78, 0);
     this.root.add(this.torsoGroup);
 
-    const torsoMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.54, 0.68, 0.32)), jacketMat);
-    torsoMesh.position.y = 0.34;
-    this.torsoGroup.add(torsoMesh);
+    const waistMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.38, 0.22, 0.24)), jacketDarkMat);
+    waistMesh.position.set(0, 0.11, 0);
+    this.torsoGroup.add(waistMesh);
 
-    // Subtle high-contrast shoulder yoke / pads so silhouette reads cleanly from 2.5D camera
-    const shoulderYoke = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.64, 0.16, 0.35)), shoulderMat);
-    shoulderYoke.position.set(0, 0.61, 0);
+    this.chestMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.48, 0.36, 0.29)), jacketMat);
+    this.chestMesh.position.set(0, 0.38, 0.01);
+    this.torsoGroup.add(this.chestMesh);
+
+    const shoulderYoke = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.56, 0.14, 0.31)), shoulderMat);
+    shoulderYoke.position.set(0, 0.52, 0);
     this.torsoGroup.add(shoulderYoke);
 
+    const collarMesh = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.12, 0.145, 0.09, 8)),
+      collarMat
+    );
+    collarMesh.position.set(0, 0.59, 0);
+    this.torsoGroup.add(collarMesh);
+
     // Tactical backpack on back (-Z; character faces +Z)
-    const packMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.42, 0.5, 0.22)), packMat);
-    packMesh.position.set(0, 0.36, -0.24);
+    const packMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.36, 0.42, 0.19)), packMat);
+    packMesh.position.set(0, 0.34, -0.22);
     this.torsoGroup.add(packMesh);
 
-    const headMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32)), skinMat);
-    headMesh.position.y = 0.86;
-    this.torsoGroup.add(headMesh);
+    this.headGroup.position.set(0, 0.62, 0);
+    const neckMesh = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.07, 0.08, 0.11, 7)),
+      skinMat
+    );
+    neckMesh.position.set(0, 0.05, 0);
+    const headGeo = addGeo(new THREE.SphereGeometry(0.14, 8, 6));
+    headGeo.scale(0.92, 1.08, 0.98);
+    const headMesh = new THREE.Mesh(headGeo, skinMat);
+    headMesh.position.set(0, 0.19, 0.01);
+    const hairCap = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.132, 0.138, 0.1, 8)),
+      hairMat
+    );
+    hairCap.position.set(0, 0.26, -0.01);
+    const hairNape = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.22, 0.12, 0.1)), hairMat);
+    hairNape.position.set(0, 0.2, -0.09);
+    this.headGroup.add(neckMesh, headMesh, hairCap, hairNape);
+    this.torsoGroup.add(this.headGroup);
 
-    const hairMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.34, 0.14, 0.34)), hairMat);
-    hairMesh.position.set(0, 0.99, -0.02);
-    this.torsoGroup.add(hairMesh);
+    // Articulated Arms (Shoulder -> Elbow -> Glove; +X is anatomical LEFT, -X is RIGHT)
+    const upperArmGeo = addGeo(new THREE.CylinderGeometry(0.068, 0.058, 0.28, 7));
+    const forearmGeo = addGeo(new THREE.CylinderGeometry(0.056, 0.048, 0.27, 7));
+    const handGeo = addGeo(new THREE.BoxGeometry(0.088, 0.088, 0.095));
 
-    // Character faces +Z; anatomical LEFT is +X, anatomical RIGHT is -X
-    const armGeo = addGeo(new THREE.BoxGeometry(0.17, 0.54, 0.17));
-    this.leftArmGroup.position.set(0.35, 0.56, 0);
-    const leftArmMesh = new THREE.Mesh(armGeo, jacketMat);
-    leftArmMesh.position.set(-0.08, -0.18, 0.16);
-    leftArmMesh.rotation.set(-1.15, 0, -0.35);
-    this.leftArmGroup.add(leftArmMesh);
-    this.torsoGroup.add(this.leftArmGroup);
+    this.leftShoulderPivot.rotation.order = 'YXZ';
+    this.leftShoulderPivot.position.set(0.23, 0.51, 0.04);
+    const leftUpperArm = new THREE.Mesh(upperArmGeo, jacketMat);
+    leftUpperArm.position.set(0, -0.14, 0);
+    this.leftElbowPivot.position.set(0, -0.27, 0);
+    const leftForearm = new THREE.Mesh(forearmGeo, jacketDarkMat);
+    leftForearm.position.set(0, -0.135, 0);
+    const leftHand = new THREE.Mesh(handGeo, gloveMat);
+    leftHand.position.set(0, -0.26, 0.01);
+    this.leftElbowPivot.add(leftForearm, leftHand);
+    this.leftShoulderPivot.add(leftUpperArm, this.leftElbowPivot);
+    this.torsoGroup.add(this.leftShoulderPivot);
 
-    this.rightArmGroup.position.set(-0.34, 0.56, 0);
-    const rightArmMesh = new THREE.Mesh(armGeo, jacketMat);
-    rightArmMesh.position.set(0.04, -0.16, 0.18);
-    rightArmMesh.rotation.x = -1.3;
-    this.rightArmGroup.add(rightArmMesh);
+    this.rightShoulderPivot.position.set(-0.24, 0.51, 0.01);
+    const rightUpperArm = new THREE.Mesh(upperArmGeo, jacketMat);
+    rightUpperArm.position.set(0.03, -0.135, 0);
+    rightUpperArm.rotation.z = 0.16;
+    this.rightElbowPivot.position.set(0.07, -0.25, 0);
+    const rightForearm = new THREE.Mesh(forearmGeo, jacketDarkMat);
+    rightForearm.position.set(0.025, -0.13, 0);
+    rightForearm.rotation.z = 0.1;
+    const rightHand = new THREE.Mesh(handGeo, gloveMat);
+    rightHand.position.set(0.045, -0.25, 0.02);
+    this.rightElbowPivot.add(rightForearm, rightHand);
+    this.rightShoulderPivot.add(rightUpperArm, this.rightElbowPivot);
+    this.torsoGroup.add(this.rightShoulderPivot);
 
-    // Shotgun (slot 1) & Heavy Rifle (slot 2) meshes held in the anatomical right hand
-    this.pistolMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.1, 0.14, 0.54)), gunMat);
-    this.pistolMesh.position.set(0.1, -0.06, 0.48);
+    // Multi-Part Shotgun (slot 1) & Heavy Rifle (slot 2) mounted inside rightElbowPivot
+    this.pistolGroup.position.set(0.05, -0.14, 0.07);
+    this.pistolGroup.rotation.x = Math.PI * 0.5;
+
+    const sgStock = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.064, 0.105, 0.24)), gunWoodMat);
+    sgStock.position.set(0, -0.02, -0.17);
+    const sgReceiver = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.078, 0.105, 0.22)), gunMat);
+    sgReceiver.position.set(0, 0.01, 0.02);
+    const sgBarrelGeo = addGeo(new THREE.CylinderGeometry(0.026, 0.028, 0.38, 6));
+    sgBarrelGeo.rotateX(Math.PI * 0.5);
+    const sgBarrel = new THREE.Mesh(sgBarrelGeo, gunMetalMat);
+    sgBarrel.position.set(0, 0.036, 0.29);
+    const sgPump = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.074, 0.072, 0.21)), gunWoodMat);
+    sgPump.position.set(0, -0.018, 0.24);
     this.pistolMuzzleAnchor.name = 'muzzleAnchor';
-    this.pistolMuzzleAnchor.position.set(0, 0.02, 0.28);
+    this.pistolMuzzleAnchor.position.set(0, 0.036, 0.49);
     this.pistolEjectAnchor.name = 'ejectAnchor';
-    this.pistolEjectAnchor.position.set(-0.055, 0.04, 0.02);
-    this.pistolMesh.add(this.pistolMuzzleAnchor, this.pistolEjectAnchor);
+    this.pistolEjectAnchor.position.set(-0.048, 0.03, 0.04);
+    this.pistolGroup.add(
+      sgStock,
+      sgReceiver,
+      sgBarrel,
+      sgPump,
+      this.pistolMuzzleAnchor,
+      this.pistolEjectAnchor
+    );
 
-    this.rifleMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.1, 0.14, 0.78)), gunMat);
-    this.rifleMesh.position.set(0.1, -0.06, 0.52);
-    this.rifleMesh.visible = false;
+    this.rifleGroup.position.set(0.05, -0.14, 0.07);
+    this.rifleGroup.rotation.x = Math.PI * 0.5;
+    this.rifleGroup.visible = false;
+
+    const rfStock = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.062, 0.115, 0.25)), gunMat);
+    rfStock.position.set(0, -0.015, -0.19);
+    const rfReceiver = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.082, 0.11, 0.28)), gunMat);
+    rfReceiver.position.set(0, 0.015, 0.04);
+    const rfHandguard = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.072, 0.082, 0.25)), gunMetalMat);
+    rfHandguard.position.set(0, 0.015, 0.28);
+    const rfBarrelGeo = addGeo(new THREE.CylinderGeometry(0.021, 0.024, 0.36, 6));
+    rfBarrelGeo.rotateX(Math.PI * 0.5);
+    const rfBarrel = new THREE.Mesh(rfBarrelGeo, gunMetalMat);
+    rfBarrel.position.set(0, 0.028, 0.52);
+    const rfMag = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.05, 0.17, 0.082)), gunMat);
+    rfMag.position.set(0, -0.1, 0.13);
+    rfMag.rotation.x = 0.22;
+    const rfOptic = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.044, 0.044, 0.12)), gunMetalMat);
+    rfOptic.position.set(0, 0.088, 0.03);
     this.rifleMuzzleAnchor.name = 'muzzleAnchor';
-    this.rifleMuzzleAnchor.position.set(0, 0.02, 0.4);
+    this.rifleMuzzleAnchor.position.set(0, 0.028, 0.71);
     this.rifleEjectAnchor.name = 'ejectAnchor';
-    this.rifleEjectAnchor.position.set(-0.065, 0.04, -0.02);
-    this.rifleMesh.add(this.rifleMuzzleAnchor, this.rifleEjectAnchor);
+    this.rifleEjectAnchor.position.set(-0.052, 0.03, 0.07);
+    this.rifleGroup.add(
+      rfStock,
+      rfReceiver,
+      rfHandguard,
+      rfBarrel,
+      rfMag,
+      rfOptic,
+      this.rifleMuzzleAnchor,
+      this.rifleEjectAnchor
+    );
 
     const flashGeo = addGeo(new THREE.OctahedronGeometry(0.15, 0));
     this.pistolFlashMesh = new THREE.Mesh(flashGeo, flashMat);
@@ -267,15 +407,20 @@ export class PlayerController {
     this.rifleFlashMesh.visible = false;
     this.rifleMuzzleAnchor.add(this.rifleFlashMesh);
 
-    this.rightArmGroup.add(this.pistolMesh, this.rifleMesh);
-    this.torsoGroup.add(this.rightArmGroup);
+    this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
 
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
   }
 
-  resetForNewMap(spawnX: number, spawnZ: number, spawnYaw: number, settings: GameSettings): void {
+  resetForNewMap(
+    spawnX: number,
+    spawnZ: number,
+    spawnYaw: number,
+    settings: GameSettings,
+    clearRun = false
+  ): void {
     this.x = spawnX;
     this.z = spawnZ;
     this.vx = 0;
@@ -286,9 +431,13 @@ export class PlayerController {
     this.legYaw = spawnYaw;
     this.torsoYaw = spawnYaw;
     this.aimYaw = spawnYaw;
-    this.echoStash.length = 0;
-    this.weaponProg.pistol = createInitialWeaponProgression();
-    this.weaponProg.rifle = createInitialWeaponProgression();
+    if (clearRun) {
+      this.runEchoes = {};
+    }
+    this.weaponProg.pistol.heat = 0;
+    this.weaponProg.pistol.overheated = false;
+    this.weaponProg.rifle.heat = 0;
+    this.weaponProg.rifle.overheated = false;
     this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
     this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
     this.reloading = false;
@@ -319,6 +468,11 @@ export class PlayerController {
     this.hitFlinchX = 0;
     this.hitFlinchZ = 0;
     this.hitFlinchTimer = 0;
+    this.moveLeanFwd = 0;
+    this.moveLeanSide = 0;
+    this.lastBreathScale = 0;
+    this.executionPhase = 'none';
+    this.executionProgress = 0;
     this.manualCrouch = false;
     this.inAutoCover = false;
     this.peekAmount = 0;
@@ -337,30 +491,153 @@ export class PlayerController {
       : echo.category === 'long_range';
   }
 
-  equipEcho(weaponId: WeaponId, stashIndex: number, settings?: GameSettings): boolean {
-    if (stashIndex < 0 || stashIndex >= this.echoStash.length) return false;
-    const candidate = this.echoStash[stashIndex];
-    if (!this.isEchoCompatible(weaponId, candidate)) return false;
+  addRunEcho(echoId: string, count = 1): void {
+    const norm = normalizeEchoBaseId(echoId);
+    if (!getLiveEchoById(norm) || count <= 0) return;
+    this.runEchoes[norm] = (this.runEchoes[norm] ?? 0) + Math.floor(count);
+  }
+
+  getRunEchoTotal(): number {
+    return countEchoStackTotal(this.runEchoes);
+  }
+
+  getVaultEchoTotal(): number {
+    return countEchoStackTotal(this.vaultEchoes);
+  }
+
+  bankRunEchoesToVault(): number {
+    let banked = 0;
+    for (const [id, rawCount] of Object.entries(this.runEchoes)) {
+      const qty = Math.floor(rawCount);
+      if (qty <= 0) continue;
+      const norm = normalizeEchoBaseId(id);
+      if (!getLiveEchoById(norm)) continue;
+      this.vaultEchoes[norm] = (this.vaultEchoes[norm] ?? 0) + qty;
+      banked += qty;
+    }
+    this.runEchoes = {};
+    return banked;
+  }
+
+  clearRunEchoes(): void {
+    this.runEchoes = {};
+  }
+
+  equipEchoFromSource(
+    weaponId: WeaponId,
+    echoId: string,
+    source: 'run' | 'vault',
+    settings?: GameSettings
+  ): boolean {
+    const norm = normalizeEchoBaseId(echoId);
+    const map = source === 'vault' ? this.vaultEchoes : this.runEchoes;
+    const count = Math.floor(map[norm] ?? 0);
+    if (count <= 0) return false;
+
+    const live = getLiveEchoById(norm);
+    if (!live || !this.isEchoCompatible(weaponId, live)) return false;
+
     const prog = this.weaponProg[weaponId];
     const emptySlot = prog.slots[0] === null ? 0 : prog.slots[1] === null ? 1 : -1;
     if (emptySlot === -1) return false;
-    const [echo] = this.echoStash.splice(stashIndex, 1);
-    prog.slots[emptySlot] = echo;
+
+    if (count <= 1) {
+      delete map[norm];
+    } else {
+      map[norm] = count - 1;
+    }
+    prog.slots[emptySlot] = { ...live };
+
     if (settings) {
       this.ammo[weaponId] = Math.min(this.ammo[weaponId], this.getEffectiveMagSize(weaponId, settings));
     }
     return true;
   }
 
-  unequipEcho(weaponId: WeaponId, slotIndex: 0 | 1, settings?: GameSettings): void {
-    const prog = this.weaponProg[weaponId];
-    const echo = prog.slots[slotIndex];
-    if (!echo) return;
-    prog.slots[slotIndex] = null;
-    this.echoStash.push(echo);
-    if (settings) {
-      this.ammo[weaponId] = Math.min(this.ammo[weaponId], this.getEffectiveMagSize(weaponId, settings));
+  exportSaveData(): PlayerSaveData {
+    const cleanVault: EchoStackMap = {};
+    for (const [k, v] of Object.entries(this.vaultEchoes)) {
+      const qty = Math.floor(v);
+      const norm = normalizeEchoBaseId(k);
+      if (qty > 0 && getLiveEchoById(norm)) {
+        cleanVault[norm] = (cleanVault[norm] ?? 0) + qty;
+      }
     }
+
+    const serializeWeapon = (wid: WeaponId): SerializedWeaponProg => {
+      const prog = this.weaponProg[wid];
+      return {
+        slotIds: [
+          prog.slots[0] ? normalizeEchoBaseId(prog.slots[0].id) : null,
+          prog.slots[1] ? normalizeEchoBaseId(prog.slots[1].id) : null
+        ],
+        scarIds: prog.scars.map((s) => normalizeEchoBaseId(s.id)),
+        evolutions: prog.evolutions,
+        resonanceLevel: this.getLiveResonanceLevel(wid)
+      };
+    };
+
+    return {
+      version: 1,
+      vaultEchoes: cleanVault,
+      weaponProg: {
+        pistol: serializeWeapon('pistol'),
+        rifle: serializeWeapon('rifle')
+      }
+    };
+  }
+
+  importSaveData(data: PlayerSaveData, settings: GameSettings): void {
+    const cleanVault: EchoStackMap = {};
+    for (const [k, v] of Object.entries(data.vaultEchoes)) {
+      const qty = Math.floor(v);
+      const norm = normalizeEchoBaseId(k);
+      if (qty > 0 && getLiveEchoById(norm)) {
+        cleanVault[norm] = (cleanVault[norm] ?? 0) + qty;
+      }
+    }
+    this.vaultEchoes = cleanVault;
+
+    for (let wi = 0; wi < WEAPON_IDS.length; wi++) {
+      const wid = WEAPON_IDS[wi];
+      const src = data.weaponProg[wid];
+      const nextProg = createInitialWeaponProgression();
+      if (src) {
+        for (let si = 0; si < 2; si++) {
+          const sid = src.slotIds[si];
+          if (sid) {
+            const live = getLiveEchoById(sid);
+            if (live) {
+              nextProg.slots[si] = { ...live };
+            }
+          }
+        }
+        for (let k = 0; k < src.scarIds.length; k++) {
+          const live = getLiveEchoById(src.scarIds[k]);
+          if (live) {
+            nextProg.scars.push(createScarFromEcho(live, this.scarConfig.scarStrengthMul));
+          }
+        }
+        nextProg.evolutions = Math.max(0, Math.floor(src.evolutions));
+      }
+      this.weaponProg[wid] = nextProg;
+      this.getLiveResonanceLevel(wid);
+      this.ammo[wid] = this.getEffectiveMagSize(wid, settings);
+    }
+  }
+
+  resetAllProgression(settings: GameSettings): void {
+    this.runEchoes = {};
+    this.vaultEchoes = {};
+    this.weaponProg.pistol = createInitialWeaponProgression();
+    this.weaponProg.rifle = createInitialWeaponProgression();
+    this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+    this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
   }
 
   getLiveResonanceLevel(weaponId: WeaponId): number {
@@ -560,7 +837,7 @@ export class PlayerController {
   }
 
   isInvulnerable(): boolean {
-    return this.dashIframeTimer > 0;
+    return this.dashIframeTimer > 0 || this.executionPhase !== 'none';
   }
 
   isMomentumActive(): boolean {
@@ -602,7 +879,9 @@ export class PlayerController {
   }
 
   triggerPerfectDodge(): boolean {
-    if (!this.isInvulnerable() || this.perfectDodgeTriggeredThisDash) return false;
+    if (!this.isInvulnerable() || this.perfectDodgeTriggeredThisDash || this.executionPhase !== 'none') {
+      return false;
+    }
     this.perfectDodgeTriggeredThisDash = true;
     this.dashCooldownTimer *= 0.5;
     this.empoweredShotTimer = 2.2;
@@ -807,8 +1086,8 @@ export class PlayerController {
       this.reloadLower = 0.35;
       this.currentSpread = Math.max(this.currentSpread, effectiveBaseSpread * 1.8);
     }
-    this.pistolMesh.visible = next === 'pistol';
-    this.rifleMesh.visible = next === 'rifle';
+    this.pistolGroup.visible = next === 'pistol';
+    this.rifleGroup.visible = next === 'rifle';
     this.pistolFlashMesh.visible = false;
     this.rifleFlashMesh.visible = false;
   }
@@ -863,14 +1142,16 @@ export class PlayerController {
     enemies: EnemyManager,
     fx: FxPoolManager,
     renderer: PixelRenderer,
-    feedback?: CombatFeedback
+    feedback?: CombatFeedback,
+    isSafeHub = false
   ): void {
     const spec = WEAPON_SPECS[this.weapon];
     const activeMods = this.getEffectiveWeaponMods(this.weapon);
     const activeProg = this.weaponProg[this.weapon];
     const maxMag = this.getEffectiveMagSize(this.weapon, settings);
+    const wantsFiring = !isSafeHub && input.firing;
 
-    // Clamp ammo if slider or unequipping lowered mag size
+    // Clamp ammo if slider or progression changed mag size
     if (this.ammo[this.weapon] > maxMag) {
       this.ammo[this.weapon] = maxMag;
     }
@@ -909,7 +1190,7 @@ export class PlayerController {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
     this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
-    if (input.firing) {
+    if (wantsFiring) {
       this.firingMoveTimer = 0.32;
     } else {
       this.firingMoveTimer = Math.max(0, this.firingMoveTimer - dt);
@@ -1044,31 +1325,37 @@ export class PlayerController {
       this.reloadLower += (0 - this.reloadLower) * Math.min(1, dt * 12);
     }
 
-    // 4b. Suppression hold & cover-accelerated decay
-    const nearbyCover = spatialHash.queryRadius(this.x, this.z, 1.45, this.coverQueryScratch);
-    let nearCover = false;
-    for (let i = 0; i < nearbyCover.length; i++) {
-      const c = nearbyCover[i];
-      if (c.disabled || c.heightType === 'boundary') continue;
-      const dx = this.x - c.x;
-      const dz = this.z - c.z;
-      const lx = Math.abs(dx * c.cos + dz * c.sin) - c.halfW;
-      const lz = Math.abs(-dx * c.sin + dz * c.cos) - c.halfD;
-      const ox = Math.max(0, lx);
-      const oz = Math.max(0, lz);
-      if (ox * ox + oz * oz <= 1.45 * 1.45) {
-        nearCover = true;
-        break;
+    // 4b. Suppression hold & cover-accelerated decay (clear immediately in safe Hub)
+    if (isSafeHub) {
+      this.suppression = 0;
+      this.suppressionHoldTimer = 0;
+      this.inCoverForSuppression = false;
+    } else {
+      const nearbyCover = spatialHash.queryRadius(this.x, this.z, 1.45, this.coverQueryScratch);
+      let nearCover = false;
+      for (let i = 0; i < nearbyCover.length; i++) {
+        const c = nearbyCover[i];
+        if (c.disabled || c.heightType === 'boundary') continue;
+        const dx = this.x - c.x;
+        const dz = this.z - c.z;
+        const lx = Math.abs(dx * c.cos + dz * c.sin) - c.halfW;
+        const lz = Math.abs(-dx * c.sin + dz * c.cos) - c.halfD;
+        const ox = Math.max(0, lx);
+        const oz = Math.max(0, lz);
+        if (ox * ox + oz * oz <= 1.45 * 1.45) {
+          nearCover = true;
+          break;
+        }
       }
-    }
-    const inCoverOrCrouched = nearCover || this.manualCrouch;
-    this.inCoverForSuppression = inCoverOrCrouched;
-    if (this.suppressionHoldTimer > 0) {
-      const holdRate = inCoverOrCrouched ? 2.0 : 1.0;
-      this.suppressionHoldTimer = Math.max(0, this.suppressionHoldTimer - dt * holdRate);
-    } else if (this.suppression > 0) {
-      const decayRate = inCoverOrCrouched ? 55.0 : 18.0;
-      this.suppression = Math.max(0, this.suppression - decayRate * dt);
+      const inCoverOrCrouched = nearCover || this.manualCrouch;
+      this.inCoverForSuppression = inCoverOrCrouched;
+      if (this.suppressionHoldTimer > 0) {
+        const holdRate = inCoverOrCrouched ? 2.0 : 1.0;
+        this.suppressionHoldTimer = Math.max(0, this.suppressionHoldTimer - dt * holdRate);
+      } else if (this.suppression > 0) {
+        const decayRate = inCoverOrCrouched ? 55.0 : 18.0;
+        this.suppression = Math.max(0, this.suppression - decayRate * dt);
+      }
     }
 
     // 5. Crisp Aim Settle (+ Suppression spread bloom & Echo spread modifiers)
@@ -1094,42 +1381,56 @@ export class PlayerController {
     this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
     this.recoilKickArm *= Math.max(0, 1 - dt * 18);
 
+    this.idleBreathPhase += dt * 2.3;
+    const relFwd = this.vx * Math.sin(this.torsoYaw) + this.vz * Math.cos(this.torsoYaw);
+    const relLeft = this.vx * Math.cos(this.torsoYaw) - this.vz * Math.sin(this.torsoYaw);
+    const targetLeanFwd = Math.max(-1, Math.min(1, relFwd / 5.5)) * 0.14;
+    const targetLeanSide = Math.max(-1, Math.min(1, -relLeft / 5.5)) * 0.12;
+    const leanAlpha = Math.min(1, dt * 11);
+    this.moveLeanFwd += (targetLeanFwd - this.moveLeanFwd) * leanAlpha;
+    this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;
+
     // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
     this.applyVisualPose(speed);
 
-    // 6. Firing Logic (with 2-round burst follow-up and per-weapon overheat lockout)
-    if (this.burstRemaining > 0) {
-      if (
-        this.burstWeapon !== this.weapon ||
-        this.reloading ||
-        activeProg.overheated ||
-        this.ammo[this.weapon] <= 0
-      ) {
-        this.burstRemaining = 0;
-        this.burstDelayTimer = 0;
-      } else {
-        this.burstDelayTimer -= dt;
-        if (this.burstDelayTimer <= 0) {
-          this.burstRemaining--;
-          this.burstDelayTimer = this.burstRemaining > 0 ? 0.075 : 0;
-          const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
-          this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, true);
+    // 6. Firing Logic (with 2-round burst follow-up and per-weapon overheat lockout; disabled in safe Hub)
+    if (isSafeHub) {
+      this.burstRemaining = 0;
+      this.burstDelayTimer = 0;
+    } else {
+      if (this.burstRemaining > 0) {
+        if (
+          this.burstWeapon !== this.weapon ||
+          this.reloading ||
+          activeProg.overheated ||
+          this.ammo[this.weapon] <= 0
+        ) {
+          this.burstRemaining = 0;
+          this.burstDelayTimer = 0;
+        } else {
+          this.burstDelayTimer -= dt;
+          if (this.burstDelayTimer <= 0) {
+            this.burstRemaining--;
+            this.burstDelayTimer = this.burstRemaining > 0 ? 0.075 : 0;
+            const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+            this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, true);
+          }
         }
       }
-    }
 
-    if (
-      input.firing &&
-      !this.reloading &&
-      !activeProg.overheated &&
-      this.fireCooldown <= 0 &&
-      this.burstRemaining <= 0
-    ) {
-      if (this.ammo[this.weapon] <= 0) {
-        this.startReload(settings, fx);
-      } else {
-        const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
-        this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, false);
+      if (
+        wantsFiring &&
+        !this.reloading &&
+        !activeProg.overheated &&
+        this.fireCooldown <= 0 &&
+        this.burstRemaining <= 0
+      ) {
+        if (this.ammo[this.weapon] <= 0) {
+          this.startReload(settings, fx);
+        } else {
+          const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+          this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, false);
+        }
       }
     }
 
@@ -1155,33 +1456,35 @@ export class PlayerController {
       }
     }
 
-    // 8. Cold breath puffs
-    this.breathTimer -= dt;
-    if (this.breathTimer <= 0) {
-      this.breathTimer = 2.4 + Math.random() * 1.4;
-      const fxDir = Math.sin(this.torsoYaw);
-      const fzDir = Math.cos(this.torsoYaw);
-      fx.spawnSmoke(
-        this.x + fxDir * 0.26,
-        1.52 - this.crouchAmount * 0.34,
-        this.z + fzDir * 0.26,
-        fxDir * 0.5,
-        0.38,
-        fzDir * 0.5,
-        0.16,
-        0xcbe0ea,
-        0.68,
-        0.85
-      );
+    // 8. Cold breath puffs (outdoors only)
+    if (!isSafeHub) {
+      this.breathTimer -= dt;
+      if (this.breathTimer <= 0) {
+        this.breathTimer = 2.4 + Math.random() * 1.4;
+        const fxDir = Math.sin(this.torsoYaw);
+        const fzDir = Math.cos(this.torsoYaw);
+        fx.spawnSmoke(
+          this.x + fxDir * 0.26,
+          1.52 - this.crouchAmount * 0.34,
+          this.z + fzDir * 0.26,
+          fxDir * 0.5,
+          0.38,
+          fzDir * 0.5,
+          0.16,
+          0xcbe0ea,
+          0.68,
+          0.85
+        );
+      }
     }
   }
 
   private readActiveWeaponAnchors(): void {
-    const weaponMesh = this.weapon === 'rifle' ? this.rifleMesh : this.pistolMesh;
+    const weaponGroup = this.weapon === 'rifle' ? this.rifleGroup : this.pistolGroup;
     const muzzleAnchor = this.weapon === 'rifle' ? this.rifleMuzzleAnchor : this.pistolMuzzleAnchor;
     const ejectAnchor = this.weapon === 'rifle' ? this.rifleEjectAnchor : this.pistolEjectAnchor;
 
-    weaponMesh.updateWorldMatrix(true, true);
+    weaponGroup.updateWorldMatrix(true, true);
 
     muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
     muzzleAnchor.getWorldQuaternion(this.tmpQuat);
@@ -1212,18 +1515,60 @@ export class PlayerController {
   }
 
   private updateWeaponArmAndFlash(): void {
+    const isRifle = this.weapon === 'rifle';
+    const recoil = this.recoilKickArm;
+    const breath = this.lastBreathScale;
     const shoveSwing =
       this.shoveAnimTimer > 0 ? Math.sin((this.shoveAnimTimer / 0.24) * Math.PI) : 0;
-    this.rightArmGroup.rotation.x =
-      this.reloadLower * 0.72 - this.recoilKickArm * (this.weapon === 'rifle' ? 0.22 : 0.32);
-    this.leftArmGroup.rotation.x = this.reloadLower * 0.65 - shoveSwing * 1.15;
-    this.leftArmGroup.rotation.y = shoveSwing * 0.45;
+
+    if (this.executionPhase === 'lunge') {
+      const p = this.executionProgress;
+      this.rightShoulderPivot.position.z = 0.01 - 0.05 * p;
+      this.rightShoulderPivot.rotation.x = -0.34 + 0.19 * p;
+      this.rightElbowPivot.rotation.x = -1.23 - 0.19 * p;
+
+      this.leftShoulderPivot.position.z = 0.04 - 0.08 * p;
+      this.leftShoulderPivot.rotation.set(-0.9 + 0.65 * p, -0.7 + 1.05 * p, 0);
+      this.leftElbowPivot.rotation.x = -0.72 - 0.63 * p;
+    } else if (this.executionPhase === 'strike') {
+      this.rightShoulderPivot.position.z = 0.11;
+      this.rightShoulderPivot.rotation.x = -0.85;
+      this.rightElbowPivot.rotation.x = -0.72;
+
+      this.leftShoulderPivot.position.z = 0.12;
+      this.leftShoulderPivot.rotation.set(-1.25, -0.35, 0);
+      this.leftElbowPivot.rotation.x = -0.45;
+    } else {
+      // Right arm: grip/stock stance + shoulder recoil Z-kick + reload lowering + subtle breath
+      const recoilPitch = isRifle ? 0.12 : 0.18;
+      this.rightShoulderPivot.position.z = 0.01 - recoil * (isRifle ? 0.065 : 0.095);
+      this.rightShoulderPivot.rotation.x =
+        -0.34 - recoil * recoilPitch + this.reloadLower * 0.5 + breath * 0.018;
+      this.rightElbowPivot.rotation.x = -1.23 - recoil * 0.12 + this.reloadLower * 0.22;
+
+      // Left arm: elbow bent cradling weapon forend, extending smoothly during shove
+      const baseShX = isRifle ? -0.94 : -0.9;
+      const baseShY = isRifle ? -0.68 : -0.72;
+      const baseElX = isRifle ? -0.68 : -0.74;
+      const gunShX =
+        baseShX - recoil * recoilPitch + this.reloadLower * 0.42 + breath * 0.014;
+      const gunShY = baseShY + this.reloadLower * 0.24;
+      const gunElX = baseElX - recoil * 0.1 - this.reloadLower * 0.28;
+
+      this.leftShoulderPivot.position.z = 0.04 - recoil * 0.055 + shoveSwing * 0.1;
+      this.leftShoulderPivot.rotation.set(
+        gunShX * (1 - shoveSwing) + -1.42 * shoveSwing,
+        gunShY * (1 - shoveSwing) + -0.18 * shoveSwing,
+        0
+      );
+      this.leftElbowPivot.rotation.x = gunElX * (1 - shoveSwing) + -0.22 * shoveSwing;
+    }
 
     const showFlash = this.muzzleFlashTimer > 0;
     this.pistolFlashMesh.visible = showFlash && this.weapon === 'pistol';
     this.rifleFlashMesh.visible = showFlash && this.weapon === 'rifle';
     if (showFlash) {
-      const flashMesh = this.weapon === 'rifle' ? this.rifleFlashMesh : this.pistolFlashMesh;
+      const flashMesh = isRifle ? this.rifleFlashMesh : this.pistolFlashMesh;
       const s = 0.75 + Math.random() * 0.55;
       flashMesh.scale.set(s, s, s * 1.4);
       flashMesh.rotation.z = Math.random() * Math.PI;
@@ -1772,16 +2117,69 @@ export class PlayerController {
     }
   }
 
+  setExecutionPose(phase: 'none' | 'lunge' | 'strike', progress: number): void {
+    this.executionPhase = phase;
+    this.executionProgress = Math.max(0, Math.min(1, progress));
+  }
+
+  syncVisualPose(speed = 0, walkPhaseDelta = 0): void {
+    if (walkPhaseDelta !== 0) {
+      this.walkPhase += walkPhaseDelta;
+    }
+    this.applyVisualPose(speed);
+  }
+
   private applyVisualPose(speed: number): void {
     this.root.position.set(this.x, 0, this.z);
-    this.legsGroup.rotation.y = this.legYaw;
-    this.torsoGroup.rotation.y = this.torsoYaw;
 
     const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
-    const stride = speed > 0.15 ? Math.sin(this.walkPhase) * 0.48 : 0;
-    this.leftLeg.rotation.x = stride - effectiveCrouch * 0.42;
-    this.rightLeg.rotation.x = -stride - effectiveCrouch * 0.42;
+    const inExec = this.executionPhase !== 'none';
+    const walkAmp =
+      speed > 0.15 ? Math.min(1.2, speed / 5.0) * (this.executionPhase === 'strike' ? 0.25 : 1.0) : 0;
+
+    // Articulated Hip -> Knee stride (negative hip X swings forward; positive knee X bends backward)
+    const pL = this.walkPhase;
+    const fwdL = Math.sin(pL);
+    const trailL = Math.max(0, -fwdL);
+    const liftL = Math.max(0, Math.cos(pL));
+    this.leftHipPivot.rotation.x = -fwdL * 0.56 * walkAmp - effectiveCrouch * 0.58;
+    this.leftKneePivot.rotation.x =
+      (0.12 + trailL * 0.48 + liftL * 0.62) * walkAmp +
+      effectiveCrouch * 1.08 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const pR = this.walkPhase + Math.PI;
+    const fwdR = Math.sin(pR);
+    const trailR = Math.max(0, -fwdR);
+    const liftR = Math.max(0, Math.cos(pR));
+    this.rightHipPivot.rotation.x = -fwdR * 0.56 * walkAmp - effectiveCrouch * 0.58;
+    this.rightKneePivot.rotation.x =
+      (0.12 + trailR * 0.48 + liftR * 0.62) * walkAmp +
+      effectiveCrouch * 1.08 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const strideBob = Math.abs(Math.sin(this.walkPhase)) * 0.044 * walkAmp * (1 - effectiveCrouch * 0.5);
+    const pelvisCounterTwist = Math.sin(this.walkPhase) * 0.09 * walkAmp;
+
+    let execLeanFwd = 0;
+    let execTwistY = 0;
+    let execDrop = 0;
+    if (this.executionPhase === 'lunge') {
+      execLeanFwd = 0.34 * this.executionProgress;
+      execTwistY = -0.32 * this.executionProgress;
+      execDrop = 0.14 * this.executionProgress;
+    } else if (this.executionPhase === 'strike') {
+      execLeanFwd = 0.44;
+      execTwistY = 0.36;
+      execDrop = 0.12;
+    }
+
+    // Idle breathing when standing still
+    const idleFactor = !inExec ? Math.max(0, Math.min(1, 1 - speed / 1.2)) : 0;
+    const breath = Math.sin(this.idleBreathPhase) * idleFactor;
+    this.lastBreathScale = breath;
+    this.chestMesh.scale.set(1 + breath * 0.018, 1 + breath * 0.012, 1 + breath * 0.025);
 
     // Grounded slight body lean during Dash + sharp torso impact flinch
     const relDashAngle = wrapAngle(Math.atan2(this.dashDirX, this.dashDirZ) - this.torsoYaw);
@@ -1795,10 +2193,36 @@ export class PlayerController {
     const hitLeanFwd = hitEase > 0 ? Math.cos(relHitAngle) * 0.36 * hitEase : 0;
     const hitLeanSide = hitEase > 0 ? -Math.sin(relHitAngle) * 0.34 * hitEase : 0;
 
-    this.torsoGroup.position.y = 0.72 - effectiveCrouch * 0.3 - dashFrac * 0.08 - hitEase * 0.05;
+    this.pelvisGroup.position.y =
+      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop;
+    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist;
+
+    const recoil = this.recoilKickArm;
+    const recoilTorsoTwist = -recoil * (this.weapon === 'rifle' ? 0.075 : 0.105);
+    const moveFwd = inExec ? 0 : this.moveLeanFwd;
+    const moveSide = inExec ? 0 : this.moveLeanSide;
+
+    this.torsoGroup.position.y =
+      0.78 +
+      strideBob +
+      breath * 0.012 -
+      effectiveCrouch * 0.28 -
+      dashFrac * 0.08 -
+      hitEase * 0.05 -
+      execDrop;
+    this.torsoGroup.rotation.y = this.torsoYaw + recoilTorsoTwist + execTwistY;
     this.torsoGroup.rotation.x =
-      effectiveCrouch * 0.24 + this.reloadLower * 0.16 + dashLeanFwd + hitLeanFwd;
-    this.torsoGroup.rotation.z = dashLeanSide + hitLeanSide;
+      effectiveCrouch * 0.24 +
+      this.reloadLower * 0.14 +
+      moveFwd +
+      dashLeanFwd +
+      hitLeanFwd +
+      execLeanFwd;
+    this.torsoGroup.rotation.z = moveSide + dashLeanSide + hitLeanSide;
+
+    // Keep head & gaze aim-locked toward target while upper torso twists under recoil
+    this.headGroup.rotation.y = -recoilTorsoTwist - execTwistY * 0.45;
+    this.headGroup.rotation.x = -moveFwd * 0.35 - execLeanFwd * 0.3;
 
     this.updateWeaponArmAndFlash();
   }

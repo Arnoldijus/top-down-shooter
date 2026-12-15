@@ -6,6 +6,9 @@ import {
   ColliderKind,
   EnemySpawn,
   GrassPlacement,
+  HubInteractAnchor,
+  HubMetadata,
+  HubNpcSpec,
   PropArchetype,
   PropPlacement,
   StreetSpawnPoint,
@@ -975,3 +978,597 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     audit
   };
 }
+
+/**
+ * Generates the Vilnius Town Hall Interior Safe Hub (Rotušės vidus):
+ * - Classical interior tiled hall (~27x23 playable inside a 36x36 grid)
+ * - 6 interior classical columns, 2 warm interior lamps, cool daylight south doorway
+ * - Locked ascending stairs (west/left) & locked descending stairwell (east/right)
+ * - Echo Vault crate, supply crate clusters, and 3 static non-combat NPCs
+ */
+export function generateTownHallHub(seed: number): WorldGrid {
+  const cellSize = 1.0;
+  const gridSize = 36;
+  const worldSize = gridSize * cellSize;
+  const halfWorld = worldSize * 0.5;
+  const totalCells = gridSize * gridSize;
+
+  const surfaces = new Uint8Array(totalCells);
+  const subAreas = new Uint8Array(totalCells);
+  const roadDirX = new Float32Array(totalCells);
+  const roadDirZ = new Float32Array(totalCells);
+  const clearPath = new Uint8Array(totalCells);
+
+  for (let gz = 0; gz < gridSize; gz++) {
+    const wz = (gz + 0.5) * cellSize - halfWorld;
+    for (let gx = 0; gx < gridSize; gx++) {
+      const wx = (gx + 0.5) * cellSize - halfWorld;
+      const idx = gz * gridSize + gx;
+      subAreas[idx] = SUBAREA_INDEX.town_hall;
+
+      const inMainHall = Math.abs(wx) <= 13.5 && wz >= -11.5 && wz <= 11.5;
+      const inSouthVestibule = Math.abs(wx) <= 2.8 && wz > 11.5 && wz <= 12.2;
+      if (inMainHall || inSouthVestibule) {
+        surfaces[idx] = SurfaceType.TILE;
+        clearPath[idx] = 1;
+      } else {
+        surfaces[idx] = SurfaceType.VOID;
+      }
+    }
+  }
+
+  const walls: WallSegment[] = [];
+  const colliders: ColliderBox[] = [];
+  const props: PropPlacement[] = [];
+
+  let nextColliderId = 0;
+  const addCollider = (
+    x: number,
+    z: number,
+    halfW: number,
+    halfD: number,
+    yaw: number,
+    heightType: ColliderHeight,
+    kind: ColliderKind,
+    refIndex: number,
+    topY: number
+  ): number => {
+    const id = nextColliderId++;
+    colliders.push({
+      id,
+      x,
+      z,
+      halfW,
+      halfD,
+      cos: Math.cos(yaw),
+      sin: Math.sin(yaw),
+      heightType,
+      topY,
+      kind,
+      refIndex,
+      isCarCabin: false
+    });
+    return id;
+  };
+
+  const addWall = (seg: WallSegment, withCollider = true, heightType: ColliderHeight = 'high') => {
+    const idx = walls.length;
+    walls.push(seg);
+    if (withCollider) {
+      addCollider(
+        seg.x,
+        seg.z,
+        seg.w * 0.5,
+        seg.d * 0.5,
+        seg.yaw,
+        heightType,
+        'wall',
+        idx,
+        (seg.yOffset ?? 0) + seg.h
+      );
+    }
+  };
+
+  const addProp = (
+    archetype: PropArchetype,
+    x: number,
+    z: number,
+    yaw: number,
+    w: number,
+    h: number,
+    d: number,
+    stackedTop: boolean,
+    colorHex: number,
+    variantIndex: number
+  ) => {
+    const propId = props.length;
+    props.push({
+      id: propId,
+      archetype,
+      variantIndex,
+      x,
+      z,
+      yaw,
+      w,
+      h,
+      d,
+      stackedTop,
+      colorHex,
+      subArea: 'town_hall'
+    });
+    const totalH = stackedTop ? h * 1.62 : h;
+    const heightType: ColliderHeight = totalH >= 1.35 ? 'high' : 'low';
+    addCollider(x, z, w * 0.5, d * 0.5, yaw, heightType, 'prop', propId, totalH);
+  };
+
+  // =========================================================================
+  // 1. INTERIOR HALL PERIMETER WALLS & SOUTH EXIT DOORWAY
+  // =========================================================================
+  // North wall (high classical plaster)
+  addWall(
+    {
+      x: 0,
+      z: -12.1,
+      w: 29.4,
+      h: 5.4,
+      d: 1.4,
+      yaw: 0,
+      colorHex: 0xc8c2b6,
+      kind: 'building',
+      occluder: true
+    },
+    true,
+    'high'
+  );
+  // West & East walls
+  addWall(
+    {
+      x: -14.1,
+      z: 0,
+      w: 1.4,
+      h: 5.0,
+      d: 24.8,
+      yaw: 0,
+      colorHex: 0xc0bab0,
+      kind: 'building',
+      occluder: true
+    },
+    true,
+    'high'
+  );
+  addWall(
+    {
+      x: 14.1,
+      z: 0,
+      w: 1.4,
+      h: 5.0,
+      d: 24.8,
+      yaw: 0,
+      colorHex: 0xc0bab0,
+      kind: 'building',
+      occluder: true
+    },
+    true,
+    'high'
+  );
+
+  // South cutaway walls flanking the south exit doorway (kept low so exit doors are always clearly visible)
+  addWall(
+    {
+      x: -8.6,
+      z: 11.9,
+      w: 11.6,
+      h: 1.45,
+      d: 1.1,
+      yaw: 0,
+      colorHex: 0xbab4a9,
+      kind: 'building',
+      occluder: true
+    },
+    true,
+    'high'
+  );
+  addWall(
+    {
+      x: 8.6,
+      z: 11.9,
+      w: 11.6,
+      h: 1.45,
+      d: 1.1,
+      yaw: 0,
+      colorHex: 0xbab4a9,
+      kind: 'building',
+      occluder: true
+    },
+    true,
+    'high'
+  );
+
+  // Classical pilasters framing the south exit doorway
+  for (const side of [-1, 1]) {
+    addWall(
+      {
+        x: side * 2.85,
+        z: 11.9,
+        w: 0.75,
+        h: 2.6,
+        d: 1.35,
+        yaw: 0,
+        colorHex: 0xd8d3c8,
+        kind: 'building',
+        occluder: true
+      },
+      true,
+      'high'
+    );
+  }
+
+  // Walkable stone threshold step at doorway (no collider) + outer boundary seal
+  addWall(
+    {
+      x: 0,
+      z: 11.65,
+      w: 5.2,
+      h: 0.14,
+      d: 1.1,
+      yaw: 0,
+      colorHex: 0xaab0b5,
+      kind: 'step'
+    },
+    false
+  );
+  addCollider(0, 12.45, 3.0, 0.35, 0, 'boundary', 'wall', -1, 2.0);
+
+  // =========================================================================
+  // 2. 6 CLASSICAL INTERIOR COLUMNS & 2 WARM INTERIOR LAMPS
+  // =========================================================================
+  for (const cx of [-5.6, 5.6]) {
+    for (const cz of [-6.2, 0.0, 6.2]) {
+      addWall(
+        {
+          x: cx,
+          z: cz,
+          w: 1.12,
+          h: 5.4,
+          d: 1.12,
+          yaw: 0,
+          colorHex: 0xdad5ca,
+          kind: 'column',
+          occluder: true
+        },
+        true,
+        'high'
+      );
+    }
+  }
+
+  // Strictly 2 lamps -> strictly 2 non-shadow PointLights for Chromebook 60 FPS
+  for (const lp of [
+    { x: -3.6, z: -3.2 },
+    { x: 3.6, z: 3.2 }
+  ]) {
+    addWall(
+      {
+        x: lp.x,
+        z: lp.z,
+        w: 0.34,
+        h: 3.1,
+        d: 0.34,
+        yaw: 0,
+        colorHex: 0x2f353b,
+        kind: 'lamp'
+      },
+      true,
+      'high'
+    );
+  }
+
+  // =========================================================================
+  // 3. LOCKED STAIRS UP (LEFT/WEST) & LOCKED STAIRS DOWN (RIGHT/EAST)
+  // =========================================================================
+  const stairsUpPos = { x: -11.5, z: -2.6 };
+  const stairsUpSteps = [
+    { z: 0.0, h: 0.36, color: 0x9c988f },
+    { z: -0.95, h: 0.72, color: 0xa4a097 },
+    { z: -1.9, h: 1.08, color: 0xaca89f },
+    { z: -2.85, h: 1.44, color: 0xb5b0a6 },
+    { z: -3.8, h: 1.8, color: 0xbdb8ae },
+    { z: -4.75, h: 2.16, color: 0xc5c0b5 }
+  ];
+  for (const st of stairsUpSteps) {
+    addWall(
+      {
+        x: -11.5,
+        z: st.z,
+        w: 2.8,
+        h: st.h,
+        d: 1.0,
+        yaw: 0,
+        colorHex: st.color,
+        kind: 'step'
+      },
+      false
+    );
+  }
+  addWall(
+    {
+      x: -11.5,
+      z: -6.0,
+      w: 2.8,
+      h: 2.5,
+      d: 1.6,
+      yaw: 0,
+      colorHex: 0xccc7bc,
+      kind: 'step'
+    },
+    false
+  );
+  // Balustrade & bottom barricade rail on UP stairs
+  addWall(
+    {
+      x: -9.95,
+      z: -2.9,
+      w: 0.34,
+      h: 1.15,
+      d: 7.4,
+      yaw: 0,
+      colorHex: 0xa8a39a,
+      kind: 'building'
+    },
+    true,
+    'high'
+  );
+  addWall(
+    {
+      x: -11.5,
+      z: 0.95,
+      w: 2.8,
+      h: 1.02,
+      d: 0.34,
+      yaw: 0,
+      colorHex: 0x7b5636,
+      kind: 'building'
+    },
+    true,
+    'high'
+  );
+  addCollider(-11.5, -2.8, 1.65, 3.9, 0, 'high', 'wall', -1, 2.5);
+
+  const stairsDownPos = { x: 11.5, z: -2.6 };
+  // Stone parapet & bottom barricade rail around DOWN stairwell opening
+  addWall(
+    {
+      x: 9.95,
+      z: -2.9,
+      w: 0.34,
+      h: 0.95,
+      d: 7.4,
+      yaw: 0,
+      colorHex: 0xa49f96,
+      kind: 'building'
+    },
+    true,
+    'high'
+  );
+  addWall(
+    {
+      x: 11.5,
+      z: -6.5,
+      w: 2.9,
+      h: 0.95,
+      d: 0.34,
+      yaw: 0,
+      colorHex: 0xa49f96,
+      kind: 'building'
+    },
+    true,
+    'high'
+  );
+  addWall(
+    {
+      x: 11.5,
+      z: 0.95,
+      w: 2.8,
+      h: 1.02,
+      d: 0.34,
+      yaw: 0,
+      colorHex: 0x6d4c31,
+      kind: 'building'
+    },
+    true,
+    'high'
+  );
+  addCollider(11.5, -2.8, 1.65, 3.9, 0, 'high', 'wall', -1, 2.0);
+
+  // =========================================================================
+  // 4. ECHO VAULT CRATE, SUPPLY CLUSTERS & HALL BENCHES
+  // =========================================================================
+  const vaultPos = { x: 0, z: -8.2 };
+  // Main Echo Vault military storage case (center-north)
+  addProp('mil_case', vaultPos.x, vaultPos.z, 0, 1.9, 1.05, 1.25, false, 0x456674, 1);
+  addProp('mil_case', -2.0, -8.8, 0.14, 1.2, 0.84, 0.9, false, 0x4c5d4c, 2);
+  addProp('wood_crate', 2.0, -8.8, -0.12, 1.25, 0.96, 1.1, true, 0x9b7d59, 0);
+
+  // NW supply corner
+  addProp('pallet', -9.2, -9.4, 0.08, 1.45, 0.42, 1.25, false, 0x8d7455, 6);
+  addProp('wood_crate', -7.6, -9.5, -0.1, 1.2, 0.95, 1.1, true, 0xa2835d, 1);
+  addProp('mil_case', -11.0, -9.5, 0.2, 1.3, 0.88, 0.95, false, 0x4d5d4e, 3);
+
+  // NE supply corner
+  addProp('mil_case', 8.6, -9.5, -0.08, 1.35, 0.92, 1.0, true, 0x4a5b4f, 4);
+  addProp('plastic_bin', 10.4, -9.4, 0.16, 1.18, 0.92, 0.92, false, 0x567080, 12);
+  addProp('wood_crate', 7.2, -9.8, 0.12, 1.12, 0.88, 1.05, false, 0x967856, 2);
+
+  // SW supply corner
+  addProp('wood_crate', -10.8, 8.8, 0.18, 1.25, 0.94, 1.12, true, 0x9c7e5a, 3);
+  addProp('pallet', -9.0, 9.4, -0.06, 1.4, 0.4, 1.2, false, 0x887052, 7);
+  addProp('plastic_bin', -11.2, 6.8, 0.05, 1.15, 0.9, 0.9, false, 0x5c7484, 13);
+
+  // SE supply corner
+  addProp('mil_case', 10.6, 8.8, -0.15, 1.35, 0.9, 1.0, false, 0x4b5c4d, 5);
+  addProp('wood_crate', 8.8, 9.4, 0.1, 1.2, 0.94, 1.08, true, 0x987b58, 4);
+  addProp('plastic_bin', 11.2, 6.8, -0.08, 1.15, 0.9, 0.9, false, 0x556f7f, 14);
+
+  // Wooden interior hall benches
+  for (const b of [
+    { x: -8.4, z: 4.8, yaw: 0.06 },
+    { x: 8.4, z: 4.8, yaw: -0.06 }
+  ]) {
+    addWall(
+      {
+        x: b.x,
+        z: b.z,
+        w: 2.4,
+        h: 0.68,
+        d: 0.82,
+        yaw: b.yaw,
+        colorHex: 0x7c6854,
+        kind: 'bench'
+      },
+      true,
+      'low'
+    );
+  }
+
+  // =========================================================================
+  // 5. 3 STATIC NON-COMBAT NPCs & HUB INTERACTION ANCHORS
+  // =========================================================================
+  const npcs: HubNpcSpec[] = [
+    {
+      id: 'npc_quartermaster',
+      x: 3.5,
+      z: -7.4,
+      defaultYaw: -0.55,
+      jacketColor: 0x5b654d,
+      pantsColor: 0x32373d,
+      hairColor: 0x3d3026,
+      callouts: [
+        'Saugok Aidus saugykloje.',
+        'Šovinių kol kas užteks.',
+        'Rotušė dar laikosi.',
+        'Patikrink ginklus prieš išeinant.'
+      ]
+    },
+    {
+      id: 'npc_scout',
+      x: -4.1,
+      z: 8.4,
+      defaultYaw: 0.48,
+      jacketColor: 0x6f4f45,
+      pantsColor: 0x343940,
+      hairColor: 0x2a2420,
+      callouts: [
+        'Aikštėje vėl juda.',
+        'Vokiečių gatvė užblokuota.',
+        'Išeik tik pasiruošęs.',
+        'Šalta lauke... laikykis.'
+      ]
+    },
+    {
+      id: 'npc_tech',
+      x: -8.0,
+      z: 2.6,
+      defaultYaw: 1.35,
+      jacketColor: 0x485e68,
+      pantsColor: 0x363a3f,
+      hairColor: 0x524438,
+      callouts: [
+        'Laiptai užrakinti.',
+        'Iš rūsio sklinda triukšmas...',
+        'Čia bent jau šilta.',
+        'Girdėjai šūvius iš Didžiosios?'
+      ]
+    }
+  ];
+
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    addCollider(npc.x, npc.z, 0.44, 0.44, 0, 'high', 'wall', -1, 1.75);
+  }
+
+  const doorwayPos = { x: 0, z: 11.75, width: 4.95 };
+  const anchors: HubInteractAnchor[] = [
+    {
+      kind: 'exit_square',
+      x: 0,
+      z: 10.7,
+      y: 1.9,
+      radius: 3.1,
+      promptText: '[E] EXIT TO ROTUŠĖS AIKŠTĖ'
+    },
+    {
+      kind: 'echo_vault',
+      x: 0,
+      z: -7.5,
+      y: 2.0,
+      radius: 3.1,
+      promptText: '[E] ECHO VAULT'
+    },
+    {
+      kind: 'stairs_up',
+      x: -11.5,
+      z: 1.4,
+      y: 1.9,
+      radius: 3.2,
+      promptText: '[LOCKED] UŽRAKINTA ↑',
+      locked: true
+    },
+    {
+      kind: 'stairs_down',
+      x: 11.5,
+      z: 1.4,
+      y: 1.9,
+      radius: 3.2,
+      promptText: '[LOCKED] UŽRAKINTA ↓',
+      locked: true
+    }
+  ];
+
+  const hubMeta: HubMetadata = {
+    anchors,
+    npcs,
+    vaultPos,
+    doorwayPos,
+    stairsUpPos,
+    stairsDownPos
+  };
+
+  return {
+    seed,
+    gridSize,
+    cellSize,
+    worldSize,
+    halfWorld,
+    surfaces,
+    subAreas,
+    roadDirX,
+    roadDirZ,
+    clearPath,
+    treePits: [],
+    parkingStalls: [],
+    roadMarkings: [],
+    cars: [],
+    trees: [],
+    props,
+    walls,
+    grass: [],
+    colliders,
+    playerSpawn: { x: 0, z: 2.2, yaw: 0 },
+    enemySpawns: [],
+    streetSpawns: [[], [], []],
+    fountainCenter: { x: 0, z: 0, radius: 0 },
+    audit: {
+      carsTotal: 0,
+      carsOnAsphalt: 0,
+      treesTotal: 0,
+      treesOnDirt: 0,
+      grassTotal: 0,
+      grassOnDirt: 0,
+      treeVariantsCount: 0,
+      propVariantsCount: new Set(props.map((p) => p.variantIndex)).size,
+      carArchetypesCount: 0
+    },
+    hubMeta
+  };
+}
+

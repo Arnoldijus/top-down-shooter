@@ -253,6 +253,7 @@ export interface EnemyUnit {
   muzzleFlashTimer: number;
   finishable: boolean;
   finishableTimer: number;
+  executionLocked: boolean;
   shieldStaggerTimer: number;
   meleeWindupTimer: number;
   meleeCooldown: number;
@@ -345,13 +346,19 @@ export interface EnemyUnit {
   // Visual hierarchy
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  pelvisGroup: THREE.Group;
+  leftHipPivot: THREE.Group;
+  leftKneePivot: THREE.Group;
+  rightHipPivot: THREE.Group;
+  rightKneePivot: THREE.Group;
   torsoGroup: THREE.Group;
-  headMesh: THREE.Mesh;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
+  chestMesh: THREE.Mesh;
+  headGroup: THREE.Group;
   rightArmGroup: THREE.Group;
+  rightElbowPivot: THREE.Group;
   leftArmGroup: THREE.Group;
-  gunMesh: THREE.Mesh;
+  leftElbowPivot: THREE.Group;
+  gunGroup: THREE.Group;
   muzzleAnchor: THREE.Object3D;
   ejectAnchor: THREE.Object3D;
   muzzleFlashMesh: THREE.Mesh;
@@ -392,20 +399,44 @@ export class EnemyManager {
   private readonly sharedGeos: THREE.BufferGeometry[] = [];
   private readonly sharedMats: THREE.Material[] = [];
 
-  private readonly legGeo: THREE.BoxGeometry;
-  private readonly torsoGeo: THREE.BoxGeometry;
-  private readonly headGeo: THREE.BoxGeometry;
-  private readonly armGeo: THREE.BoxGeometry;
-  private readonly gunGeo: THREE.BoxGeometry;
+  private readonly pelvisGeo: THREE.BoxGeometry;
+  private readonly beltGeo: THREE.BoxGeometry;
+  private readonly thighGeo: THREE.CylinderGeometry;
+  private readonly shinGeo: THREE.CylinderGeometry;
+  private readonly bootGeo: THREE.BoxGeometry;
+  private readonly waistGeo: THREE.BoxGeometry;
+  private readonly chestGeo: THREE.BoxGeometry;
+  private readonly shoulderYokeGeo: THREE.BoxGeometry;
+  private readonly collarGeo: THREE.CylinderGeometry;
+  private readonly neckGeo: THREE.CylinderGeometry;
+  private readonly headGeo: THREE.SphereGeometry;
+  private readonly hairCapGeo: THREE.CylinderGeometry;
+  private readonly upperArmGeo: THREE.CylinderGeometry;
+  private readonly forearmGeo: THREE.CylinderGeometry;
+  private readonly handGeo: THREE.BoxGeometry;
+  private readonly rifleStockGeo: THREE.BoxGeometry;
+  private readonly rifleReceiverGeo: THREE.BoxGeometry;
+  private readonly rifleHandguardGeo: THREE.BoxGeometry;
+  private readonly rifleBarrelGeo: THREE.CylinderGeometry;
+  private readonly rifleMagGeo: THREE.BoxGeometry;
+  private readonly pistolReceiverGeo: THREE.BoxGeometry;
+  private readonly pistolGripGeo: THREE.BoxGeometry;
+  private readonly pistolBarrelGeo: THREE.CylinderGeometry;
+  private readonly rusherHandleGeo: THREE.BoxGeometry;
+  private readonly rusherBladeGeo: THREE.BoxGeometry;
+  private readonly launcherStockGeo: THREE.BoxGeometry;
+  private readonly launcherBodyGeo: THREE.BoxGeometry;
+  private readonly launcherDrumGeo: THREE.CylinderGeometry;
+  private readonly launcherBarrelGeo: THREE.CylinderGeometry;
   private readonly flashGeo: THREE.OctahedronGeometry;
   private readonly glintGeo: THREE.OctahedronGeometry;
   private readonly chestPlateGeo: THREE.BoxGeometry;
   private readonly shoulderPlateGeo: THREE.BoxGeometry;
-  private readonly helmetGeo: THREE.BoxGeometry;
+  private readonly helmetGeo: THREE.CylinderGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
   private readonly shadowGeo: THREE.CircleGeometry;
   private readonly rusherShoulderGeo: THREE.BoxGeometry;
-  private readonly rusherHoodGeo: THREE.BoxGeometry;
+  private readonly rusherHoodGeo: THREE.CylinderGeometry;
   private readonly heavyPackGeo: THREE.BoxGeometry;
   private readonly shieldGeo: THREE.BoxGeometry;
   private readonly shieldSlitGeo: THREE.BoxGeometry;
@@ -469,26 +500,60 @@ export class EnemyManager {
       });
     }
 
-    this.legGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.72, 0.24));
-    this.torsoGeo = this.trackGeo(new THREE.BoxGeometry(0.56, 0.68, 0.34));
-    this.headGeo = this.trackGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32));
-    this.armGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.56, 0.18));
-    this.gunGeo = this.trackGeo(new THREE.BoxGeometry(0.1, 0.14, 0.58));
+    this.pelvisGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.14, 0.24));
+    this.beltGeo = this.trackGeo(new THREE.BoxGeometry(0.41, 0.065, 0.265));
+    this.thighGeo = this.trackGeo(new THREE.CylinderGeometry(0.088, 0.075, 0.36, 7));
+    this.shinGeo = this.trackGeo(new THREE.CylinderGeometry(0.072, 0.06, 0.34, 7));
+    this.bootGeo = this.trackGeo(new THREE.BoxGeometry(0.15, 0.1, 0.24));
+    this.waistGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.22, 0.24));
+    this.chestGeo = this.trackGeo(new THREE.BoxGeometry(0.49, 0.36, 0.3));
+    this.shoulderYokeGeo = this.trackGeo(new THREE.BoxGeometry(0.58, 0.14, 0.31));
+    this.collarGeo = this.trackGeo(new THREE.CylinderGeometry(0.12, 0.145, 0.09, 8));
+    this.neckGeo = this.trackGeo(new THREE.CylinderGeometry(0.07, 0.08, 0.11, 7));
+    this.headGeo = this.trackGeo(new THREE.SphereGeometry(0.142, 8, 6));
+    this.headGeo.scale(0.92, 1.08, 0.98);
+    this.hairCapGeo = this.trackGeo(new THREE.CylinderGeometry(0.132, 0.138, 0.1, 8));
+    this.upperArmGeo = this.trackGeo(new THREE.CylinderGeometry(0.07, 0.058, 0.27, 7));
+    this.forearmGeo = this.trackGeo(new THREE.CylinderGeometry(0.058, 0.048, 0.26, 7));
+    this.handGeo = this.trackGeo(new THREE.BoxGeometry(0.088, 0.088, 0.095));
+
+    this.rifleStockGeo = this.trackGeo(new THREE.BoxGeometry(0.06, 0.11, 0.24));
+    this.rifleReceiverGeo = this.trackGeo(new THREE.BoxGeometry(0.08, 0.105, 0.26));
+    this.rifleHandguardGeo = this.trackGeo(new THREE.BoxGeometry(0.07, 0.08, 0.22));
+    this.rifleBarrelGeo = this.trackGeo(new THREE.CylinderGeometry(0.021, 0.024, 0.34, 6));
+    this.rifleBarrelGeo.rotateX(Math.PI * 0.5);
+    this.rifleMagGeo = this.trackGeo(new THREE.BoxGeometry(0.048, 0.16, 0.08));
+
+    this.pistolReceiverGeo = this.trackGeo(new THREE.BoxGeometry(0.062, 0.078, 0.22));
+    this.pistolGripGeo = this.trackGeo(new THREE.BoxGeometry(0.052, 0.13, 0.072));
+    this.pistolBarrelGeo = this.trackGeo(new THREE.CylinderGeometry(0.02, 0.022, 0.16, 6));
+    this.pistolBarrelGeo.rotateX(Math.PI * 0.5);
+
+    this.rusherHandleGeo = this.trackGeo(new THREE.BoxGeometry(0.048, 0.048, 0.18));
+    this.rusherBladeGeo = this.trackGeo(new THREE.BoxGeometry(0.03, 0.095, 0.34));
+
+    this.launcherStockGeo = this.trackGeo(new THREE.BoxGeometry(0.064, 0.105, 0.22));
+    this.launcherBodyGeo = this.trackGeo(new THREE.BoxGeometry(0.092, 0.11, 0.24));
+    this.launcherDrumGeo = this.trackGeo(new THREE.CylinderGeometry(0.085, 0.085, 0.15, 8));
+    this.launcherDrumGeo.rotateX(Math.PI * 0.5);
+    this.launcherBarrelGeo = this.trackGeo(new THREE.CylinderGeometry(0.038, 0.042, 0.26, 7));
+    this.launcherBarrelGeo.rotateX(Math.PI * 0.5);
+
     this.flashGeo = this.trackGeo(new THREE.OctahedronGeometry(0.14, 0));
     this.glintGeo = this.trackGeo(new THREE.OctahedronGeometry(0.058, 0));
-    this.chestPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.62, 0.5, 0.42));
-    this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 0.28, 0.34));
-    this.helmetGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.24, 0.38));
+    this.chestPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.54, 0.4, 0.36));
+    this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
+    this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
     this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.56, 12));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
-    this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.66, 0.16, 0.38));
-    this.rusherHoodGeo = this.trackGeo(new THREE.BoxGeometry(0.37, 0.24, 0.37));
-    this.heavyPackGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.56, 0.28));
+    this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
+    this.rusherHoodGeo = this.trackGeo(new THREE.CylinderGeometry(0.152, 0.168, 0.21, 8));
+    this.heavyPackGeo = this.trackGeo(new THREE.BoxGeometry(0.42, 0.5, 0.24));
     this.shieldGeo = this.trackGeo(new THREE.BoxGeometry(0.84, 1.26, 0.08));
     this.shieldSlitGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.09, 0.095));
-    this.grenadierPackGeo = this.trackGeo(new THREE.BoxGeometry(0.44, 0.48, 0.24));
+    this.grenadierPackGeo = this.trackGeo(new THREE.BoxGeometry(0.4, 0.44, 0.22));
 
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
@@ -689,7 +754,7 @@ export class EnemyManager {
 
     const bodyPivot = new THREE.Group();
     if (sp.archetype === 'heavy') {
-      bodyPivot.scale.set(1.24, 1.22, 1.24);
+      bodyPivot.scale.set(1.26, 1.2, 1.26);
     }
     root.add(bodyPivot);
 
@@ -733,62 +798,173 @@ export class EnemyManager {
     const headMat = makeMat(skinColor);
     const gunMat = makeMat(gunColor);
 
-    // Facing +Z: anatomical LEFT is +X, anatomical RIGHT is -X
-    const leftLeg = new THREE.Mesh(this.legGeo, legMat);
-    leftLeg.position.set(0.14, 0.36, 0);
-    bodyPivot.add(leftLeg);
+    // Pelvis & Articulated Legs (Hip -> Knee -> Boot; +X is LEFT, -X is RIGHT)
+    const pelvisGroup = new THREE.Group();
+    pelvisGroup.rotation.order = 'YXZ';
+    pelvisGroup.position.set(0, 0.74, 0);
+    bodyPivot.add(pelvisGroup);
 
-    const rightLeg = new THREE.Mesh(this.legGeo, legMat);
-    rightLeg.position.set(-0.14, 0.36, 0);
-    bodyPivot.add(rightLeg);
+    const pelvisMesh = new THREE.Mesh(this.pelvisGeo, legMat);
+    pelvisMesh.position.set(0, -0.02, 0);
+    const beltMesh = new THREE.Mesh(this.beltGeo, gunMat);
+    beltMesh.position.set(0, 0.055, 0);
+    pelvisGroup.add(pelvisMesh, beltMesh);
 
+    const leftHipPivot = new THREE.Group();
+    leftHipPivot.position.set(0.115, -0.04, 0);
+    const leftThigh = new THREE.Mesh(this.thighGeo, legMat);
+    leftThigh.position.set(0, -0.18, 0);
+    const leftKneePivot = new THREE.Group();
+    leftKneePivot.position.set(0, -0.35, 0);
+    const leftShin = new THREE.Mesh(this.shinGeo, legMat);
+    leftShin.position.set(0, -0.16, 0);
+    const leftBoot = new THREE.Mesh(this.bootGeo, gunMat);
+    leftBoot.position.set(0, -0.3, 0.045);
+    leftKneePivot.add(leftShin, leftBoot);
+    leftHipPivot.add(leftThigh, leftKneePivot);
+
+    const rightHipPivot = new THREE.Group();
+    rightHipPivot.position.set(-0.115, -0.04, 0);
+    const rightThigh = new THREE.Mesh(this.thighGeo, legMat);
+    rightThigh.position.set(0, -0.18, 0);
+    const rightKneePivot = new THREE.Group();
+    rightKneePivot.position.set(0, -0.35, 0);
+    const rightShin = new THREE.Mesh(this.shinGeo, legMat);
+    rightShin.position.set(0, -0.16, 0);
+    const rightBoot = new THREE.Mesh(this.bootGeo, gunMat);
+    rightBoot.position.set(0, -0.3, 0.045);
+    rightKneePivot.add(rightShin, rightBoot);
+    rightHipPivot.add(rightThigh, rightKneePivot);
+
+    pelvisGroup.add(leftHipPivot, rightHipPivot);
+
+    // Two-Part Tapered Torso, Collar, Neck & Rounded Low-Poly Head
     const torsoGroup = new THREE.Group();
-    torsoGroup.position.set(0, 0.72, 0);
+    torsoGroup.rotation.order = 'YXZ';
+    torsoGroup.position.set(0, 0.78, 0);
     bodyPivot.add(torsoGroup);
 
-    const torsoMesh = new THREE.Mesh(this.torsoGeo, torsoMat);
-    torsoMesh.position.y = 0.34;
-    torsoGroup.add(torsoMesh);
+    const waistMesh = new THREE.Mesh(this.waistGeo, torsoMat);
+    waistMesh.position.set(0, 0.11, 0);
+    const chestMesh = new THREE.Mesh(this.chestGeo, torsoMat);
+    chestMesh.position.set(0, 0.38, 0.01);
+    const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, torsoMat);
+    shoulderYoke.position.set(0, 0.52, 0);
+    const collarMesh = new THREE.Mesh(this.collarGeo, legMat);
+    collarMesh.position.set(0, 0.59, 0);
+    torsoGroup.add(waistMesh, chestMesh, shoulderYoke, collarMesh);
 
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.62, 0);
+    const neckMesh = new THREE.Mesh(this.neckGeo, headMat);
+    neckMesh.position.set(0, 0.05, 0);
     const headMesh = new THREE.Mesh(this.headGeo, headMat);
-    headMesh.position.y = 0.86;
-    torsoGroup.add(headMesh);
+    headMesh.position.set(0, 0.19, 0.01);
+    headGroup.add(neckMesh, headMesh);
+    if (!sp.armored && sp.archetype !== 'rusher') {
+      const hairCap = new THREE.Mesh(this.hairCapGeo, gunMat);
+      hairCap.position.set(0, 0.255, -0.01);
+      headGroup.add(hairCap);
+    }
+    torsoGroup.add(headGroup);
 
+    // Articulated Arms (Shoulder -> Elbow -> Glove)
     const leftArmGroup = new THREE.Group();
-    leftArmGroup.position.set(0.36, 0.56, 0);
-    const leftArmMesh = new THREE.Mesh(this.armGeo, torsoMat);
-    leftArmMesh.position.set(-0.04, -0.22, 0.12);
-    leftArmMesh.rotation.set(-0.85, 0, -0.22);
-    leftArmGroup.add(leftArmMesh);
+    leftArmGroup.rotation.order = 'YXZ';
+    leftArmGroup.position.set(0.24, 0.51, 0.04);
+    const leftUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
+    leftUpperArm.position.set(0, -0.135, 0);
+    const leftElbowPivot = new THREE.Group();
+    leftElbowPivot.position.set(0, -0.27, 0);
+    const leftForearm = new THREE.Mesh(this.forearmGeo, legMat);
+    leftForearm.position.set(0, -0.13, 0);
+    const leftHand = new THREE.Mesh(this.handGeo, gunMat);
+    leftHand.position.set(0, -0.255, 0.01);
+    leftElbowPivot.add(leftForearm, leftHand);
+    leftArmGroup.add(leftUpperArm, leftElbowPivot);
     torsoGroup.add(leftArmGroup);
 
     const rightArmGroup = new THREE.Group();
-    rightArmGroup.position.set(-0.36, 0.56, 0);
-    const rightArmMesh = new THREE.Mesh(this.armGeo, torsoMat);
-    rightArmMesh.position.set(0.02, -0.18, 0.14);
-    rightArmMesh.rotation.x = -1.2;
-    rightArmGroup.add(rightArmMesh);
+    rightArmGroup.position.set(sp.archetype === 'shield' ? -0.27 : -0.25, 0.51, 0.01);
+    const rightUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
+    rightUpperArm.position.set(0.03, -0.135, 0);
+    rightUpperArm.rotation.z = 0.16;
+    const rightElbowPivot = new THREE.Group();
+    rightElbowPivot.position.set(0.07, -0.25, 0);
+    const rightForearm = new THREE.Mesh(this.forearmGeo, legMat);
+    rightForearm.position.set(0.025, -0.13, 0);
+    rightForearm.rotation.z = 0.1;
+    const rightHand = new THREE.Mesh(this.handGeo, gunMat);
+    rightHand.position.set(0.045, -0.25, 0.02);
+    rightElbowPivot.add(rightForearm, rightHand);
+    rightArmGroup.add(rightUpperArm, rightElbowPivot);
+    torsoGroup.add(rightArmGroup);
 
-    const gunZScale = sp.weapon === 'rifle' ? 1.2 : 0.65;
-    const gunMesh = new THREE.Mesh(this.gunGeo, gunMat);
-    gunMesh.position.set(0.06, -0.1, 0.44);
-    if (sp.archetype === 'rusher') {
-      gunMesh.scale.set(0.38, 0.42, 0.95);
-      gunMesh.position.set(0.06, -0.08, 0.46);
-      gunMesh.rotation.x = -0.35;
-    } else if (sp.archetype === 'grenadier') {
-      gunMesh.scale.set(1.65, 1.55, 0.85);
-    } else {
-      gunMesh.scale.set(1, 1, gunZScale);
-    }
+    // Multi-Part Archetype Weapons attached inside rightElbowPivot
+    const gunGroup = new THREE.Group();
+    gunGroup.position.set(0.045, -0.14, 0.07);
+    gunGroup.rotation.x = Math.PI * 0.5;
 
     const muzzleAnchor = new THREE.Object3D();
     muzzleAnchor.name = 'muzzleAnchor';
-    muzzleAnchor.position.set(0, 0.02, 0.3);
-
     const ejectAnchor = new THREE.Object3D();
     ejectAnchor.name = 'ejectAnchor';
-    ejectAnchor.position.set(-0.06, 0.04, 0);
+
+    if (sp.archetype === 'rusher') {
+      const handleMesh = new THREE.Mesh(this.rusherHandleGeo, gunMat);
+      handleMesh.position.set(0, -0.02, 0.02);
+      const bladeMesh = new THREE.Mesh(this.rusherBladeGeo, gunMat);
+      bladeMesh.position.set(0, 0.02, 0.24);
+      muzzleAnchor.position.set(0, 0.02, 0.42);
+      ejectAnchor.position.set(-0.04, 0.02, 0.04);
+      gunGroup.add(handleMesh, bladeMesh, muzzleAnchor, ejectAnchor);
+    } else if (sp.archetype === 'grenadier') {
+      const stockMesh = new THREE.Mesh(this.launcherStockGeo, gunMat);
+      stockMesh.position.set(0, -0.02, -0.15);
+      const bodyMesh = new THREE.Mesh(this.launcherBodyGeo, gunMat);
+      bodyMesh.position.set(0, 0.01, 0.04);
+      const drumMesh = new THREE.Mesh(this.launcherDrumGeo, gunMat);
+      drumMesh.position.set(0, -0.015, 0.14);
+      const barrelMesh = new THREE.Mesh(this.launcherBarrelGeo, gunMat);
+      barrelMesh.position.set(0, 0.025, 0.32);
+      muzzleAnchor.position.set(0, 0.025, 0.48);
+      ejectAnchor.position.set(-0.05, 0.03, 0.05);
+      gunGroup.add(stockMesh, bodyMesh, drumMesh, barrelMesh, muzzleAnchor, ejectAnchor);
+    } else if (sp.weapon === 'rifle') {
+      const stockMesh = new THREE.Mesh(this.rifleStockGeo, gunMat);
+      stockMesh.position.set(0, -0.015, -0.17);
+      const receiverMesh = new THREE.Mesh(this.rifleReceiverGeo, gunMat);
+      receiverMesh.position.set(0, 0.015, 0.04);
+      const handguardMesh = new THREE.Mesh(this.rifleHandguardGeo, gunMat);
+      handguardMesh.position.set(0, 0.015, 0.25);
+      const barrelMesh = new THREE.Mesh(this.rifleBarrelGeo, gunMat);
+      barrelMesh.position.set(0, 0.026, 0.47);
+      const magMesh = new THREE.Mesh(this.rifleMagGeo, gunMat);
+      magMesh.position.set(0, -0.095, 0.12);
+      magMesh.rotation.x = 0.22;
+      muzzleAnchor.position.set(0, 0.026, 0.65);
+      ejectAnchor.position.set(-0.05, 0.03, 0.06);
+      gunGroup.add(
+        stockMesh,
+        receiverMesh,
+        handguardMesh,
+        barrelMesh,
+        magMesh,
+        muzzleAnchor,
+        ejectAnchor
+      );
+    } else {
+      const gripMesh = new THREE.Mesh(this.pistolGripGeo, gunMat);
+      gripMesh.position.set(0, -0.06, -0.03);
+      gripMesh.rotation.x = -0.22;
+      const receiverMesh = new THREE.Mesh(this.pistolReceiverGeo, gunMat);
+      receiverMesh.position.set(0, 0.015, 0.06);
+      const barrelMesh = new THREE.Mesh(this.pistolBarrelGeo, gunMat);
+      barrelMesh.position.set(0, 0.025, 0.22);
+      muzzleAnchor.position.set(0, 0.025, 0.31);
+      ejectAnchor.position.set(-0.042, 0.03, 0.05);
+      gunGroup.add(gripMesh, receiverMesh, barrelMesh, muzzleAnchor, ejectAnchor);
+    }
 
     const muzzleFlashMesh = new THREE.Mesh(this.flashGeo, this.flashMat);
     muzzleFlashMesh.position.set(0, 0, 0.06);
@@ -800,9 +976,7 @@ export class EnemyManager {
     aimGlintMesh.visible = false;
     muzzleAnchor.add(aimGlintMesh);
 
-    gunMesh.add(muzzleAnchor, ejectAnchor);
-    rightArmGroup.add(gunMesh);
-    torsoGroup.add(rightArmGroup);
+    rightElbowPivot.add(gunGroup);
 
     const iceOverlay = new THREE.Mesh(this.iceCrustGeo, this.iceMat);
     iceOverlay.position.set(0, 0.45, 0);
@@ -812,19 +986,19 @@ export class EnemyManager {
     if (sp.archetype === 'rusher') {
       const accentMat = makeMat(0x7b838a);
       const shoulderAccent = new THREE.Mesh(this.rusherShoulderGeo, accentMat);
-      shoulderAccent.position.set(0, 0.61, 0);
+      shoulderAccent.position.set(0, 0.53, 0);
       torsoGroup.add(shoulderAccent);
 
       const hoodMesh = new THREE.Mesh(this.rusherHoodGeo, accentMat);
-      hoodMesh.position.set(0, 0.94, -0.02);
-      torsoGroup.add(hoodMesh);
+      hoodMesh.position.set(0, 0.22, -0.01);
+      headGroup.add(hoodMesh);
     } else if (sp.archetype === 'heavy') {
       const packMesh = new THREE.Mesh(this.heavyPackGeo, makeMat(0x23292d));
-      packMesh.position.set(0, 0.36, -0.26);
+      packMesh.position.set(0, 0.35, -0.25);
       torsoGroup.add(packMesh);
     } else if (sp.archetype === 'grenadier') {
       const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(0x9e884d));
-      packMesh.position.set(0, 0.36, -0.24);
+      packMesh.position.set(0, 0.34, -0.23);
       torsoGroup.add(packMesh);
     }
 
@@ -832,7 +1006,7 @@ export class EnemyManager {
     let shieldMat: THREE.MeshLambertMaterial | null = null;
     if (sp.archetype === 'shield') {
       shieldGroup = new THREE.Group();
-      shieldGroup.position.set(0, 0.42, 0.44);
+      shieldGroup.position.set(0.1, 0.42, 0.44);
       shieldMat = new THREE.MeshLambertMaterial({ color: 0x22272d });
       const shieldBody = new THREE.Mesh(this.shieldGeo, shieldMat);
       const shieldSlit = new THREE.Mesh(this.shieldSlitGeo, makeMat(0xa4b8c4));
@@ -845,20 +1019,20 @@ export class EnemyManager {
     if (sp.armored) {
       const armorMat = makeMat(armorColor);
       const chest = new THREE.Mesh(this.chestPlateGeo, armorMat);
-      chest.position.set(0, 0.38, 0.01);
+      chest.position.set(0, 0.36, 0.01);
       torsoGroup.add(chest);
 
       const leftShoulder = new THREE.Mesh(this.shoulderPlateGeo, armorMat);
-      leftShoulder.position.set(0.38, 0.58, 0);
+      leftShoulder.position.set(0.3, 0.52, 0);
       torsoGroup.add(leftShoulder);
 
       const rightShoulder = new THREE.Mesh(this.shoulderPlateGeo, armorMat);
-      rightShoulder.position.set(-0.38, 0.58, 0);
+      rightShoulder.position.set(-0.3, 0.52, 0);
       torsoGroup.add(rightShoulder);
 
       const helmet = new THREE.Mesh(this.helmetGeo, armorMat);
-      helmet.position.set(0, 0.96, 0);
-      torsoGroup.add(helmet);
+      helmet.position.set(0, 0.24, 0);
+      headGroup.add(helmet);
 
       const armorCap = Math.max(40, settings?.heavyArmorCapacity ?? DEFAULT_SETTINGS.heavyArmorCapacity);
       const chestHp = Math.round(armorCap * 0.4);
@@ -952,6 +1126,7 @@ export class EnemyManager {
       muzzleFlashTimer: 0,
       finishable: false,
       finishableTimer: 0,
+      executionLocked: false,
       shieldStaggerTimer: 0,
       meleeWindupTimer: 0,
       meleeCooldown: 0,
@@ -1029,13 +1204,19 @@ export class EnemyManager {
       homeZ: sp.z,
       root,
       bodyPivot,
+      pelvisGroup,
+      leftHipPivot,
+      leftKneePivot,
+      rightHipPivot,
+      rightKneePivot,
       torsoGroup,
-      headMesh,
-      leftLeg,
-      rightLeg,
+      chestMesh,
+      headGroup,
       rightArmGroup,
+      rightElbowPivot,
       leftArmGroup,
-      gunMesh,
+      leftElbowPivot,
+      gunGroup,
       muzzleAnchor,
       ejectAnchor,
       muzzleFlashMesh,
@@ -1390,6 +1571,7 @@ export class EnemyManager {
     e.alive = false;
     e.finishable = false;
     e.finishableTimer = 0;
+    e.executionLocked = false;
     e.shieldStaggerTimer = 0;
     e.shieldHeat = 0;
     e.shieldHitDelay = 0;
@@ -1420,22 +1602,21 @@ export class EnemyManager {
     e.vx = 0;
     e.vz = 0;
     e.telegraphLean = 0;
-    e.headMesh.rotation.x = 0;
+    e.headGroup.rotation.set(0, 0, 0);
+    e.chestMesh.scale.set(1, 1, 1);
     for (let m = 0; m < e.bodyMats.length; m++) {
       e.bodyMats[m].color.setHex(e.baseColors[m]);
       e.bodyMats[m].emissive.setHex(0x000000);
     }
   }
 
-  tryExecuteFinisher(
+  findFinisherTarget(
     playerX: number,
     playerZ: number,
-    spatialHash: SpatialHash,
-    fx: FxPoolManager,
-    settings: GameSettings
-  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+    maxRange = 4.0
+  ): { id: number; x: number; z: number; isElite: boolean } | null {
     let best: EnemyUnit | null = null;
-    let bestDistSq = 4.0 * 4.0;
+    let bestDistSq = maxRange * maxRange;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (!e.alive || !e.finishable) continue;
@@ -1447,8 +1628,58 @@ export class EnemyManager {
         best = e;
       }
     }
+    if (!best) return null;
+    return {
+      id: best.id,
+      x: best.x,
+      z: best.z,
+      isElite: isEliteArchetype(best.archetype)
+    };
+  }
 
-    if (!best) {
+  setExecutionLock(enemyId: number, locked: boolean): void {
+    const e = enemyId >= 0 && enemyId < this.enemies.length ? this.enemies[enemyId] : null;
+    if (!e || !e.alive) return;
+    e.executionLocked = locked;
+    if (locked) {
+      e.vx = 0;
+      e.vz = 0;
+      e.stumbleVelX = 0;
+      e.stumbleVelZ = 0;
+      e.aimGlintActive = false;
+      e.aimGlintMesh.visible = false;
+      if (e.laserMesh) e.laserMesh.visible = false;
+    }
+  }
+
+  getFinisherTargetStatus(enemyId: number): {
+    valid: boolean;
+    x: number;
+    z: number;
+    isElite: boolean;
+  } {
+    const e = enemyId >= 0 && enemyId < this.enemies.length ? this.enemies[enemyId] : null;
+    if (!e || !e.alive || (!e.finishable && !e.executionLocked)) {
+      return { valid: false, x: 0, z: 0, isElite: false };
+    }
+    return {
+      valid: true,
+      x: e.x,
+      z: e.z,
+      isElite: isEliteArchetype(e.archetype)
+    };
+  }
+
+  executeFinisherTarget(
+    enemyId: number,
+    playerX: number,
+    playerZ: number,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings
+  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+    const best = enemyId >= 0 && enemyId < this.enemies.length ? this.enemies[enemyId] : null;
+    if (!best || !best.alive || (!best.finishable && !best.executionLocked)) {
       return { executed: false, targetX: playerX, targetZ: playerZ, isElite: false };
     }
 
@@ -1465,21 +1696,36 @@ export class EnemyManager {
     best.fallYaw = Math.atan2(dirX, dirZ);
     this.finalizeEnemyDeath(best);
 
-    fx.spawnBloodSplatter(targetX, 1.1, targetZ, dirX, dirZ, 1.85);
+    fx.spawnBloodSplatter(targetX, 1.12, targetZ, dirX, dirZ, 2.15);
+    fx.spawnBloodSplatter(targetX, 0.92, targetZ, -dirZ, dirX, 1.15);
     fx.spawnShardBurst(
       targetX,
       1.15,
       targetZ,
       dirX,
       dirZ,
-      14,
+      16,
       best.armored ? 0x758086 : 0xb84a14,
-      1.25
+      1.35
     );
 
-    this.slideBody(best, dirX, dirZ, 0.55, spatialHash);
+    this.slideBody(best, dirX, dirZ, 0.72, spatialHash);
     this.onAllyCollapsed(best.x, best.z, settings);
     return { executed: true, targetX, targetZ, isElite: elite };
+  }
+
+  tryExecuteFinisher(
+    playerX: number,
+    playerZ: number,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    settings: GameSettings
+  ): { executed: boolean; targetX: number; targetZ: number; isElite: boolean } {
+    const target = this.findFinisherTarget(playerX, playerZ, 4.0);
+    if (!target) {
+      return { executed: false, targetX: playerX, targetZ: playerZ, isElite: false };
+    }
+    return this.executeFinisherTarget(target.id, playerX, playerZ, spatialHash, fx, settings);
   }
 
   private triggerShieldOverheat(
@@ -2555,7 +2801,7 @@ export class EnemyManager {
     if (e.laserMesh) e.laserMesh.visible = false;
     e.shoulderKick = Math.max(e.shoulderKick, 0.35);
     this.applyPose(e, moveSpeed);
-    e.gunMesh.updateWorldMatrix(true, true);
+    e.gunGroup.updateWorldMatrix(true, true);
 
     e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
     e.muzzleAnchor.getWorldQuaternion(this.tmpQuat);
@@ -2990,7 +3236,7 @@ export class EnemyManager {
     if (!slot) slot = oldest;
     if (!slot) return;
 
-    e.gunMesh.updateWorldMatrix(true, true);
+    e.gunGroup.updateWorldMatrix(true, true);
     e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
     const sx = this.tmpMuzzlePos.x;
     const sy = Math.max(1.05, this.tmpMuzzlePos.y);
@@ -3229,8 +3475,14 @@ export class EnemyManager {
           e.bodyPivot.rotation.x = ease * (Math.PI * 0.47);
           e.bodyPivot.position.y = ease * 0.22;
           e.torsoGroup.rotation.x = ease * 0.22;
-          e.leftLeg.rotation.x = -ease * 0.55;
-          e.rightLeg.rotation.x = -ease * 0.25;
+          e.leftHipPivot.rotation.x = -ease * 0.45;
+          e.leftKneePivot.rotation.x = ease * 0.72;
+          e.rightHipPivot.rotation.x = -ease * 0.22;
+          e.rightKneePivot.rotation.x = ease * 0.48;
+          e.leftArmGroup.rotation.x = -0.55 * ease;
+          e.leftElbowPivot.rotation.x = -0.35 * ease;
+          e.rightArmGroup.rotation.x = -0.45 * ease;
+          e.rightElbowPivot.rotation.x = -0.5 * ease;
           e.shadowMesh.scale.setScalar(1 + ease * 0.45);
           if (p >= 1) {
             e.collapsing = false;
@@ -3265,7 +3517,7 @@ export class EnemyManager {
         e.freezeTimer = Math.max(0, e.freezeTimer - dt);
         if (e.freezeTimer <= 0) e.iceOverlay.visible = false;
       }
-      if (e.finishable) {
+      if (e.finishable && !e.executionLocked) {
         e.finishableTimer = Math.max(0, e.finishableTimer - dt);
         if (e.finishableTimer <= 0) {
           e.finishable = false;
@@ -3299,7 +3551,9 @@ export class EnemyManager {
       if (e.archetype === 'shield') {
         e.shieldRecoil *= Math.max(0, 1 - dt * 14.0);
         if (e.shieldOverheated) {
-          e.shieldRestTimer = Math.max(0, e.shieldRestTimer - dt);
+          if (!e.executionLocked) {
+            e.shieldRestTimer = Math.max(0, e.shieldRestTimer - dt);
+          }
           e.shieldHeatFrac = Math.max(
             0,
             e.shieldRestTimer / Math.max(0.1, settings.shieldRestDuration)
@@ -3363,6 +3617,24 @@ export class EnemyManager {
             }
           }
         }
+      }
+
+      if (e.executionLocked) {
+        e.vx = 0;
+        e.vz = 0;
+        e.stumbleVelX = 0;
+        e.stumbleVelZ = 0;
+        e.sprinting = false;
+        e.planted = true;
+        e.meleeWindupTimer = 0;
+        e.meleeLungeTimer = 0;
+        e.heavyAimLocked = false;
+        e.aimGlintActive = false;
+        e.aimGlintMesh.visible = false;
+        if (e.laserMesh) e.laserMesh.visible = false;
+        e.crouchAmount = 0.45;
+        this.applyPose(e, 0);
+        continue;
       }
 
       if (Math.hypot(e.stumbleVelX, e.stumbleVelZ) > 0.05) {
@@ -4730,7 +5002,7 @@ export class EnemyManager {
             e.freezeTimer <= 0 &&
             e.muzzleFlashTimer <= 0
           ) {
-            e.gunMesh.updateWorldMatrix(true, true);
+            e.gunGroup.updateWorldMatrix(true, true);
             e.muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
             const mx = this.tmpMuzzlePos.x;
             const my = this.tmpMuzzlePos.y;
@@ -4743,7 +5015,7 @@ export class EnemyManager {
               lnz = Math.cos(e.heavyLockedAimYaw);
               maxLaserDist = 16.5;
               if (e.laserMat) {
-                e.laserMat.opacity = 0.70 + 0.25 * Math.sin(this.elapsedTime * 55.0 + e.id);
+                e.laserMat.opacity = 0.7 + 0.25 * Math.sin(this.elapsedTime * 55.0 + e.id);
               }
             } else {
               const ldx = playerX - mx;
@@ -4819,11 +5091,17 @@ export class EnemyManager {
     e.root.position.set(e.x, 0, e.z);
     e.root.rotation.y = e.yaw;
 
+    const isRusher = e.archetype === 'rusher';
+    const isShield = e.archetype === 'shield';
+    const isHeavy = e.archetype === 'heavy';
+    const shieldExposed = (e.shieldOverheated || e.finishable) && e.alive;
+    const shieldStaggered = e.shieldStaggerTimer > 0 && e.alive;
+
     if (e.shieldGroup) {
-      if ((e.shieldOverheated || e.finishable) && e.alive) {
+      if (shieldExposed) {
         e.shieldGroup.rotation.set(0.14, -1.25, 0);
         e.shieldGroup.position.set(-0.42, 0.36, 0.24);
-      } else if (e.shieldStaggerTimer > 0 && e.alive) {
+      } else if (shieldStaggered) {
         e.shieldGroup.rotation.set(0.08, -0.95, 0);
         e.shieldGroup.position.set(-0.34, 0.4, 0.28);
       } else {
@@ -4834,121 +5112,214 @@ export class EnemyManager {
           wobbleAmp > 0.002 ? Math.cos(this.elapsedTime * 19.0 + e.id) * wobbleAmp * 0.55 : 0;
         e.shieldGroup.rotation.set(-e.shieldRecoil * 0.28, wobbleY, wobbleZ);
         e.shieldGroup.position.set(
-          0,
+          0.1,
           0.42 - e.shieldRecoil * 0.03,
           0.44 - e.shieldRecoil * 0.18
         );
       }
     }
 
+    const maxStride = isHeavy ? 0.34 : isShield ? 0.36 : isRusher ? 0.68 : 0.54;
     const strideAmp =
       e.planted || moveSpeed <= 0.1
         ? 0
         : e.sprinting
-          ? 0.68
-          : Math.min(0.52, 0.3 + moveSpeed * 0.055);
-    const stride = strideAmp > 0 ? Math.sin(e.walkPhase) * strideAmp : 0;
+          ? maxStride
+          : Math.min(maxStride, 0.24 + moveSpeed * 0.08);
+    const walkAmp = strideAmp > 0 ? Math.min(1.25, strideAmp / 0.48) : 0;
+
+    const pL = e.walkPhase;
+    const fwdL = Math.sin(pL);
+    const trailL = Math.max(0, -fwdL);
+    const liftL = Math.max(0, Math.cos(pL));
+    e.leftHipPivot.rotation.x = -fwdL * strideAmp - e.crouchAmount * 0.56;
+    e.leftKneePivot.rotation.x =
+      (0.12 + trailL * 0.48 + liftL * 0.62) * walkAmp +
+      e.crouchAmount * 1.05 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const pR = e.walkPhase + Math.PI;
+    const fwdR = Math.sin(pR);
+    const trailR = Math.max(0, -fwdR);
+    const liftR = Math.max(0, Math.cos(pR));
+    e.rightHipPivot.rotation.x = -fwdR * strideAmp - e.crouchAmount * 0.56;
+    e.rightKneePivot.rotation.x =
+      (0.12 + trailR * 0.48 + liftR * 0.62) * walkAmp +
+      e.crouchAmount * 1.05 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const bobAmp = isHeavy ? 0.016 : isShield ? 0.018 : isRusher ? 0.048 : 0.036;
+    const strideBob =
+      Math.abs(Math.sin(e.walkPhase)) * bobAmp * walkAmp * (1 - e.crouchAmount * 0.5);
+    const pelvisCounterTwist =
+      Math.sin(e.walkPhase) * (isHeavy || isShield ? 0.04 : 0.085) * walkAmp;
+
     const suppFactor = e.suppression > 0.05 ? Math.min(1, e.suppression / 1.4) : 0;
     const crouchDrop = e.crouchAmount * 0.28 + e.flinchHunch * 0.14;
-    e.leftLeg.rotation.x = stride - e.crouchAmount * 0.38;
-    e.rightLeg.rotation.x = -stride - e.crouchAmount * 0.38;
+    const basePelvisY = isRusher ? 0.69 : isShield ? 0.72 : isHeavy ? 0.73 : 0.74;
+    const baseTorsoY = isRusher ? 0.73 : isShield ? 0.76 : isHeavy ? 0.77 : 0.78;
 
-    e.torsoGroup.position.y = 0.72 - crouchDrop;
+    const idleFactor = moveSpeed <= 0.1 && !e.finishable ? (e.planted ? 0.6 : 1.0) : 0;
+    const breath = Math.sin(this.elapsedTime * 2.1 + e.id * 1.1) * idleFactor;
+    e.chestMesh.scale.set(1 + breath * 0.016, 1 + breath * 0.01, 1 + breath * 0.022);
+
+    e.pelvisGroup.position.y = basePelvisY + strideBob - crouchDrop;
+    e.pelvisGroup.rotation.y = pelvisCounterTwist;
+    e.torsoGroup.position.y = baseTorsoY + strideBob + breath * 0.01 - crouchDrop;
+
+    const rightBaseX = isShield ? -0.27 : -0.25;
+    e.rightArmGroup.position.set(rightBaseX, 0.51, 0.01);
+    e.leftArmGroup.position.set(0.24, 0.51, 0.04);
 
     if (e.finishable && e.alive) {
       e.torsoGroup.rotation.x = 0.42 + e.flinchHunch * 0.3;
       e.torsoGroup.rotation.y = e.flinchTwist;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.2;
-      e.headMesh.rotation.x = 0.34;
-      e.rightArmGroup.position.y = 0.52;
-      e.rightArmGroup.rotation.x = 0.65;
+      e.headGroup.rotation.set(0.34, -e.flinchTwist * 0.3, 0);
+      e.rightArmGroup.rotation.x = 0.28;
       e.rightArmGroup.rotation.y = 0.12;
-      e.leftArmGroup.position.y = 0.52;
-      e.leftArmGroup.rotation.x = 0.55;
-      e.leftArmGroup.rotation.y = -0.12;
+      e.rightElbowPivot.rotation.x = -0.45;
+      e.leftArmGroup.rotation.set(0.22, -0.1, 0);
+      e.leftElbowPivot.rotation.x = -0.52;
     } else if (e.reloading && e.alive && e.freezeTimer <= 0) {
       const reloadPhase = 1 - e.reloadTimer / Math.max(0.1, e.reloadDuration);
       const magPulse = Math.sin(reloadPhase * Math.PI * 3) * 0.22;
       e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + 0.26;
       e.torsoGroup.rotation.y = e.flinchTwist + 0.12;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
-      e.headMesh.rotation.x = 0.25;
-      e.rightArmGroup.position.y = 0.52;
-      e.rightArmGroup.rotation.x = 0.52 - e.shoulderKick * 0.4;
-      e.rightArmGroup.rotation.y = 0.42;
-      e.leftArmGroup.position.y = 0.52;
-      e.leftArmGroup.rotation.x = 0.38 + magPulse - e.flinchHunch * 0.25;
-      e.leftArmGroup.rotation.y = -0.35;
+      e.headGroup.rotation.set(0.25, -0.12, 0);
+      e.rightArmGroup.rotation.x = 0.12 - e.shoulderKick * 0.35;
+      e.rightArmGroup.rotation.y = 0.22;
+      e.rightElbowPivot.rotation.x = -1.15;
+      e.leftArmGroup.rotation.set(-0.35 + magPulse - e.flinchHunch * 0.2, -0.55, 0);
+      e.leftElbowPivot.rotation.x = -1.05;
     } else if (suppFactor > 0.05 && e.alive && e.freezeTimer <= 0) {
-      e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + suppFactor * 0.22;
+      e.torsoGroup.rotation.x = e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + suppFactor * 0.26;
       e.torsoGroup.rotation.y = e.flinchTwist;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
-      e.headMesh.rotation.x = suppFactor * 0.26;
-      e.rightArmGroup.position.y = 0.54;
-      e.rightArmGroup.rotation.x = 0.54 - e.shoulderKick * 0.5;
-      e.rightArmGroup.rotation.y = e.shoulderKick * 0.35;
-      e.leftArmGroup.position.y = 0.54;
-      e.leftArmGroup.rotation.x = 0.34 - e.flinchHunch * 0.35;
-      e.leftArmGroup.rotation.y = 0;
+      e.headGroup.rotation.set(suppFactor * 0.26, -e.flinchTwist * 0.3, 0);
+      e.rightArmGroup.rotation.x = 0.08 - e.shoulderKick * 0.35;
+      e.rightArmGroup.rotation.y = e.shoulderKick * 0.2;
+      e.rightElbowPivot.rotation.x = -1.35;
+      e.leftArmGroup.rotation.set(-0.42 - e.flinchHunch * 0.25, -0.35, 0);
+      e.leftElbowPivot.rotation.x = -1.08;
     } else if (
-      e.archetype === 'rusher' &&
+      isRusher &&
       e.meleeWindupTimer > 0 &&
       e.alive &&
       e.freezeTimer <= 0
     ) {
       const windupFrac = 1 - Math.min(1, e.meleeWindupTimer / 0.32);
       e.torsoGroup.rotation.x = 0.28 * windupFrac + e.flinchHunch * 0.52;
-      e.torsoGroup.rotation.y = e.flinchTwist - 0.38 * windupFrac;
+      e.torsoGroup.rotation.y = e.flinchTwist - 0.42 * windupFrac;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
-      e.headMesh.rotation.x = -0.18 * windupFrac;
-      e.rightArmGroup.position.y = 0.56 + 0.1 * windupFrac;
-      e.rightArmGroup.rotation.x = -1.48 * windupFrac;
-      e.rightArmGroup.rotation.y = -0.25 * windupFrac;
-      e.leftArmGroup.position.y = 0.56;
-      e.leftArmGroup.rotation.x = 0.35;
-      e.leftArmGroup.rotation.y = 0.2;
+      e.headGroup.rotation.set(-0.18 * windupFrac, 0.32 * windupFrac, 0);
+      e.rightArmGroup.position.set(rightBaseX, 0.53 + 0.06 * windupFrac, -0.04 * windupFrac);
+      e.rightArmGroup.rotation.x = -2.15 * windupFrac;
+      e.rightArmGroup.rotation.y = -0.22 * windupFrac;
+      e.rightElbowPivot.rotation.x = -0.75 * windupFrac;
+      e.leftArmGroup.rotation.set(-0.65, 0.2, 0);
+      e.leftElbowPivot.rotation.x = -0.95;
     } else if (
-      e.archetype === 'rusher' &&
+      isRusher &&
       e.meleeLungeTimer > 0 &&
       e.alive &&
       e.freezeTimer <= 0
     ) {
-      e.torsoGroup.rotation.x = 0.36 + e.flinchHunch * 0.4;
-      e.torsoGroup.rotation.y = e.flinchTwist + 0.28;
+      e.torsoGroup.rotation.x = 0.4 + e.flinchHunch * 0.4;
+      e.torsoGroup.rotation.y = e.flinchTwist + 0.32;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.2;
-      e.headMesh.rotation.x = -0.14;
-      e.rightArmGroup.position.y = 0.58;
-      e.rightArmGroup.rotation.x = -0.12;
+      e.headGroup.rotation.set(-0.16, -0.25, 0);
+      e.rightArmGroup.position.set(rightBaseX, 0.52, 0.08);
+      e.rightArmGroup.rotation.x = -0.35;
       e.rightArmGroup.rotation.y = 0.18;
-      e.leftArmGroup.position.y = 0.54;
-      e.leftArmGroup.rotation.x = 0.42;
-      e.leftArmGroup.rotation.y = -0.22;
+      e.rightElbowPivot.rotation.x = -0.45;
+      e.leftArmGroup.rotation.set(0.32, -0.2, 0);
+      e.leftElbowPivot.rotation.x = -0.82;
     } else {
       const lean = e.telegraphLean;
-      const sprintPitch = e.sprinting ? 0.15 : 0;
-      const armSwing = e.sprinting ? Math.sin(e.walkPhase) * 0.22 : 0;
+      const recoil = e.shoulderKick;
+      const recoilTorsoTwist = -recoil * (e.weapon === 'rifle' ? 0.09 : 0.12);
+      const sprintPitch = e.sprinting
+        ? isRusher
+          ? 0.34
+          : 0.16
+        : isRusher && moveSpeed > 0.2
+          ? 0.28
+          : 0;
+
       e.torsoGroup.rotation.x =
         e.crouchAmount * 0.26 + e.flinchHunch * 0.52 + lean * 0.16 + sprintPitch;
-      e.torsoGroup.rotation.y = e.flinchTwist - lean * 0.14;
+      e.torsoGroup.rotation.y = e.flinchTwist - lean * 0.14 + recoilTorsoTwist;
       e.torsoGroup.rotation.z = -e.flinchTwist * 0.24;
-      e.headMesh.rotation.x = lean * 0.12 - sprintPitch * 0.4;
+      e.headGroup.rotation.set(
+        lean * 0.12 - sprintPitch * 0.5,
+        -recoilTorsoTwist - e.flinchTwist * 0.35,
+        0
+      );
 
-      const lowReadyTilt = (1 - e.aimRaiseAmount) * 0.56 - lean * 0.1;
-      e.rightArmGroup.position.y = 0.56 + lean * 0.05;
-      e.rightArmGroup.rotation.x = lowReadyTilt - e.shoulderKick * 0.55 - armSwing * 0.45;
-      e.rightArmGroup.rotation.y = e.shoulderKick * 0.35 - lean * 0.08;
-      e.leftArmGroup.position.y = 0.56 + lean * 0.04;
-      e.leftArmGroup.rotation.x =
-        lowReadyTilt * 0.65 - lean * 0.14 - e.flinchHunch * 0.35 + armSwing;
-      e.leftArmGroup.rotation.y = lean * 0.1;
+      if (isRusher) {
+        const armSwing = Math.sin(e.walkPhase) * (e.sprinting ? 0.72 : 0.46) * walkAmp;
+        e.rightArmGroup.position.set(rightBaseX, 0.51 + lean * 0.03, 0.01 - recoil * 0.06);
+        e.rightArmGroup.rotation.x = -0.22 - armSwing * 0.85 - recoil * 0.2;
+        e.rightArmGroup.rotation.y = recoil * 0.15;
+        e.rightElbowPivot.rotation.x = -1.18 - recoil * 0.12;
+        e.leftArmGroup.position.set(0.24, 0.51, 0.04);
+        e.leftArmGroup.rotation.set(-0.35 + armSwing, 0.05, 0);
+        e.leftElbowPivot.rotation.x = -1.12;
+      } else if (isShield) {
+        const lowReadyTilt = (1 - e.aimRaiseAmount) * 0.45 - lean * 0.08;
+        const shieldOpen = shieldExposed || shieldStaggered;
+        e.rightArmGroup.position.set(
+          -0.28,
+          0.51 + lean * 0.03,
+          0.06 - recoil * 0.08
+        );
+        e.rightArmGroup.rotation.x = -0.34 + lowReadyTilt * 0.5 - recoil * 0.14 + breath * 0.015;
+        e.rightArmGroup.rotation.y = -0.06;
+        e.rightElbowPivot.rotation.x = -1.23 - lowReadyTilt * 0.18 - recoil * 0.1;
+
+        e.leftArmGroup.position.set(0.24, 0.51, 0.04);
+        e.leftArmGroup.rotation.set(
+          shieldOpen ? -0.35 : -1.05 + breath * 0.012,
+          shieldOpen ? 0.25 : -0.32,
+          0
+        );
+        e.leftElbowPivot.rotation.x = shieldOpen ? -0.6 : -0.78;
+      } else {
+        const lowReadyTilt = (1 - e.aimRaiseAmount) * 0.56 - lean * 0.1;
+        const twoHanded = e.weapon === 'rifle' || e.archetype === 'grenadier';
+        const armSwing =
+          e.sprinting && e.aimRaiseAmount < 0.25 ? Math.sin(e.walkPhase) * 0.16 * walkAmp : 0;
+
+        e.rightArmGroup.position.set(
+          rightBaseX,
+          0.51 + lean * 0.03,
+          0.01 - recoil * 0.085
+        );
+        e.rightArmGroup.rotation.x =
+          -0.34 + lowReadyTilt * 0.55 - recoil * 0.16 + breath * 0.015 - armSwing * 0.35;
+        e.rightArmGroup.rotation.y = 0;
+        e.rightElbowPivot.rotation.x = -1.23 - lowReadyTilt * 0.22 - recoil * 0.1;
+
+        const baseShX = twoHanded ? -0.92 : -0.78;
+        const baseShY = twoHanded ? -0.68 : -0.58;
+        const baseElX = twoHanded ? -0.68 : -0.82;
+        e.leftArmGroup.position.set(0.24, 0.51 + lean * 0.02, 0.04 - recoil * 0.05);
+        e.leftArmGroup.rotation.set(
+          baseShX + lowReadyTilt * 0.42 - recoil * 0.14 + breath * 0.012 + armSwing,
+          baseShY + lean * 0.08,
+          0
+        );
+        e.leftElbowPivot.rotation.x = baseElX - lowReadyTilt * 0.18 - recoil * 0.08;
+      }
     }
 
     const showFlash = e.muzzleFlashTimer > 0 && e.alive;
     e.muzzleFlashMesh.visible = showFlash;
     if (showFlash) {
       const s = 0.7 + Math.random() * 0.5;
-      const zScale = e.weapon === 'rifle' ? s / 1.2 : s / 0.65;
-      e.muzzleFlashMesh.scale.set(s, s, zScale * 1.3);
+      e.muzzleFlashMesh.scale.set(s, s, s * 1.3);
       e.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
     }
 
@@ -4957,8 +5328,8 @@ export class EnemyManager {
       e.freezeTimer <= 0 &&
       !e.reloading &&
       !e.finishable &&
-      e.archetype !== 'rusher' &&
-      e.archetype !== 'shield' &&
+      !isRusher &&
+      !isShield &&
       e.archetype !== 'grenadier' &&
       e.suppression <= 0.05 &&
       e.aimGlintActive &&
@@ -4966,8 +5337,7 @@ export class EnemyManager {
     e.aimGlintMesh.visible = showGlint;
     if (showGlint) {
       const s = 0.55 + Math.sin(e.aimGlintPhase * Math.PI) * 0.55;
-      const zScale = e.weapon === 'rifle' ? s / 1.2 : s / 0.65;
-      e.aimGlintMesh.scale.set(s, s, zScale);
+      e.aimGlintMesh.scale.set(s, s, s);
       e.aimGlintMesh.rotation.z = e.aimGlintPhase * 1.4;
     }
   }

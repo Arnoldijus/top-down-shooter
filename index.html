@@ -18,9 +18,10 @@
       <!-- Radial red edge damage vignette -->
       <div id="damage-vignette" aria-hidden="true"></div>
 
-      <!-- Pooled enemy tactical callouts -->
+      <!-- Pooled enemy & NPC tactical callouts -->
       <div id="callout-layer" aria-hidden="true">
         <div id="finisher-prompt" class="finisher-prompt hidden">[E]</div>
+        <div id="hub-prompt" class="hub-prompt hidden"></div>
       </div>
 
       <!-- Top-left WebGL diagnostic badge -->
@@ -38,17 +39,17 @@
 
       <!-- Top-center current sub-area & wave indicator -->
       <div id="hud-subarea">
-        <span id="subarea-label">VILNIUS TOWN HALL</span>
-        <span class="sep">|</span>
-        <span id="wave-label">WAVE 1/4</span>
-        <div id="wave-pips" class="wave-pips" aria-label="Wave progress">
+        <span id="subarea-label">VILNIUS TOWN HALL · INTERIOR</span>
+        <span class="sep combat-only">|</span>
+        <span id="wave-label" class="combat-only">WAVE 1</span>
+        <div id="wave-pips" class="wave-pips combat-only" aria-label="Wave progress">
           <span class="wave-pip active"></span>
           <span class="wave-pip"></span>
           <span class="wave-pip"></span>
           <span class="wave-pip"></span>
         </div>
-        <span class="sep">|</span>
-        <span id="enemy-remaining">HOSTILES: 0</span>
+        <span class="sep combat-only">|</span>
+        <span id="enemy-remaining" class="combat-only">HOSTILES: 0</span>
       </div>
 
       <!-- Brief non-blocking wave banner & Echo pickup toast -->
@@ -57,25 +58,25 @@
 
       <!-- Bottom-left tactical control hints -->
       <div id="hud-hints">
-        WASD Move · Space Dash · F/Shift Shove · E Finisher · LMB Fire · RMB/G Frag · R Reload · 1/2 Weapon · C Crouch · N New Map · I Inventory · J Settings
+        WASD Move · Space Dash · E Interact · I Echo Vault / Inventory · J Settings
       </div>
 
       <!-- Bottom-right minimal weapon, ammo, dash & frag HUD -->
       <div id="hud-ammo">
-        <div class="ammo-status-row">
+        <div class="ammo-status-row combat-only">
           <span id="cover-badge" class="cover-badge hidden">COVER</span>
           <span id="momentum-badge" class="momentum-badge hidden">MOMENTUM</span>
           <span id="weapon-name">SHOTGUN</span>
         </div>
-        <div class="ammo-count-row">
+        <div class="ammo-count-row combat-only">
           <span id="ammo-current">6</span>
           <span class="ammo-slash">/</span>
           <span id="ammo-max">6</span>
         </div>
-        <div id="reload-bar-track" class="reload-track">
+        <div id="reload-bar-track" class="reload-track combat-only">
           <div id="reload-bar-fill" class="reload-fill"></div>
         </div>
-        <div id="heat-row" class="heat-row hidden">
+        <div id="heat-row" class="heat-row hidden combat-only">
           <div class="heat-header">
             <span class="heat-label">HEAT</span>
             <span id="heat-status" class="heat-status">0%</span>
@@ -91,7 +92,7 @@
           </div>
           <span id="dash-status" class="dash-status ready">RDY</span>
         </div>
-        <div class="cryo-row">
+        <div class="cryo-row combat-only">
           <span class="cryo-label">FRAG</span>
           <div id="cryo-pips" class="cryo-pips">
             <span class="cryo-pip ready"></span>
@@ -99,7 +100,7 @@
             <span class="cryo-pip ready"></span>
           </div>
         </div>
-        <div id="suppression-row" class="suppression-row">
+        <div id="suppression-row" class="suppression-row combat-only">
           <div class="suppression-header">
             <span class="suppression-label">SUPPRESSION</span>
             <span id="suppression-status" class="suppression-status">CLEAR</span>
@@ -143,14 +144,14 @@
         <div id="barrel-marker" title="Cursor Position"></div>
       </div>
 
-      <!-- Main Menu overlay (renders over live square) -->
+      <!-- Main Menu overlay (renders over Town Hall Hub) -->
       <div id="main-menu-overlay" class="overlay-screen" role="dialog" aria-label="Main Menu">
         <div class="menu-card">
           <div class="menu-eyebrow">SECTOR 01 · ROTUŠĖS AIKŠTĖ</div>
           <h1 class="menu-title">VILNIUS TOWN HALL</h1>
-          <div class="menu-subtitle">TACTICAL 4-WAVE SURVIVAL</div>
+          <div class="menu-subtitle">EXTRACTION SURVIVAL · SAFE HUB &amp; SQUARE</div>
           <div class="menu-controls">
-            WASD Move · Mouse Aim/Fire · Space Dash/Perfect Dodge · F/Shift Shove · RMB/G Frag · E Execute Elite · 1/2 Weapons · C Crouch · I Inventory · J Tuning
+            WASD Move · Mouse Aim/Fire · Space Dash/Perfect Dodge · F/Shift Shove · RMB/G Frag · E Interact / Execute · 1/2 Weapons · C Crouch · I Inventory · J Tuning
           </div>
           <div class="overlay-actions">
             <button id="btn-play-game" type="button" class="overlay-btn primary">PLAY GAME</button>
@@ -158,11 +159,50 @@
         </div>
       </div>
 
-      <!-- Victory / Game Over overlay with run statistics -->
+      <!-- 4-Wave Extraction Checkpoint Overlay -->
+      <div id="checkpoint-overlay" class="overlay-screen hidden" role="dialog" aria-label="Extraction Checkpoint">
+        <div class="menu-card checkpoint-card">
+          <div class="menu-eyebrow">EXTRACTION CHECKPOINT</div>
+          <h2 id="checkpoint-title" class="end-title victory">WAVE 4 CLEARED</h2>
+          <div id="checkpoint-subtitle" class="menu-subtitle">
+            BANK RUN ECHOES AT TOWN HALL OR CONTINUE INTO NEXT 4 WAVES
+          </div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-label">WAVES CLEARED</div>
+              <div id="cp-stat-waves" class="stat-value">4</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">KILLS</div>
+              <div id="cp-stat-kills" class="stat-value">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">UNBANKED ECHOES</div>
+              <div id="cp-stat-echoes" class="stat-value">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">TIME</div>
+              <div id="cp-stat-time" class="stat-value">00:00</div>
+            </div>
+          </div>
+          <div id="cp-echo-list" class="cp-echo-list"></div>
+          <div class="overlay-actions checkpoint-actions">
+            <button id="btn-checkpoint-extract" type="button" class="overlay-btn primary">
+              RETURN TO TOWN HALL (SAVE &amp; EXTRACT)
+            </button>
+            <button id="btn-checkpoint-continue" type="button" class="overlay-btn subtle">
+              CONTINUE (NEXT 4 WAVES)
+            </button>
+          </div>
+          <div class="overlay-hint">EXTRACTING AUTO-SAVES TO VAULT · DEATH LOSES UNBANKED RUN ECHOES</div>
+        </div>
+      </div>
+
+      <!-- Game Over overlay with run statistics -->
       <div id="end-screen-overlay" class="overlay-screen hidden" role="dialog" aria-live="assertive">
         <div class="menu-card end-card">
-          <h2 id="end-screen-title" class="end-title victory">VICTORY // SQUARE SECURED</h2>
-          <div id="end-screen-subtitle" class="menu-subtitle">ALL 4 WAVES NEUTRALIZED</div>
+          <h2 id="end-screen-title" class="end-title gameover">GAME OVER // DOWN</h2>
+          <div id="end-screen-subtitle" class="menu-subtitle">FELL ON WAVE 1</div>
           <div class="stats-grid">
             <div class="stat-box">
               <div class="stat-label">TIME</div>
@@ -177,15 +217,15 @@
               <div id="stat-executions" class="stat-value">0</div>
             </div>
             <div class="stat-box">
-              <div class="stat-label">WAVES SURVIVED</div>
-              <div id="stat-waves" class="stat-value">0 / 4</div>
+              <div class="stat-label">WAVES CLEARED</div>
+              <div id="stat-waves" class="stat-value">0</div>
             </div>
           </div>
           <div class="overlay-actions">
-            <button id="btn-retry-game" type="button" class="overlay-btn primary">RETRY</button>
+            <button id="btn-retry-game" type="button" class="overlay-btn primary">RETURN TO TOWN HALL</button>
             <button id="btn-main-menu" type="button" class="overlay-btn subtle">MAIN MENU</button>
           </div>
-          <div class="overlay-hint">PRESS R OR SPACE TO RETRY</div>
+          <div class="overlay-hint">PRESS R OR SPACE TO RETURN TO TOWN HALL</div>
         </div>
       </div>
 
@@ -283,7 +323,7 @@
           <div class="inv-stash-tray">
             <div class="inv-stash-header">
               <div class="inv-stash-title-wrap">
-                <span class="inv-stash-title">SURINKTI AIDAI (ECHO STASH)</span>
+                <span id="inv-stash-title" class="inv-stash-title">ECHO VAULT (ROTUŠĖ)</span>
                 <span id="inv-stash-count" class="inv-stash-count">0</span>
               </div>
               <span id="inv-stash-target" class="inv-stash-target">Equip into: SHOTGUN</span>

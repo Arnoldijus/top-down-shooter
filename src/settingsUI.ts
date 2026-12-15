@@ -510,6 +510,9 @@ export class SettingsUI {
   private selectedEchoId: string = WEAPON_ECHO_POOL[0].id;
   private copyResetTimer = 0;
   private saveResetTimer = 0;
+  private resetEverythingConfirm = false;
+  private resetEverythingTimer = 0;
+  private dangerResetBtn!: HTMLButtonElement;
   isOpen = false;
 
   constructor(
@@ -525,6 +528,7 @@ export class SettingsUI {
       onSandboxClearAll: () => void;
       onSandboxHeal: () => void;
       onSandboxSpawnEcho: () => void;
+      onResetEverything: () => void;
     }
   ) {
     // Stop pointer events inside settings panel from firing weapons
@@ -704,7 +708,48 @@ export class SettingsUI {
     sandboxEl.append(sandboxHeader, sandboxGrid);
     this.panel.appendChild(sandboxEl);
 
+    const dangerEl = document.createElement('div');
+    dangerEl.className = 'settings-danger-zone';
+    const dangerBtn = document.createElement('button');
+    dangerBtn.id = 'btn-reset-everything';
+    dangerBtn.type = 'button';
+    dangerBtn.className = 'danger-reset-btn';
+    dangerBtn.textContent = 'RESET EVERYTHING (NEW GAME)';
+    dangerBtn.title = 'Delete localStorage save and reset Vault, Run Echoes, Slots, Scars & Resonance';
+    this.dangerResetBtn = dangerBtn;
+
+    dangerBtn.addEventListener('click', () => {
+      if (!this.resetEverythingConfirm) {
+        this.resetEverythingConfirm = true;
+        dangerBtn.textContent = 'CONFIRM WIPE ALL PROGRESS?';
+        dangerBtn.classList.add('confirming');
+        if (this.resetEverythingTimer) window.clearTimeout(this.resetEverythingTimer);
+        this.resetEverythingTimer = window.setTimeout(() => {
+          this.resetDangerConfirmState();
+        }, 3000);
+        return;
+      }
+      this.resetDangerConfirmState();
+      this.setOpen(false);
+      this.callbacks.onResetEverything();
+    });
+
+    dangerEl.appendChild(dangerBtn);
+    this.panel.appendChild(dangerEl);
+
     this.renderTab();
+  }
+
+  private resetDangerConfirmState(): void {
+    if (this.resetEverythingTimer) {
+      window.clearTimeout(this.resetEverythingTimer);
+      this.resetEverythingTimer = 0;
+    }
+    this.resetEverythingConfirm = false;
+    if (this.dangerResetBtn) {
+      this.dangerResetBtn.textContent = 'RESET EVERYTHING (NEW GAME)';
+      this.dangerResetBtn.classList.remove('confirming');
+    }
   }
 
   toggle(): void {
@@ -715,7 +760,11 @@ export class SettingsUI {
     this.isOpen = open;
     this.panel.classList.toggle('hidden', !open);
     this.rootEl.classList.toggle('settings-open', open);
-    if (open) this.renderTab();
+    if (!open) {
+      this.resetDangerConfirmState();
+    } else {
+      this.renderTab();
+    }
   }
 
   private renderTab(): void {

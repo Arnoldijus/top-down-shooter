@@ -7,6 +7,7 @@ import {
   ColliderBox,
   EnemyCanopyTarget,
   GameSettings,
+  HubCalloutView,
   PropArchetype,
   PropPlacement,
   TreePlacement,
@@ -258,6 +259,7 @@ export interface BuiltWorld {
   ) => StructureHitResult;
   hitTree: (treeIdx: number, dirX: number, dirZ: number) => void;
   updateCars: (dt: number, callbacks: CarUpdateCallbacks) => void;
+  updateHub?: (dt: number, playerX: number, playerZ: number) => readonly HubCalloutView[];
   dispose: () => void;
 }
 
@@ -313,6 +315,7 @@ function createJerseyBarrierGeometry(): THREE.BufferGeometry {
 }
 
 export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltWorld {
+  const isHub = Boolean(grid.hubMeta);
   const texSet = getMaterialTextureSet();
   const group = new THREE.Group();
   const spatialHash = new SpatialHash(grid);
@@ -580,7 +583,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       new THREE.MeshBasicMaterial({
         map: lampGlowTex,
         transparent: true,
-        opacity: 0.72,
+        opacity: isHub ? 0.85 : 0.72,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       })
@@ -610,7 +613,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       bulbMesh.setMatrixAt(i, dummy.matrix);
-      bulbMesh.setColorAt(i, tempColor.setHex(0xf6df9f));
+      bulbMesh.setColorAt(i, tempColor.setHex(isHub ? 0xffe09c : 0xf6df9f));
 
       dummy.position.set(lp.x, 0.032, lp.z);
       dummy.scale.set(1, 1, 1);
@@ -619,7 +622,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       let ptLight: THREE.PointLight | null = null;
       if (pointLightLampSet.has(i)) {
-        ptLight = new THREE.PointLight(0xffcf82, 1.35, 11.5, 2.0);
+        ptLight = isHub
+          ? new THREE.PointLight(0xffbd64, 2.75, 16.5, 1.45)
+          : new THREE.PointLight(0xffcf82, 1.35, 11.5, 2.0);
         ptLight.castShadow = false;
         ptLight.position.set(lp.x, lp.h + 0.05, lp.z);
         group.add(ptLight);
@@ -1860,7 +1865,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   }
   const sandbagStates: SandbagRuntimeState[] = [];
   let sandbagMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const sandbagAnchors: [number, number, number][] = [
       [-8.6, -7.2, 0.28],
       [8.6, -7.2, -0.28],
@@ -1948,7 +1953,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   let planterBoxMeshRef: THREE.InstancedMesh | null = null;
   let planterSoilMeshRef: THREE.InstancedMesh | null = null;
   let planterFoliageMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const planterAnchors: [number, number, number][] = [
       [-5.6, 4.6, 0.0],
       [5.6, 4.6, 0.0],
@@ -2062,7 +2067,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const trashBinStates: TrashBinRuntimeState[] = [];
   let trashBinBodyMeshRef: THREE.InstancedMesh | null = null;
   let trashBinLidMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const binAnchors: [number, number, number][] = [
       [-13.5, -4.0, 0.2],
       [13.5, -4.0, -0.2],
@@ -2163,7 +2168,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const signStates: SignRuntimeState[] = [];
   let signPoleMeshRef: THREE.InstancedMesh | null = null;
   let signPlateMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const signAnchors: [number, number, number, boolean, number][] = [
       [-14.2, -9.8, 0.15, true, 0x2d6496],
       [14.2, -9.8, -0.15, true, 0xb54434],
@@ -2290,7 +2295,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const elecBoxStates: ElecBoxRuntimeState[] = [];
   let elecBoxMeshRef: THREE.InstancedMesh | null = null;
   let elecLedMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const candidateBoxes: { x: number; z: number; yaw: number; lampIdx: number }[] = [];
     for (let li = 0; li < lampStates.length && candidateBoxes.length < 6; li++) {
       const lp = lampStates[li];
@@ -2400,7 +2405,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   const windowStates: WindowRuntimeState[] = [];
   let windowBackMeshRef: THREE.InstancedMesh | null = null;
   let windowGlassMeshRef: THREE.InstancedMesh | null = null;
-  {
+  if (!isHub) {
     const winPlacements: { x: number; z: number; yaw: number }[] = [];
     for (let wi = 0; wi < boxWallSegs.length && winPlacements.length < 14; wi++) {
       const w = boxWallSegs[wi];
@@ -3400,9 +3405,302 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
   };
 
+  // 7. Hub-Only Visuals (Cool doorway daylight strip, Echo Vault marker, locked stairwell details & 3 NPCs)
+  let daylightStripTex: THREE.CanvasTexture | null = null;
+  let updateHub: ((dt: number, playerX: number, playerZ: number) => readonly HubCalloutView[]) | undefined;
+
+  if (grid.hubMeta) {
+    const meta = grid.hubMeta;
+
+    // 7a. Cool blue daylight strip spilling inward from south doorway (zero extra PointLights)
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = 64;
+    stripCanvas.height = 64;
+    const sCtx = stripCanvas.getContext('2d');
+    if (sCtx) {
+      const img = sCtx.createImageData(64, 64);
+      const data = img.data;
+      for (let py = 0; py < 64; py++) {
+        // py=63 is south edge (doorway), py=0 is north interior edge
+        const v = py / 63;
+        const fwdAlpha = Math.pow(v, 1.55);
+        for (let px = 0; px < 64; px++) {
+          const u = (px + 0.5) / 64;
+          const edge = Math.abs(u - 0.5) * 2;
+          const sideFalloff = Math.pow(Math.max(0, 1 - edge), 1.35);
+          const a = Math.max(0, Math.min(1, fwdAlpha * sideFalloff * 0.46));
+          const idx = (py * 64 + px) * 4;
+          data[idx] = 136;
+          data[idx + 1] = 194;
+          data[idx + 2] = 244;
+          data[idx + 3] = Math.round(a * 255);
+        }
+      }
+      sCtx.putImageData(img, 0, 0);
+    }
+    daylightStripTex = new THREE.CanvasTexture(stripCanvas);
+    daylightStripTex.magFilter = THREE.LinearFilter;
+    daylightStripTex.minFilter = THREE.LinearFilter;
+    daylightStripTex.generateMipmaps = false;
+    daylightStripTex.colorSpace = THREE.SRGBColorSpace;
+    daylightStripTex.wrapS = THREE.ClampToEdgeWrapping;
+    daylightStripTex.wrapT = THREE.ClampToEdgeWrapping;
+    daylightStripTex.needsUpdate = true;
+
+    const stripGeo = trackGeo(new THREE.PlaneGeometry(6.2, 8.0));
+    stripGeo.rotateX(-Math.PI * 0.5);
+    const stripMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: daylightStripTex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    const stripMesh = new THREE.Mesh(stripGeo, stripMat);
+    stripMesh.position.set(meta.doorwayPos.x, 0.036, meta.doorwayPos.z - 3.65);
+    group.add(stripMesh);
+
+    const thresholdGlowGeo = trackGeo(new THREE.PlaneGeometry(4.9, 1.0));
+    thresholdGlowGeo.rotateX(-Math.PI * 0.5);
+    const thresholdGlowMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x92c4ea,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false
+      })
+    );
+    const thresholdGlowMesh = new THREE.Mesh(thresholdGlowGeo, thresholdGlowMat);
+    thresholdGlowMesh.position.set(meta.doorwayPos.x, 0.155, meta.doorwayPos.z - 0.1);
+    group.add(thresholdGlowMesh);
+
+    // Slightly ajar dark-timber double doors framing the south exit
+    const doorLeafGeo = trackGeo(new THREE.BoxGeometry(1.15, 2.25, 0.14));
+    const doorLeafMat = trackMat(
+      new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: 0x624d3b })
+    );
+    for (const side of [-1, 1]) {
+      const leaf = new THREE.Mesh(doorLeafGeo, doorLeafMat);
+      leaf.position.set(meta.doorwayPos.x + side * 2.22, 1.15, meta.doorwayPos.z + 0.25);
+      leaf.rotation.y = side * 0.45;
+      group.add(leaf);
+    }
+
+    // 7b. Glowing Echo Vault Marker (hovering octahedron + subtle additive floor ring)
+    const vaultBeaconGeo = trackGeo(new THREE.OctahedronGeometry(0.32, 0));
+    const vaultBeaconMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x86ecf4 }));
+    const vaultBeaconMesh = new THREE.Mesh(vaultBeaconGeo, vaultBeaconMat);
+    vaultBeaconMesh.position.set(meta.vaultPos.x, 1.65, meta.vaultPos.z);
+    group.add(vaultBeaconMesh);
+
+    const vaultRingGeo = trackGeo(new THREE.RingGeometry(0.95, 1.18, 20));
+    vaultRingGeo.rotateX(-Math.PI * 0.5);
+    const vaultRingMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x7be0e8,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      })
+    );
+    const vaultRingMesh = new THREE.Mesh(vaultRingGeo, vaultRingMat);
+    vaultRingMesh.position.set(meta.vaultPos.x, 0.035, meta.vaultPos.z);
+    group.add(vaultRingMesh);
+
+    // 7c. Locked Stairwell Details (warning planks + dark stairwell recess & descending treads on right)
+    const plankGeo = trackGeo(new THREE.BoxGeometry(2.72, 0.16, 0.1));
+    const plankMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x9c7244 }));
+
+    const upPlank = new THREE.Mesh(plankGeo, plankMat);
+    upPlank.position.set(meta.stairsUpPos.x, 0.88, 1.15);
+    upPlank.rotation.z = 0.14;
+    group.add(upPlank);
+
+    const downPlank = new THREE.Mesh(plankGeo, plankMat);
+    downPlank.position.set(meta.stairsDownPos.x, 0.88, 1.15);
+    downPlank.rotation.z = -0.14;
+    group.add(downPlank);
+
+    const pitGeo = trackGeo(new THREE.PlaneGeometry(2.75, 6.45));
+    pitGeo.rotateX(-Math.PI * 0.5);
+    const pitMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x07090c }));
+    const pitMesh = new THREE.Mesh(pitGeo, pitMat);
+    pitMesh.position.set(meta.stairsDownPos.x, 0.03, -2.9);
+    group.add(pitMesh);
+
+    const treadGeo = trackGeo(new THREE.BoxGeometry(2.65, 1.0, 0.88));
+    const downColors = [0x5a5f64, 0x3e4348, 0x272b2f, 0x16191c, 0x0c0e11];
+    const downHeights = [0.18, 0.14, 0.1, 0.06, 0.03];
+    for (let i = 0; i < downColors.length; i++) {
+      const treadMat = trackMat(new THREE.MeshLambertMaterial({ color: downColors[i] }));
+      const tread = new THREE.Mesh(treadGeo, treadMat);
+      const h = downHeights[i];
+      tread.scale.set(1, h, 1);
+      tread.position.set(meta.stairsDownPos.x, h * 0.5 + 0.02, -0.1 - i * 0.95);
+      group.add(tread);
+    }
+
+    // 7d. 3 Static Non-Combat NPCs (blocky character meshes matching player/enemy style)
+    const npcShadowGeo = trackGeo(new THREE.CircleGeometry(0.54, 12));
+    npcShadowGeo.rotateX(-Math.PI * 0.5);
+    const npcShadowMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x0b0e10,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false
+      })
+    );
+    const npcLegGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.72, 0.24));
+    const npcTorsoGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.68, 0.32));
+    const npcShoulderGeo = trackGeo(new THREE.BoxGeometry(0.64, 0.16, 0.35));
+    const npcHeadGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32));
+    const npcHairGeo = trackGeo(new THREE.BoxGeometry(0.34, 0.14, 0.34));
+    const npcArmGeo = trackGeo(new THREE.BoxGeometry(0.17, 0.54, 0.17));
+    const npcSkinMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
+
+    interface HubNpcRuntime {
+      x: number;
+      z: number;
+      defaultYaw: number;
+      currentYaw: number;
+      root: THREE.Group;
+      callouts: readonly string[];
+      calloutCooldown: number;
+      nextLineIdx: number;
+      view: HubCalloutView;
+    }
+
+    const npcStates: HubNpcRuntime[] = [];
+    const npcCalloutViews: HubCalloutView[] = [];
+
+    for (let i = 0; i < meta.npcs.length; i++) {
+      const spec = meta.npcs[i];
+      const npcGroup = new THREE.Group();
+      npcGroup.position.set(spec.x, 0, spec.z);
+      npcGroup.rotation.y = spec.defaultYaw;
+
+      const shadow = new THREE.Mesh(npcShadowGeo, npcShadowMat);
+      shadow.position.y = 0.025;
+      npcGroup.add(shadow);
+
+      const pantsMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.pantsColor }));
+      const jacketMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.jacketColor }));
+      const shoulderColor = new THREE.Color(spec.jacketColor).offsetHSL(0, 0, 0.07).getHex();
+      const shoulderMat = trackMat(new THREE.MeshLambertMaterial({ color: shoulderColor }));
+      const hairMat = trackMat(new THREE.MeshLambertMaterial({ color: spec.hairColor }));
+
+      const leftLeg = new THREE.Mesh(npcLegGeo, pantsMat);
+      leftLeg.position.set(0.14, 0.36, 0);
+      const rightLeg = new THREE.Mesh(npcLegGeo, pantsMat);
+      rightLeg.position.set(-0.14, 0.36, 0);
+      npcGroup.add(leftLeg, rightLeg);
+
+      const torso = new THREE.Mesh(npcTorsoGeo, jacketMat);
+      torso.position.y = 1.06;
+      npcGroup.add(torso);
+
+      const shoulderYoke = new THREE.Mesh(npcShoulderGeo, shoulderMat);
+      shoulderYoke.position.set(0, 1.33, 0);
+      npcGroup.add(shoulderYoke);
+
+      const leftArm = new THREE.Mesh(npcArmGeo, jacketMat);
+      leftArm.position.set(0.36, 1.03, 0);
+      const rightArm = new THREE.Mesh(npcArmGeo, jacketMat);
+      rightArm.position.set(-0.36, 1.03, 0);
+      npcGroup.add(leftArm, rightArm);
+
+      const head = new THREE.Mesh(npcHeadGeo, npcSkinMat);
+      head.position.y = 1.58;
+      npcGroup.add(head);
+
+      const hair = new THREE.Mesh(npcHairGeo, hairMat);
+      hair.position.set(0, 1.71, -0.02);
+      npcGroup.add(hair);
+
+      group.add(npcGroup);
+
+      const view: HubCalloutView = {
+        active: false,
+        anchorX: spec.x,
+        anchorY: 2.15,
+        anchorZ: spec.z,
+        text: '',
+        age: 0,
+        duration: 2.6
+      };
+      npcCalloutViews.push(view);
+      npcStates.push({
+        x: spec.x,
+        z: spec.z,
+        defaultYaw: spec.defaultYaw,
+        currentYaw: spec.defaultYaw,
+        root: npcGroup,
+        callouts: spec.callouts,
+        calloutCooldown: 1.5 + i * 1.6,
+        nextLineIdx: 0,
+        view
+      });
+    }
+
+    const wrapHubAngle = (a: number): number => {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    };
+
+    let hubAnimPhase = 0;
+    updateHub = (dt: number, playerX: number, playerZ: number): readonly HubCalloutView[] => {
+      hubAnimPhase += dt;
+      vaultBeaconMesh.rotation.y += dt * 1.4;
+      vaultBeaconMesh.position.y = 1.62 + Math.sin(hubAnimPhase * 2.6) * 0.12;
+      vaultRingMat.opacity = 0.34 + 0.12 * Math.sin(hubAnimPhase * 2.6);
+
+      for (let i = 0; i < npcStates.length; i++) {
+        const npc = npcStates[i];
+        if (npc.view.active) {
+          npc.view.age += dt;
+          if (npc.view.age >= npc.view.duration) {
+            npc.view.active = false;
+          }
+        }
+
+        const dx = playerX - npc.x;
+        const dz = playerZ - npc.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist <= 5.6 && dist > 0.05) {
+          const targetYaw = Math.atan2(dx, dz);
+          const err = wrapHubAngle(targetYaw - npc.currentYaw);
+          npc.currentYaw = wrapHubAngle(npc.currentYaw + err * Math.min(1, dt * 6.5));
+        } else if (dist >= 6.4) {
+          const err = wrapHubAngle(npc.defaultYaw - npc.currentYaw);
+          npc.currentYaw = wrapHubAngle(npc.currentYaw + err * Math.min(1, dt * 2.4));
+        }
+        npc.root.rotation.y = npc.currentYaw;
+
+        npc.calloutCooldown = Math.max(0, npc.calloutCooldown - dt);
+        if (dist <= 4.6 && !npc.view.active && npc.calloutCooldown <= 0 && npc.callouts.length > 0) {
+          npc.view.text = npc.callouts[npc.nextLineIdx % npc.callouts.length];
+          npc.nextLineIdx++;
+          npc.view.age = 0;
+          npc.view.duration = 2.6;
+          npc.view.active = true;
+          npc.calloutCooldown = 6.5 + Math.random() * 4.5;
+        }
+      }
+
+      return npcCalloutViews;
+    };
+  }
+
   const dispose = () => {
     groundTex.dispose();
     if (lampGlowTex) lampGlowTex.dispose();
+    if (daylightStripTex) daylightStripTex.dispose();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };
@@ -3434,6 +3732,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     hitStructure,
     hitTree,
     updateCars,
+    updateHub,
     dispose
   };
 }
