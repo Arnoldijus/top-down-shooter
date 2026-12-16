@@ -261,6 +261,7 @@ let hitMarkerTimer = 0;
 let hitMarkerKind: HitMarkerKind = 'normal';
 let reticleGoldFlashTimer = 0;
 let hitstopTimer = 0;
+let flowFieldAccum = 0;
 
 const EXECUTION_LUNGE_DURATION = 0.18;
 const EXECUTION_SLOWMO_SCALE = 0.3;
@@ -2173,7 +2174,6 @@ let fpsAccum = 0;
 let fpsFrames = 0;
 let currentFps = 60;
 let debugStateAccum = 0.25;
-let flowFieldAccum = 0;
 const finisherLungeOut = { x: 0, z: 0 };
 
 function syncOverlayUi(): void {
