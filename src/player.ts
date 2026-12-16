@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
@@ -312,6 +313,11 @@ export class PlayerController {
   private readonly rifleFlashMat: THREE.MeshBasicMaterial;
   private readonly flashTextures: THREE.CanvasTexture[];
   private readonly packTexture: THREE.CanvasTexture;
+  private glbLoaded = false;
+  private glbTorsoHolder: THREE.Group | null = null;
+  private readonly glbGeos: THREE.BufferGeometry[] = [];
+  private readonly glbMats: THREE.Material[] = [];
+  private readonly fallbackVisuals: THREE.Object3D[] = [];
   private lastFlashVariant = -1;
   private readonly shadowMesh: THREE.Mesh;
 
@@ -899,9 +905,99 @@ export class PlayerController {
 
     this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
 
+    // Track procedural fallback meshes so they hide seamlessly once /models/player.glb loads
+    for (const child of this.pelvisGroup.children) {
+      if (child !== this.leftHipPivot && child !== this.rightHipPivot) {
+        this.fallbackVisuals.push(child);
+      }
+    }
+    for (const child of this.leftHipPivot.children) this.fallbackVisuals.push(child);
+    for (const child of this.rightHipPivot.children) this.fallbackVisuals.push(child);
+    for (const child of this.torsoGroup.children) {
+      if (child !== this.headGroup) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.headGroup.children) this.fallbackVisuals.push(child);
+
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
+    this.loadCustomGlbModel();
+  }
+
+  private loadCustomGlbModel(): void {
+    const loader = new GLTFLoader();
+    loader.load(
+      '/models/player.glb',
+      (gltf) => {
+        const flatMat = new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          flatShading: true
+        });
+        this.glbMats.push(flatMat);
+
+        const parts: Record<string, THREE.Mesh> = {};
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            this.glbGeos.push(obj.geometry);
+            obj.material = flatMat;
+            parts[obj.name] = obj;
+          }
+        });
+
+        if (!parts.Torso || !parts.Head || !parts.LeftLeg || !parts.RightLeg) {
+          return;
+        }
+
+        // Hide procedural fallback primitives
+        for (let i = 0; i < this.fallbackVisuals.length; i++) {
+          this.fallbackVisuals[i].visible = false;
+        }
+
+        // Mount articulated GLB parts into existing animation pivots
+        parts.LeftLeg.position.set(0, 0, 0);
+        this.leftHipPivot.add(parts.LeftLeg);
+
+        parts.RightLeg.position.set(0, 0, 0);
+        this.rightHipPivot.add(parts.RightLeg);
+
+        parts.Head.position.set(0, 0.01, 0);
+        this.headGroup.add(parts.Head);
+
+        // Tactical shooting stance: angle torso -0.78 rad so the sculpted shotgun aims forward along +Z
+        const holder = new THREE.Group();
+        holder.rotation.y = -0.78;
+        parts.Torso.position.set(0, 0, 0);
+        holder.add(parts.Torso);
+        this.torsoGroup.add(holder);
+        this.glbTorsoHolder = holder;
+
+        // Reparent muzzle & shell ejection anchors onto the GLB barrel tip & receiver
+        this.pistolMuzzleAnchor.position.set(0.54, 0.05, 0.26);
+        this.pistolMuzzleAnchor.rotation.set(0, 0.78, 0);
+        this.pistolEjectAnchor.position.set(0.14, 0.16, 0.12);
+        this.pistolEjectAnchor.rotation.set(0, 0.78, 0);
+
+        this.rifleMuzzleAnchor.position.set(0.56, 0.05, 0.27);
+        this.rifleMuzzleAnchor.rotation.set(0, 0.78, 0);
+        this.rifleEjectAnchor.position.set(0.14, 0.16, 0.12);
+        this.rifleEjectAnchor.rotation.set(0, 0.78, 0);
+
+        holder.add(
+          this.pistolMuzzleAnchor,
+          this.pistolEjectAnchor,
+          this.rifleMuzzleAnchor,
+          this.rifleEjectAnchor
+        );
+
+        this.glbLoaded = true;
+        this.readActiveWeaponAnchors();
+      },
+      undefined,
+      () => {
+        // Keep procedural fallback silently if /models/player.glb is not yet present
+      }
+    );
   }
 
   resetForNewMap(
@@ -2028,7 +2124,11 @@ export class PlayerController {
   }
 
   private readActiveWeaponAnchors(): void {
-    const weaponGroup = this.weapon === 'rifle' ? this.rifleGroup : this.pistolGroup;
+    const weaponGroup = this.glbLoaded && this.glbTorsoHolder
+      ? this.glbTorsoHolder
+      : this.weapon === 'rifle'
+        ? this.rifleGroup
+        : this.pistolGroup;
     const muzzleAnchor = this.weapon === 'rifle' ? this.rifleMuzzleAnchor : this.pistolMuzzleAnchor;
     const ejectAnchor = this.weapon === 'rifle' ? this.rifleEjectAnchor : this.pistolEjectAnchor;
 
@@ -2112,6 +2212,14 @@ export class PlayerController {
         0
       );
       this.leftElbowPivot.rotation.x = gunElX * (1 - shoveSwing) + -0.22 * shoveSwing;
+    }
+
+    if (this.glbTorsoHolder) {
+      const isRifleKick = this.weapon === 'rifle';
+      this.glbTorsoHolder.position.z = -recoil * (isRifleKick ? 0.11 : 0.16);
+      this.glbTorsoHolder.position.y = -this.reloadLower * 0.06;
+      this.glbTorsoHolder.rotation.y = -0.78 + shoveSwing * 0.42;
+      this.glbTorsoHolder.rotation.x = this.reloadLower * 0.18;
     }
 
     const showFlash = this.muzzleFlashTimer > 0;
@@ -2817,5 +2925,7 @@ export class PlayerController {
     this.packTexture.dispose();
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
+    for (const g of this.glbGeos) g.dispose();
+    for (const m of this.glbMats) m.dispose();
   }
 }
