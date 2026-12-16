@@ -56,8 +56,8 @@ export class PlayerController {
   private readonly pistolEjectAnchor = new THREE.Object3D();
   private readonly rifleMuzzleAnchor = new THREE.Object3D();
   private readonly rifleEjectAnchor = new THREE.Object3D();
-  private readonly pistolFlashMesh: THREE.Mesh;
-  private readonly rifleFlashMesh: THREE.Mesh;
+  private readonly pistolFlashMesh: THREE.Group;
+  private readonly rifleFlashMesh: THREE.Group;
   private readonly shadowMesh: THREE.Mesh;
 
   x = 0;
@@ -100,6 +100,9 @@ export class PlayerController {
   barrelSmokeAccum = 0;
   breathTimer = 1.4;
   recoilKickArm = 0;
+  private recoilKickVel = 0;
+  private recoilBodyKick = 0;
+  private recoilBodyVel = 0;
 
   currentSpread = WEAPON_SPECS.pistol.baseSpread;
   private bloomSpread = 0;
@@ -406,15 +409,31 @@ export class PlayerController {
       this.rifleEjectAnchor
     );
 
-    const flashGeo = addGeo(new THREE.OctahedronGeometry(0.15, 0));
-    this.pistolFlashMesh = new THREE.Mesh(flashGeo, flashMat);
-    this.pistolFlashMesh.position.set(0, 0, 0.06);
-    this.pistolFlashMesh.visible = false;
+    const flashCoreMat = addMat(new THREE.MeshBasicMaterial({ color: 0xfff5cc }));
+    const flashSideMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffa638 }));
+    const flashFwdGeo = addGeo(new THREE.OctahedronGeometry(0.17, 0));
+    flashFwdGeo.scale(0.85, 0.85, 2.35);
+    const flashSideGeo = addGeo(new THREE.OctahedronGeometry(0.13, 0));
+    flashSideGeo.scale(2.45, 0.72, 0.78);
+
+    const makeMuzzleFlashGroup = (zOff: number): THREE.Group => {
+      const fg = new THREE.Group();
+      fg.position.set(0, 0, zOff);
+      const fwd = new THREE.Mesh(flashFwdGeo, flashCoreMat);
+      fwd.position.set(0, 0, 0.16);
+      const side = new THREE.Mesh(flashSideGeo, flashSideMat);
+      side.position.set(0, 0, 0.04);
+      const outer = new THREE.Mesh(addGeo(new THREE.OctahedronGeometry(0.16, 0)), flashMat);
+      outer.position.set(0, 0, 0.09);
+      fg.add(fwd, side, outer);
+      fg.visible = false;
+      return fg;
+    };
+
+    this.pistolFlashMesh = makeMuzzleFlashGroup(0.05);
     this.pistolMuzzleAnchor.add(this.pistolFlashMesh);
 
-    this.rifleFlashMesh = new THREE.Mesh(flashGeo, flashMat);
-    this.rifleFlashMesh.position.set(0, 0, 0.07);
-    this.rifleFlashMesh.visible = false;
+    this.rifleFlashMesh = makeMuzzleFlashGroup(0.06);
     this.rifleMuzzleAnchor.add(this.rifleFlashMesh);
 
     this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
@@ -464,6 +483,9 @@ export class PlayerController {
     this.muzzleFlashTimer = 0;
     this.barrelSmokeTimer = 0;
     this.recoilKickArm = 0;
+    this.recoilKickVel = 0;
+    this.recoilBodyKick = 0;
+    this.recoilBodyVel = 0;
     this.cryoCharges = this.maxCryoCharges;
     this.cryoRechargeTimer = 0;
     this.cryoThrowCooldown = 0;
@@ -931,6 +953,9 @@ export class PlayerController {
     this.burstRemaining = 0;
     this.burstDelayTimer = 0;
     this.recoilKickArm = 0;
+    this.recoilKickVel = 0;
+    this.recoilBodyKick = 0;
+    this.recoilBodyVel = 0;
     this.shoveAnimTimer = 0;
     this.firingMoveTimer = 0;
     this.dashTimer = 0;
@@ -984,6 +1009,9 @@ export class PlayerController {
 
     // Immediately cancel weapon recovery/lowering; preserve reload or finish >= 75%
     this.recoilKickArm = 0;
+    this.recoilKickVel = 0;
+    this.recoilBodyKick = 0;
+    this.recoilBodyVel = 0;
     this.shoveAnimTimer = 0;
     this.fireCooldown = Math.min(this.fireCooldown, this.dashDuration);
     if (this.reloading) {
@@ -1031,6 +1059,9 @@ export class PlayerController {
     this.shoveCooldownTimer = 1.0;
     this.shoveAnimTimer = 0.24;
     this.recoilKickArm = 0;
+    this.recoilKickVel = 0;
+    this.recoilBodyKick = 0;
+    this.recoilBodyVel = 0;
     this.reloadLower = 0;
     this.firingMoveTimer = 0;
 
@@ -1408,7 +1439,27 @@ export class PlayerController {
 
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
-    this.recoilKickArm *= Math.max(0, 1 - dt * 18);
+    // Heavy mechanical spring recovery for gun/arm kick & upper-body brace
+    const isRifleSpring = this.weapon === 'rifle';
+    const armK = isRifleSpring ? 165.0 : 105.0;
+    const armDamp = isRifleSpring ? 21.0 : 16.5;
+    const armAcc = -armK * this.recoilKickArm - armDamp * this.recoilKickVel;
+    this.recoilKickVel += armAcc * dt;
+    this.recoilKickArm += this.recoilKickVel * dt;
+    if (Math.abs(this.recoilKickArm) < 0.002 && Math.abs(this.recoilKickVel) < 0.01) {
+      this.recoilKickArm = 0;
+      this.recoilKickVel = 0;
+    }
+
+    const bodyK = isRifleSpring ? 95.0 : 68.0;
+    const bodyDamp = isRifleSpring ? 15.5 : 12.5;
+    const bodyAcc = -bodyK * this.recoilBodyKick - bodyDamp * this.recoilBodyVel;
+    this.recoilBodyVel += bodyAcc * dt;
+    this.recoilBodyKick += this.recoilBodyVel * dt;
+    if (Math.abs(this.recoilBodyKick) < 0.002 && Math.abs(this.recoilBodyVel) < 0.01) {
+      this.recoilBodyKick = 0;
+      this.recoilBodyVel = 0;
+    }
 
     this.idleBreathPhase += dt * 2.3;
     const relFwd = this.vx * Math.sin(this.torsoYaw) + this.vz * Math.cos(this.torsoYaw);
@@ -1574,23 +1625,25 @@ export class PlayerController {
       this.leftShoulderPivot.rotation.set(-1.25, -0.35, 0);
       this.leftElbowPivot.rotation.x = -0.45;
     } else {
-      // Right arm: grip/stock stance + shoulder recoil Z-kick + reload lowering + subtle breath
-      const recoilPitch = isRifle ? 0.12 : 0.18;
-      this.rightShoulderPivot.position.z = 0.01 - recoil * (isRifle ? 0.065 : 0.095);
+      // Right arm: heavy bolter-style sharp Z-kick & barrel climb + slow weighty settle
+      const recoilPitch = isRifle ? 0.28 : 0.42;
+      const recoilBackZ = isRifle ? 0.135 : 0.185;
+      this.rightShoulderPivot.position.z = 0.01 - recoil * recoilBackZ;
       this.rightShoulderPivot.rotation.x =
         -0.34 - recoil * recoilPitch + this.reloadLower * 0.5 + breath * 0.018;
-      this.rightElbowPivot.rotation.x = -1.23 - recoil * 0.12 + this.reloadLower * 0.22;
+      this.rightElbowPivot.rotation.x =
+        -1.23 - recoil * (isRifle ? 0.22 : 0.30) + this.reloadLower * 0.22;
 
-      // Left arm: elbow bent cradling weapon forend, extending smoothly during shove
+      // Left arm: welded to forend, riding the heavy kickback in sync
       const baseShX = isRifle ? -0.94 : -0.9;
       const baseShY = isRifle ? -0.68 : -0.72;
       const baseElX = isRifle ? -0.68 : -0.74;
       const gunShX =
-        baseShX - recoil * recoilPitch + this.reloadLower * 0.42 + breath * 0.014;
-      const gunShY = baseShY + this.reloadLower * 0.24;
-      const gunElX = baseElX - recoil * 0.1 - this.reloadLower * 0.28;
+        baseShX - recoil * (recoilPitch * 0.92) + this.reloadLower * 0.42 + breath * 0.014;
+      const gunShY = baseShY + recoil * 0.08 + this.reloadLower * 0.24;
+      const gunElX = baseElX - recoil * (isRifle ? 0.18 : 0.25) - this.reloadLower * 0.28;
 
-      this.leftShoulderPivot.position.z = 0.04 - recoil * 0.055 + shoveSwing * 0.1;
+      this.leftShoulderPivot.position.z = 0.04 - recoil * (recoilBackZ * 0.85) + shoveSwing * 0.1;
       this.leftShoulderPivot.rotation.set(
         gunShX * (1 - shoveSwing) + -1.42 * shoveSwing,
         gunShY * (1 - shoveSwing) + -0.18 * shoveSwing,
@@ -1604,9 +1657,10 @@ export class PlayerController {
     this.rifleFlashMesh.visible = showFlash && this.weapon === 'rifle';
     if (showFlash) {
       const flashMesh = isRifle ? this.rifleFlashMesh : this.pistolFlashMesh;
-      const s = 0.75 + Math.random() * 0.55;
-      flashMesh.scale.set(s, s, s * 1.4);
-      flashMesh.rotation.z = Math.random() * Math.PI;
+      const baseS = isRifle ? 1.05 : 1.35;
+      const s = baseS * (0.85 + Math.random() * 0.45);
+      flashMesh.scale.set(s, s, s * (1.15 + Math.random() * 0.35));
+      flashMesh.rotation.z = (Math.random() - 0.5) * 0.55;
     }
   }
 
@@ -1638,9 +1692,12 @@ export class PlayerController {
     const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
     this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
     this.firingMoveTimer = 0.32;
-    this.muzzleFlashTimer = 0.055;
-    this.barrelSmokeTimer = 1.45;
-    this.recoilKickArm = 1.0;
+    this.muzzleFlashTimer = 0.068;
+    this.barrelSmokeTimer = 1.65;
+    this.recoilKickArm = Math.min(1.35, this.recoilKickArm * 0.35 + 1.0);
+    this.recoilKickVel = this.weapon === 'rifle' ? 4.2 : 5.8;
+    this.recoilBodyKick = Math.min(1.25, this.recoilBodyKick * 0.35 + (this.weapon === 'rifle' ? 0.85 : 1.15));
+    this.recoilBodyVel = this.weapon === 'rifle' ? 2.6 : 4.0;
 
     if (mods.heatPerShot > 0) {
       prog.heat = Math.min(100, prog.heat + mods.heatPerShot);
@@ -1676,19 +1733,32 @@ export class PlayerController {
     const kickDirZ = Math.cos(this.torsoYaw);
     renderer.addDirectionalKick(-kickDirX, -kickDirZ, spec.kickStrength * settings.cameraKickback);
 
-    fx.triggerPointLight(mx, my + 0.06, mz, empowered ? 0xffe48a : 0xffd284, 5.4, 0.065);
+    // Subtle physical recoil pushback into character stance
+    const stancePush = this.weapon === 'rifle' ? 0.35 : 0.72;
+    this.vx -= kickDirX * stancePush;
+    this.vz -= kickDirZ * stancePush;
+
+    fx.triggerPointLight(
+      mx,
+      my + 0.08,
+      mz,
+      empowered ? 0xffe896 : 0xffc468,
+      this.weapon === 'rifle' ? 8.8 : 11.2,
+      0.078
+    );
     fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ);
+    // Crisp muzzle gas & cordite puff
     fx.spawnSmoke(
       mx,
       my,
       mz,
-      barrelFwdX * 1.4,
-      0.35,
-      barrelFwdZ * 1.4,
-      0.18,
-      0xbfc7cc,
-      0.42,
-      0.9
+      barrelFwdX * 2.2,
+      0.32,
+      barrelFwdZ * 2.2,
+      this.weapon === 'rifle' ? 0.24 : 0.32,
+      0xc4cbd0,
+      0.48,
+      1.15
     );
 
     this.bloomSpread = Math.min(
@@ -2220,12 +2290,16 @@ export class PlayerController {
     const hitLeanFwd = hitEase > 0 ? Math.cos(relHitAngle) * 0.36 * hitEase : 0;
     const hitLeanSide = hitEase > 0 ? -Math.sin(relHitAngle) * 0.34 * hitEase : 0;
 
-    this.pelvisGroup.position.y =
-      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop;
-    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist;
+    const bodyKick = this.recoilBodyKick;
+    const recoilBraceDip = Math.max(0, bodyKick) * (this.weapon === 'rifle' ? 0.026 : 0.044);
+    const recoilTorsoTwist = -bodyKick * (this.weapon === 'rifle' ? 0.16 : 0.24);
+    const recoilTorsoLeanBack = -bodyKick * (this.weapon === 'rifle' ? 0.12 : 0.20);
+    const recoilShoulderRoll = bodyKick * (this.weapon === 'rifle' ? 0.05 : 0.085);
 
-    const recoil = this.recoilKickArm;
-    const recoilTorsoTwist = -recoil * (this.weapon === 'rifle' ? 0.075 : 0.105);
+    this.pelvisGroup.position.y =
+      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop - recoilBraceDip;
+    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist + recoilTorsoTwist * 0.22;
+
     const moveFwd = inExec ? 0 : this.moveLeanFwd;
     const moveSide = inExec ? 0 : this.moveLeanSide;
 
@@ -2236,7 +2310,8 @@ export class PlayerController {
       effectiveCrouch * 0.28 -
       dashFrac * 0.08 -
       hitEase * 0.05 -
-      execDrop;
+      execDrop -
+      recoilBraceDip;
     this.torsoGroup.rotation.y = this.torsoYaw + recoilTorsoTwist + execTwistY;
     this.torsoGroup.rotation.x =
       effectiveCrouch * 0.24 +
@@ -2244,12 +2319,13 @@ export class PlayerController {
       moveFwd +
       dashLeanFwd +
       hitLeanFwd +
-      execLeanFwd;
-    this.torsoGroup.rotation.z = moveSide + dashLeanSide + hitLeanSide;
+      execLeanFwd +
+      recoilTorsoLeanBack;
+    this.torsoGroup.rotation.z = moveSide + dashLeanSide + hitLeanSide + recoilShoulderRoll;
 
-    // Keep head & gaze aim-locked toward target while upper torso twists under recoil
-    this.headGroup.rotation.y = -recoilTorsoTwist - execTwistY * 0.45;
-    this.headGroup.rotation.x = -moveFwd * 0.35 - execLeanFwd * 0.3;
+    // Keep head & gaze locked onto target while torso braces & absorbs heavy recoil
+    this.headGroup.rotation.y = -recoilTorsoTwist * 0.85 - execTwistY * 0.45;
+    this.headGroup.rotation.x = -moveFwd * 0.35 - execLeanFwd * 0.3 - recoilTorsoLeanBack * 0.65;
 
     this.updateWeaponArmAndFlash();
   }

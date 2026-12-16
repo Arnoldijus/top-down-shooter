@@ -301,12 +301,12 @@ export class PixelRenderer {
    * Adds directional recoil kickback opposite the firing vector (zero random shake).
    */
   addDirectionalKick(dirX: number, dirZ: number, strength: number): void {
-    this.kickVelX += dirX * strength * 18.0;
-    this.kickVelZ += dirZ * strength * 18.0;
-    // Clamp max kick offset so view remains tactical and readable
-    const maxOffset = 1.65;
-    this.kickX = Math.max(-maxOffset, Math.min(maxOffset, this.kickX + dirX * strength * 0.42));
-    this.kickZ = Math.max(-maxOffset, Math.min(maxOffset, this.kickZ + dirZ * strength * 0.42));
+    this.kickVelX += dirX * strength * 24.0;
+    this.kickVelZ += dirZ * strength * 24.0;
+    // Clamp max kick offset so view remains crisp, punchy and readable
+    const maxOffset = 1.75;
+    this.kickX = Math.max(-maxOffset, Math.min(maxOffset, this.kickX + dirX * strength * 0.55));
+    this.kickZ = Math.max(-maxOffset, Math.min(maxOffset, this.kickZ + dirZ * strength * 0.55));
   }
 
   updateFollow(
@@ -341,9 +341,9 @@ export class PixelRenderer {
       this.focusZ += (desiredZ - this.focusZ) * alpha;
     }
 
-    // Damped spring return for directional kickback
-    const springK = 145.0;
-    const damping = 19.0;
+    // Tight, snappy damped spring return (hard jolt, zero float)
+    const springK = 220.0;
+    const damping = 26.0;
     const ax = -springK * this.kickX - damping * this.kickVelX;
     const az = -springK * this.kickZ - damping * this.kickVelZ;
     this.kickVelX += ax * dt;

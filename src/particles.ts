@@ -370,10 +370,10 @@ export class FxPoolManager {
     // Casings
     for (let i = 0; i < this.casingCap; i++) this.casings.push(makeEmptyPhys(0.02, 0.36, false));
     this.casingMesh = makeHiddenMesh(
-      new THREE.CylinderGeometry(0.025, 0.025, 0.1, 5),
+      new THREE.CylinderGeometry(0.04, 0.04, 0.16, 6),
       new THREE.MeshLambertMaterial({ color: 0xffffff }),
       this.casingCap,
-      0xcfb15c
+      0xe6c86a
     );
 
     // Dropped Magazines
@@ -546,10 +546,10 @@ export class FxPoolManager {
       this.tracers.push({ active: false, x: 0, y: -50, z: 0, pitch: 0, yaw: 0, len: 1, life: 0, maxLife: 0.08 });
     }
     this.tracerMesh = makeHiddenMesh(
-      new THREE.BoxGeometry(0.045, 0.045, 1.0),
+      new THREE.BoxGeometry(0.072, 0.072, 1.0),
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
       this.tracerCap,
-      0xffe7a3
+      0xffeaab
     );
 
     // Cryo Grenades + Telegraph Rings
@@ -881,7 +881,9 @@ export class FxPoolManager {
       0.85,
       1.05
     );
-    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 7, 0xd8d4cc, 0.85);
+    this.spawnFlame(x, y, z, outDirX * 0.8, 0.55, outDirZ * 0.8, 0.24, 0xffca66, 0.14);
+    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 6, 0xffd278, 1.15);
+    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 7, 0xd8d4cc, 0.9);
     // Persistent physical stone/concrete rubble chunk that tumbles and stays on the ground
     if (Math.random() < 0.58) {
       const spd = 1.6 + Math.random() * 2.4;
@@ -1065,8 +1067,9 @@ export class FxPoolManager {
       1.05
     );
 
-    // Occasional muted ricochet spark skipping forward
-    if (Math.random() < 0.32) {
+    // Crisp kinetic spark flash on cobblestone impact
+    this.spawnFlame(gx, 0.08, gz, nx * 0.5, 0.45, nz * 0.5, 0.2, 0xffc65e, 0.12);
+    if (Math.random() < 0.72) {
       const sparkCount = 2 + (Math.random() < 0.45 ? 1 : 0);
       for (let i = 0; i < sparkCount; i++) {
         const idx = this.chipCursor;
@@ -1635,10 +1638,10 @@ export class FxPoolManager {
     item.x = x;
     item.y = y;
     item.z = z;
-    const spd = 2.4 + Math.random() * 1.4;
-    item.vx = rightX * spd - fwdX * (0.8 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.5;
-    item.vy = 2.2 + Math.random() * 1.2;
-    item.vz = rightZ * spd - fwdZ * (0.8 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.5;
+    const spd = 2.8 + Math.random() * 1.6;
+    item.vx = rightX * spd - fwdX * (0.65 + Math.random() * 0.65) + (Math.random() - 0.5) * 0.45;
+    item.vy = 2.7 + Math.random() * 1.2;
+    item.vz = rightZ * spd - fwdZ * (0.65 + Math.random() * 0.65) + (Math.random() - 0.5) * 0.45;
     item.rx = Math.random() * 6;
     item.ry = Math.random() * 6;
     item.rz = Math.random() * 6;
@@ -1650,7 +1653,7 @@ export class FxPoolManager {
     item.sz = 1;
     item.life = 9999;
     item.maxLife = 9999;
-    this.casingMesh.setColorAt(idx, this.color.setHex(0xd4b55b));
+    this.casingMesh.setColorAt(idx, this.color.setHex(0xe8c96c));
     if (this.casingMesh.instanceColor) this.casingMesh.instanceColor.needsUpdate = true;
   }
 
@@ -1815,9 +1818,24 @@ export class FxPoolManager {
     item.yaw = Math.atan2(dx, dz);
     item.pitch = -Math.atan2(dy, Math.max(0.01, horiz));
     item.len = len;
-    item.maxLife = 0.055;
+    item.maxLife = 0.072;
     item.life = item.maxLife;
     this.tracerMesh.setColorAt(idx, this.color.setHex(colorHex));
+    if (len > 3.0 && Math.random() < 0.65) {
+      const t = 0.35 + Math.random() * 0.35;
+      this.spawnSmoke(
+        sx + dx * t,
+        sy + dy * t,
+        sz + dz * t,
+        (Math.random() - 0.5) * 0.25,
+        0.22,
+        (Math.random() - 0.5) * 0.25,
+        0.13,
+        0xbec4c9,
+        0.34,
+        0.8
+      );
+    }
     if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
   }
 
