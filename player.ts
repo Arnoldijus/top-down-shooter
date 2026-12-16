@@ -1,0 +1,2281 @@
+import * as THREE from 'three';
+import { sfx } from './audio';
+import { EnemyManager, EnemyRayHit } from './enemies';
+import { FxPoolManager } from './particles';
+import { PixelRenderer } from './renderer';
+import { SpatialHash } from './spatialHash';
+import {
+  ColliderBox,
+  CombatFeedback,
+  countEchoStackTotal,
+  createInitialWeaponProgression,
+  createScarFromEcho,
+  DEFAULT_SCAR_CONFIG,
+  EchoStackMap,
+  EffectiveWeaponMods,
+  GameSettings,
+  getLiveEchoById,
+  HitMarkerKind,
+  MAX_WEAPON_SCARS,
+  normalizeEchoBaseId,
+  PlayerSaveData,
+  ScarTuningConfig,
+  SerializedWeaponProg,
+  WEAPON_SPECS,
+  WeaponEchoDef,
+  WeaponId,
+  WeaponProgressionState,
+  WeaponSynergyInfo
+} from './types';
+import { BuiltWorld } from './worldBuilder';
+
+const WEAPON_IDS: readonly WeaponId[] = ['pistol', 'rifle'];
+
+function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export class PlayerController {
+  readonly root = new THREE.Group();
+  private readonly pelvisGroup = new THREE.Group();
+  private readonly leftHipPivot = new THREE.Group();
+  private readonly leftKneePivot = new THREE.Group();
+  private readonly rightHipPivot = new THREE.Group();
+  private readonly rightKneePivot = new THREE.Group();
+  private readonly torsoGroup = new THREE.Group();
+  private readonly chestMesh: THREE.Mesh;
+  private readonly headGroup = new THREE.Group();
+  private readonly leftShoulderPivot = new THREE.Group();
+  private readonly leftElbowPivot = new THREE.Group();
+  private readonly rightShoulderPivot = new THREE.Group();
+  private readonly rightElbowPivot = new THREE.Group();
+  private readonly pistolGroup = new THREE.Group();
+  private readonly rifleGroup = new THREE.Group();
+  private readonly pistolMuzzleAnchor = new THREE.Object3D();
+  private readonly pistolEjectAnchor = new THREE.Object3D();
+  private readonly rifleMuzzleAnchor = new THREE.Object3D();
+  private readonly rifleEjectAnchor = new THREE.Object3D();
+  private readonly pistolFlashMesh: THREE.Mesh;
+  private readonly rifleFlashMesh: THREE.Mesh;
+  private readonly shadowMesh: THREE.Mesh;
+
+  x = 0;
+  z = 0;
+  vx = 0;
+  vz = 0;
+  hp = 100;
+  maxHp = 100;
+  contestedHp = 0;
+  contestedDecayDelay = 0;
+
+  legYaw = 0;
+  torsoYaw = 0;
+  aimYaw = 0;
+  weapon: WeaponId = 'pistol';
+
+  runEchoes: EchoStackMap = {};
+  vaultEchoes: EchoStackMap = {};
+  weaponProg: Record<WeaponId, WeaponProgressionState> = {
+    pistol: createInitialWeaponProgression(),
+    rifle: createInitialWeaponProgression()
+  };
+
+  ammo: Record<WeaponId, number> = { pistol: 6, rifle: 24 };
+  reloading = false;
+  reloadTimer = 0;
+  reloadDuration = 1.4;
+  reloadLower = 0;
+
+  fireCooldown = 0;
+  private burstRemaining = 0;
+  private burstDelayTimer = 0;
+  private burstWeapon: WeaponId = 'pistol';
+  firingMoveTimer = 0;
+  suppression = 0;
+  suppressionHoldTimer = 0;
+  inCoverForSuppression = false;
+  muzzleFlashTimer = 0;
+  barrelSmokeTimer = 0;
+  barrelSmokeAccum = 0;
+  breathTimer = 1.4;
+  recoilKickArm = 0;
+
+  currentSpread = WEAPON_SPECS.pistol.baseSpread;
+  private bloomSpread = 0;
+  private walkPhase = 0;
+
+  manualCrouch = false;
+  inAutoCover = false;
+  crouchAmount = 0;
+  peekAmount = 0;
+  readonly ownLowCoverIds = new Set<number>();
+
+  readonly lastMuzzleWorld = { x: 0, y: 0, z: 0 };
+  readonly lastEjectWorld = { x: 0, y: 0, z: 0 };
+
+  cryoCharges = 3;
+  maxCryoCharges = 3;
+  cryoRechargeTimer = 0;
+  cryoThrowCooldown = 0;
+  fragKillProgress = 0;
+
+  shoveCooldownTimer = 0;
+  shoveAnimTimer = 0;
+  empoweredShotTimer = 0;
+  perfectDodgeTriggeredThisDash = false;
+  momentumKills = 0;
+  momentumDecayTimer = 0;
+  momentumTimer = 0;
+  hitFlinchX = 0;
+  hitFlinchZ = 0;
+  hitFlinchTimer = 0;
+  private moveLeanFwd = 0;
+  private moveLeanSide = 0;
+  private idleBreathPhase = 0;
+  private lastBreathScale = 0;
+  executionPhase: 'none' | 'lunge' | 'strike' = 'none';
+  executionProgress = 0;
+
+  // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
+  dashTimer = 0;
+  dashDuration = 0.22;
+  dashCooldownTimer = 0;
+  dashIframeTimer = 0;
+  private dashBufferTimer = 0;
+  private autoReloadTimer = 0;
+  private dashDirX = 0;
+  private dashDirZ = 1;
+  private dashDustAccum = 0;
+
+  private readonly tmpMuzzlePos = new THREE.Vector3();
+  private readonly tmpEjectPos = new THREE.Vector3();
+  private readonly tmpBarrelFwd = new THREE.Vector3();
+  private readonly tmpEjectDir = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly knockbackOut = { x: 0, z: 0 };
+  private readonly moveOut = { x: 0, z: 0 };
+  private readonly coverQueryScratch: ColliderBox[] = [];
+  private readonly pierceHits: EnemyRayHit[] = [];
+
+  readonly scarConfig: ScarTuningConfig;
+  private readonly geos: THREE.BufferGeometry[] = [];
+  private readonly mats: THREE.Material[] = [];
+
+  constructor(
+    spawnX: number,
+    spawnZ: number,
+    spawnYaw: number,
+    settings: GameSettings,
+    scarConfig: ScarTuningConfig = { ...DEFAULT_SCAR_CONFIG }
+  ) {
+    this.scarConfig = scarConfig;
+    this.x = spawnX;
+    this.z = spawnZ;
+    this.legYaw = spawnYaw;
+    this.torsoYaw = spawnYaw;
+    this.aimYaw = spawnYaw;
+    this.ammo.pistol = settings.pistolMagSize;
+    this.ammo.rifle = settings.rifleMagSize;
+
+    const addGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+      this.geos.push(g);
+      return g;
+    };
+    const addMat = <T extends THREE.Material>(m: T): T => {
+      this.mats.push(m);
+      return m;
+    };
+
+    const shadowGeo = addGeo(new THREE.CircleGeometry(0.56, 12));
+    shadowGeo.rotateX(-Math.PI * 0.5);
+    const shadowMat = addMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x0b0e10,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false
+      })
+    );
+    this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    this.shadowMesh.position.y = 0.025;
+    this.root.add(this.shadowMesh);
+
+    const ringGeo = addGeo(new THREE.RingGeometry(0.56, 0.68, 20));
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const ringMat = addMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x86e0f0,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      })
+    );
+    const playerRing = new THREE.Mesh(ringGeo, ringMat);
+    playerRing.position.y = 0.032;
+    this.root.add(playerRing);
+
+    const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x38414b }));
+    const bootMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1d2025 }));
+    const beltMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1b1f23 }));
+    // Lighter muted slate-blue upper-body jacket + shoulder highlight for clear readability on dark tiles/asphalt
+    const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x6f8ba3 }));
+    const jacketDarkMat = addMat(new THREE.MeshLambertMaterial({ color: 0x577087 }));
+    const shoulderMat = addMat(new THREE.MeshLambertMaterial({ color: 0x8da9bf }));
+    const collarMat = addMat(new THREE.MeshLambertMaterial({ color: 0x445668 }));
+    const gloveMat = addMat(new THREE.MeshLambertMaterial({ color: 0x24282d }));
+    const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x564e41 }));
+    const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
+    const hairMat = addMat(new THREE.MeshLambertMaterial({ color: 0x3a2d24 }));
+    const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262b30 }));
+    const gunMetalMat = addMat(new THREE.MeshLambertMaterial({ color: 0x384047 }));
+    const gunWoodMat = addMat(new THREE.MeshLambertMaterial({ color: 0x4a3829 }));
+    const flashMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffe49e }));
+
+    // Pelvis & Articulated Legs (Hip -> Knee -> Boot, standing height boot bottom at y = 0.0)
+    this.pelvisGroup.rotation.order = 'YXZ';
+    this.pelvisGroup.position.set(0, 0.74, 0);
+    this.root.add(this.pelvisGroup);
+
+    const pelvisMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.38, 0.14, 0.24)), pantsMat);
+    pelvisMesh.position.set(0, -0.02, 0);
+    const beltMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.41, 0.065, 0.265)), beltMat);
+    beltMesh.position.set(0, 0.055, 0);
+    this.pelvisGroup.add(pelvisMesh, beltMesh);
+
+    const thighGeo = addGeo(new THREE.CylinderGeometry(0.088, 0.075, 0.36, 7));
+    const shinGeo = addGeo(new THREE.CylinderGeometry(0.072, 0.06, 0.34, 7));
+    const bootGeo = addGeo(new THREE.BoxGeometry(0.15, 0.1, 0.24));
+
+    this.leftHipPivot.position.set(0.115, -0.04, 0);
+    const leftThigh = new THREE.Mesh(thighGeo, pantsMat);
+    leftThigh.position.set(0, -0.18, 0);
+    this.leftKneePivot.position.set(0, -0.35, 0);
+    const leftShin = new THREE.Mesh(shinGeo, pantsMat);
+    leftShin.position.set(0, -0.16, 0);
+    const leftBoot = new THREE.Mesh(bootGeo, bootMat);
+    leftBoot.position.set(0, -0.3, 0.045);
+    this.leftKneePivot.add(leftShin, leftBoot);
+    this.leftHipPivot.add(leftThigh, this.leftKneePivot);
+
+    this.rightHipPivot.position.set(-0.115, -0.04, 0);
+    const rightThigh = new THREE.Mesh(thighGeo, pantsMat);
+    rightThigh.position.set(0, -0.18, 0);
+    this.rightKneePivot.position.set(0, -0.35, 0);
+    const rightShin = new THREE.Mesh(shinGeo, pantsMat);
+    rightShin.position.set(0, -0.16, 0);
+    const rightBoot = new THREE.Mesh(bootGeo, bootMat);
+    rightBoot.position.set(0, -0.3, 0.045);
+    this.rightKneePivot.add(rightShin, rightBoot);
+    this.rightHipPivot.add(rightThigh, this.rightKneePivot);
+
+    this.pelvisGroup.add(this.leftHipPivot, this.rightHipPivot);
+
+    // Two-Part Tapered Torso, Neck & Rounded Low-Poly Head
+    this.torsoGroup.rotation.order = 'YXZ';
+    this.torsoGroup.position.set(0, 0.78, 0);
+    this.root.add(this.torsoGroup);
+
+    const waistMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.38, 0.22, 0.24)), jacketDarkMat);
+    waistMesh.position.set(0, 0.11, 0);
+    this.torsoGroup.add(waistMesh);
+
+    this.chestMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.48, 0.36, 0.29)), jacketMat);
+    this.chestMesh.position.set(0, 0.38, 0.01);
+    this.torsoGroup.add(this.chestMesh);
+
+    const shoulderYoke = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.56, 0.14, 0.31)), shoulderMat);
+    shoulderYoke.position.set(0, 0.52, 0);
+    this.torsoGroup.add(shoulderYoke);
+
+    const collarMesh = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.12, 0.145, 0.09, 8)),
+      collarMat
+    );
+    collarMesh.position.set(0, 0.59, 0);
+    this.torsoGroup.add(collarMesh);
+
+    // Tactical backpack on back (-Z; character faces +Z)
+    const packMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.36, 0.42, 0.19)), packMat);
+    packMesh.position.set(0, 0.34, -0.22);
+    this.torsoGroup.add(packMesh);
+
+    this.headGroup.position.set(0, 0.62, 0);
+    const neckMesh = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.07, 0.08, 0.11, 7)),
+      skinMat
+    );
+    neckMesh.position.set(0, 0.05, 0);
+    const headGeo = addGeo(new THREE.SphereGeometry(0.14, 8, 6));
+    headGeo.scale(0.92, 1.08, 0.98);
+    const headMesh = new THREE.Mesh(headGeo, skinMat);
+    headMesh.position.set(0, 0.19, 0.01);
+    const hairCap = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.132, 0.138, 0.1, 8)),
+      hairMat
+    );
+    hairCap.position.set(0, 0.26, -0.01);
+    const hairNape = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.22, 0.12, 0.1)), hairMat);
+    hairNape.position.set(0, 0.2, -0.09);
+    this.headGroup.add(neckMesh, headMesh, hairCap, hairNape);
+    this.torsoGroup.add(this.headGroup);
+
+    // Articulated Arms (Shoulder -> Elbow -> Glove; +X is anatomical LEFT, -X is RIGHT)
+    const upperArmGeo = addGeo(new THREE.CylinderGeometry(0.068, 0.058, 0.28, 7));
+    const forearmGeo = addGeo(new THREE.CylinderGeometry(0.056, 0.048, 0.27, 7));
+    const handGeo = addGeo(new THREE.BoxGeometry(0.088, 0.088, 0.095));
+
+    this.leftShoulderPivot.rotation.order = 'YXZ';
+    this.leftShoulderPivot.position.set(0.23, 0.51, 0.04);
+    const leftUpperArm = new THREE.Mesh(upperArmGeo, jacketMat);
+    leftUpperArm.position.set(0, -0.14, 0);
+    this.leftElbowPivot.position.set(0, -0.27, 0);
+    const leftForearm = new THREE.Mesh(forearmGeo, jacketDarkMat);
+    leftForearm.position.set(0, -0.135, 0);
+    const leftHand = new THREE.Mesh(handGeo, gloveMat);
+    leftHand.position.set(0, -0.26, 0.01);
+    this.leftElbowPivot.add(leftForearm, leftHand);
+    this.leftShoulderPivot.add(leftUpperArm, this.leftElbowPivot);
+    this.torsoGroup.add(this.leftShoulderPivot);
+
+    this.rightShoulderPivot.position.set(-0.24, 0.51, 0.01);
+    const rightUpperArm = new THREE.Mesh(upperArmGeo, jacketMat);
+    rightUpperArm.position.set(0.03, -0.135, 0);
+    rightUpperArm.rotation.z = 0.16;
+    this.rightElbowPivot.position.set(0.07, -0.25, 0);
+    const rightForearm = new THREE.Mesh(forearmGeo, jacketDarkMat);
+    rightForearm.position.set(0.025, -0.13, 0);
+    rightForearm.rotation.z = 0.1;
+    const rightHand = new THREE.Mesh(handGeo, gloveMat);
+    rightHand.position.set(0.045, -0.25, 0.02);
+    this.rightElbowPivot.add(rightForearm, rightHand);
+    this.rightShoulderPivot.add(rightUpperArm, this.rightElbowPivot);
+    this.torsoGroup.add(this.rightShoulderPivot);
+
+    // Multi-Part Shotgun (slot 1) & Heavy Rifle (slot 2) mounted inside rightElbowPivot
+    this.pistolGroup.position.set(0.05, -0.14, 0.07);
+    this.pistolGroup.rotation.x = Math.PI * 0.5;
+
+    const sgStock = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.064, 0.105, 0.24)), gunWoodMat);
+    sgStock.position.set(0, -0.02, -0.17);
+    const sgReceiver = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.078, 0.105, 0.22)), gunMat);
+    sgReceiver.position.set(0, 0.01, 0.02);
+    const sgBarrelGeo = addGeo(new THREE.CylinderGeometry(0.026, 0.028, 0.38, 6));
+    sgBarrelGeo.rotateX(Math.PI * 0.5);
+    const sgBarrel = new THREE.Mesh(sgBarrelGeo, gunMetalMat);
+    sgBarrel.position.set(0, 0.036, 0.29);
+    const sgPump = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.074, 0.072, 0.21)), gunWoodMat);
+    sgPump.position.set(0, -0.018, 0.24);
+    this.pistolMuzzleAnchor.name = 'muzzleAnchor';
+    this.pistolMuzzleAnchor.position.set(0, 0.036, 0.49);
+    this.pistolEjectAnchor.name = 'ejectAnchor';
+    this.pistolEjectAnchor.position.set(-0.048, 0.03, 0.04);
+    this.pistolGroup.add(
+      sgStock,
+      sgReceiver,
+      sgBarrel,
+      sgPump,
+      this.pistolMuzzleAnchor,
+      this.pistolEjectAnchor
+    );
+
+    this.rifleGroup.position.set(0.05, -0.14, 0.07);
+    this.rifleGroup.rotation.x = Math.PI * 0.5;
+    this.rifleGroup.visible = false;
+
+    const rfStock = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.062, 0.115, 0.25)), gunMat);
+    rfStock.position.set(0, -0.015, -0.19);
+    const rfReceiver = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.082, 0.11, 0.28)), gunMat);
+    rfReceiver.position.set(0, 0.015, 0.04);
+    const rfHandguard = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.072, 0.082, 0.25)), gunMetalMat);
+    rfHandguard.position.set(0, 0.015, 0.28);
+    const rfBarrelGeo = addGeo(new THREE.CylinderGeometry(0.021, 0.024, 0.36, 6));
+    rfBarrelGeo.rotateX(Math.PI * 0.5);
+    const rfBarrel = new THREE.Mesh(rfBarrelGeo, gunMetalMat);
+    rfBarrel.position.set(0, 0.028, 0.52);
+    const rfMag = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.05, 0.17, 0.082)), gunMat);
+    rfMag.position.set(0, -0.1, 0.13);
+    rfMag.rotation.x = 0.22;
+    const rfOptic = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.044, 0.044, 0.12)), gunMetalMat);
+    rfOptic.position.set(0, 0.088, 0.03);
+    this.rifleMuzzleAnchor.name = 'muzzleAnchor';
+    this.rifleMuzzleAnchor.position.set(0, 0.028, 0.71);
+    this.rifleEjectAnchor.name = 'ejectAnchor';
+    this.rifleEjectAnchor.position.set(-0.052, 0.03, 0.07);
+    this.rifleGroup.add(
+      rfStock,
+      rfReceiver,
+      rfHandguard,
+      rfBarrel,
+      rfMag,
+      rfOptic,
+      this.rifleMuzzleAnchor,
+      this.rifleEjectAnchor
+    );
+
+    const flashGeo = addGeo(new THREE.OctahedronGeometry(0.15, 0));
+    this.pistolFlashMesh = new THREE.Mesh(flashGeo, flashMat);
+    this.pistolFlashMesh.position.set(0, 0, 0.06);
+    this.pistolFlashMesh.visible = false;
+    this.pistolMuzzleAnchor.add(this.pistolFlashMesh);
+
+    this.rifleFlashMesh = new THREE.Mesh(flashGeo, flashMat);
+    this.rifleFlashMesh.position.set(0, 0, 0.07);
+    this.rifleFlashMesh.visible = false;
+    this.rifleMuzzleAnchor.add(this.rifleFlashMesh);
+
+    this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
+
+    this.root.position.set(this.x, 0, this.z);
+    this.applyVisualPose(0);
+    this.readActiveWeaponAnchors();
+  }
+
+  resetForNewMap(
+    spawnX: number,
+    spawnZ: number,
+    spawnYaw: number,
+    settings: GameSettings,
+    clearRun = false
+  ): void {
+    this.x = spawnX;
+    this.z = spawnZ;
+    this.vx = 0;
+    this.vz = 0;
+    this.hp = this.maxHp;
+    this.contestedHp = 0;
+    this.contestedDecayDelay = 0;
+    this.legYaw = spawnYaw;
+    this.torsoYaw = spawnYaw;
+    this.aimYaw = spawnYaw;
+    if (clearRun) {
+      this.runEchoes = {};
+    }
+    this.weaponProg.pistol.heat = 0;
+    this.weaponProg.pistol.overheated = false;
+    this.weaponProg.rifle.heat = 0;
+    this.weaponProg.rifle.overheated = false;
+    this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+    this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    this.fireCooldown = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    this.burstWeapon = 'pistol';
+    this.firingMoveTimer = 0;
+    this.suppression = 0;
+    this.suppressionHoldTimer = 0;
+    this.inCoverForSuppression = false;
+    this.muzzleFlashTimer = 0;
+    this.barrelSmokeTimer = 0;
+    this.recoilKickArm = 0;
+    this.cryoCharges = this.maxCryoCharges;
+    this.cryoRechargeTimer = 0;
+    this.cryoThrowCooldown = 0;
+    this.fragKillProgress = 0;
+    this.shoveCooldownTimer = 0;
+    this.shoveAnimTimer = 0;
+    this.empoweredShotTimer = 0;
+    this.perfectDodgeTriggeredThisDash = false;
+    this.momentumKills = 0;
+    this.momentumDecayTimer = 0;
+    this.momentumTimer = 0;
+    this.hitFlinchX = 0;
+    this.hitFlinchZ = 0;
+    this.hitFlinchTimer = 0;
+    this.moveLeanFwd = 0;
+    this.moveLeanSide = 0;
+    this.lastBreathScale = 0;
+    this.executionPhase = 'none';
+    this.executionProgress = 0;
+    this.manualCrouch = false;
+    this.inAutoCover = false;
+    this.peekAmount = 0;
+    this.dashTimer = 0;
+    this.dashCooldownTimer = 0;
+    this.dashIframeTimer = 0;
+    this.dashBufferTimer = 0;
+    this.autoReloadTimer = 0;
+    this.ownLowCoverIds.clear();
+    this.root.position.set(this.x, 0, this.z);
+    this.applyVisualPose(0);
+    this.readActiveWeaponAnchors();
+  }
+
+  isEchoCompatible(weaponId: WeaponId, echo: WeaponEchoDef): boolean {
+    return weaponId === 'pistol'
+      ? echo.category === 'short_range'
+      : echo.category === 'long_range';
+  }
+
+  addRunEcho(echoId: string, count = 1): void {
+    const norm = normalizeEchoBaseId(echoId);
+    if (!getLiveEchoById(norm) || count <= 0) return;
+    this.runEchoes[norm] = (this.runEchoes[norm] ?? 0) + Math.floor(count);
+  }
+
+  getRunEchoTotal(): number {
+    return countEchoStackTotal(this.runEchoes);
+  }
+
+  getVaultEchoTotal(): number {
+    return countEchoStackTotal(this.vaultEchoes);
+  }
+
+  bankRunEchoesToVault(): number {
+    let banked = 0;
+    for (const [id, rawCount] of Object.entries(this.runEchoes)) {
+      const qty = Math.floor(rawCount);
+      if (qty <= 0) continue;
+      const norm = normalizeEchoBaseId(id);
+      if (!getLiveEchoById(norm)) continue;
+      this.vaultEchoes[norm] = (this.vaultEchoes[norm] ?? 0) + qty;
+      banked += qty;
+    }
+    this.runEchoes = {};
+    return banked;
+  }
+
+  clearRunEchoes(): void {
+    this.runEchoes = {};
+  }
+
+  equipEchoFromSource(
+    weaponId: WeaponId,
+    echoId: string,
+    source: 'run' | 'vault',
+    settings?: GameSettings
+  ): boolean {
+    const norm = normalizeEchoBaseId(echoId);
+    const map = source === 'vault' ? this.vaultEchoes : this.runEchoes;
+    const count = Math.floor(map[norm] ?? 0);
+    if (count <= 0) return false;
+
+    const live = getLiveEchoById(norm);
+    if (!live || !this.isEchoCompatible(weaponId, live)) return false;
+
+    const prog = this.weaponProg[weaponId];
+    const emptySlot = prog.slots[0] === null ? 0 : prog.slots[1] === null ? 1 : -1;
+    if (emptySlot === -1) return false;
+
+    if (count <= 1) {
+      delete map[norm];
+    } else {
+      map[norm] = count - 1;
+    }
+    prog.slots[emptySlot] = { ...live };
+
+    if (settings) {
+      this.ammo[weaponId] = Math.min(this.ammo[weaponId], this.getEffectiveMagSize(weaponId, settings));
+    }
+    return true;
+  }
+
+  exportSaveData(): PlayerSaveData {
+    const cleanVault: EchoStackMap = {};
+    for (const [k, v] of Object.entries(this.vaultEchoes)) {
+      const qty = Math.floor(v);
+      const norm = normalizeEchoBaseId(k);
+      if (qty > 0 && getLiveEchoById(norm)) {
+        cleanVault[norm] = (cleanVault[norm] ?? 0) + qty;
+      }
+    }
+
+    const serializeWeapon = (wid: WeaponId): SerializedWeaponProg => {
+      const prog = this.weaponProg[wid];
+      return {
+        slotIds: [
+          prog.slots[0] ? normalizeEchoBaseId(prog.slots[0].id) : null,
+          prog.slots[1] ? normalizeEchoBaseId(prog.slots[1].id) : null
+        ],
+        scarIds: prog.scars.map((s) => normalizeEchoBaseId(s.id)),
+        evolutions: prog.evolutions,
+        resonanceLevel: this.getLiveResonanceLevel(wid)
+      };
+    };
+
+    return {
+      version: 1,
+      vaultEchoes: cleanVault,
+      weaponProg: {
+        pistol: serializeWeapon('pistol'),
+        rifle: serializeWeapon('rifle')
+      }
+    };
+  }
+
+  importSaveData(data: PlayerSaveData, settings: GameSettings): void {
+    const cleanVault: EchoStackMap = {};
+    for (const [k, v] of Object.entries(data.vaultEchoes)) {
+      const qty = Math.floor(v);
+      const norm = normalizeEchoBaseId(k);
+      if (qty > 0 && getLiveEchoById(norm)) {
+        cleanVault[norm] = (cleanVault[norm] ?? 0) + qty;
+      }
+    }
+    this.vaultEchoes = cleanVault;
+
+    for (let wi = 0; wi < WEAPON_IDS.length; wi++) {
+      const wid = WEAPON_IDS[wi];
+      const src = data.weaponProg[wid];
+      const nextProg = createInitialWeaponProgression();
+      if (src) {
+        for (let si = 0; si < 2; si++) {
+          const sid = src.slotIds[si];
+          if (sid) {
+            const live = getLiveEchoById(sid);
+            if (live) {
+              nextProg.slots[si] = { ...live };
+            }
+          }
+        }
+        for (let k = 0; k < src.scarIds.length; k++) {
+          const live = getLiveEchoById(src.scarIds[k]);
+          if (live) {
+            nextProg.scars.push(createScarFromEcho(live, this.scarConfig.scarStrengthMul));
+          }
+        }
+        nextProg.evolutions = Math.max(0, Math.floor(src.evolutions));
+      }
+      this.weaponProg[wid] = nextProg;
+      this.getLiveResonanceLevel(wid);
+      this.ammo[wid] = this.getEffectiveMagSize(wid, settings);
+    }
+  }
+
+  resetAllProgression(settings: GameSettings): void {
+    this.runEchoes = {};
+    this.vaultEchoes = {};
+    this.weaponProg.pistol = createInitialWeaponProgression();
+    this.weaponProg.rifle = createInitialWeaponProgression();
+    this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+    this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+  }
+
+  getLiveResonanceLevel(weaponId: WeaponId): number {
+    const prog = this.weaponProg[weaponId];
+    const perRes = Math.max(1, Math.round(this.scarConfig.evolutionsPerResonance));
+    prog.resonanceLevel = Math.floor(prog.evolutions / perRes);
+    return prog.resonanceLevel;
+  }
+
+  syncAmmoCaps(settings: GameSettings): void {
+    this.ammo.pistol = Math.min(this.ammo.pistol, this.getEffectiveMagSize('pistol', settings));
+    this.ammo.rifle = Math.min(this.ammo.rifle, this.getEffectiveMagSize('rifle', settings));
+  }
+
+  getWeaponSynergy(weaponId: WeaponId): WeaponSynergyInfo {
+    const slots = this.weaponProg[weaponId].slots;
+    const s0 = slots[0];
+    const s1 = slots[1];
+    if (s0 && s1) {
+      if (s0.category === 'long_range' && s1.category === 'long_range') {
+        const dmgMul = this.scarConfig.synergyLongDamageMul;
+        const sprMul = this.scarConfig.synergyLongSpreadMul;
+        const dmgPct = Math.round((dmgMul - 1) * 100);
+        const sprPct = Math.round((sprMul - 1) * 100);
+        return {
+          kind: 'long_range',
+          name: 'Long-Range Synergy',
+          summary: `${dmgPct >= 0 ? '+' : ''}${dmgPct}% DMG · ${sprPct >= 0 ? '+' : ''}${sprPct}% Spread · +25% Cooling`,
+          damageMul: dmgMul,
+          spreadMul: sprMul,
+          knockbackMul: 1,
+          reloadMul: 1,
+          fireIntervalMul: 1,
+          coolRateMul: 1.25
+        };
+      }
+      if (s0.category === 'short_range' && s1.category === 'short_range') {
+        const kbMul = this.scarConfig.synergyShortKnockbackMul;
+        const dmgMul = this.scarConfig.synergyShortDamageMul;
+        const kbPct = Math.round((kbMul - 1) * 100);
+        const dmgPct = Math.round((dmgMul - 1) * 100);
+        return {
+          kind: 'short_range',
+          name: 'Short-Range Synergy',
+          summary: `${kbPct >= 0 ? '+' : ''}${kbPct}% Knockback · ${dmgPct >= 0 ? '+' : ''}${dmgPct}% DMG · +25% Cooling`,
+          damageMul: dmgMul,
+          spreadMul: 1,
+          knockbackMul: kbMul,
+          reloadMul: 1,
+          fireIntervalMul: 1,
+          coolRateMul: 1.25
+        };
+      }
+      const relMul = this.scarConfig.synergyHybridReloadMul;
+      const relPct = Math.round((relMul - 1) * 100);
+      return {
+        kind: 'hybrid',
+        name: 'Hybrid Synergy',
+        summary: `${relPct >= 0 ? '+' : ''}${relPct}% Reload · -8% Fire Interval`,
+        damageMul: 1,
+        spreadMul: 1,
+        knockbackMul: 1,
+        reloadMul: relMul,
+        fireIntervalMul: 0.92,
+        coolRateMul: 1
+      };
+    }
+    return {
+      kind: 'none',
+      name: '',
+      summary: 'Fill 2 slots for Synergy',
+      damageMul: 1,
+      spreadMul: 1,
+      knockbackMul: 1,
+      reloadMul: 1,
+      fireIntervalMul: 1,
+      coolRateMul: 1
+    };
+  }
+
+  getEffectiveWeaponMods(weaponId: WeaponId): EffectiveWeaponMods {
+    const prog = this.weaponProg[weaponId];
+    let spreadMul = 1;
+    let burstCount = 1;
+    let magMul = 1;
+    let reloadMul = 1;
+    let damageMul = 1;
+    let fireIntervalMul = 1;
+    let heatPerShot = 0;
+    let rangeMul = 1;
+    let knockbackMul = 1;
+
+    const applyEcho = (e: WeaponEchoDef): void => {
+      spreadMul *= e.spreadMul;
+      if (e.burstCount > 1) burstCount *= Math.round(e.burstCount);
+      magMul *= e.magMul;
+      reloadMul *= e.reloadMul;
+      damageMul *= e.damageMul;
+      fireIntervalMul *= e.fireIntervalMul;
+      heatPerShot += e.heatPerShot;
+      rangeMul *= e.rangeMul;
+      knockbackMul *= e.knockbackMul;
+    };
+
+    const strength = Math.max(0.05, this.scarConfig.scarStrengthMul);
+    const applyScar = (base: WeaponEchoDef): void => {
+      spreadMul *= Math.max(0.05, 1 + (base.spreadMul - 1) * strength);
+      if (base.burstCount > 1) burstCount += Math.round(base.burstCount) - 1;
+      magMul *= Math.max(0.05, 1 + (base.magMul - 1) * strength);
+      reloadMul *= Math.max(0.05, 1 + (base.reloadMul - 1) * strength);
+      damageMul *= Math.max(0.05, 1 + (base.damageMul - 1) * strength);
+      fireIntervalMul *= Math.max(0.05, 1 + (base.fireIntervalMul - 1) * strength);
+      heatPerShot += base.heatPerShot * strength;
+      rangeMul *= Math.max(0.05, 1 + (base.rangeMul - 1) * strength);
+      knockbackMul *= Math.max(0.05, 1 + (base.knockbackMul - 1) * strength);
+    };
+
+    if (prog.slots[0]) applyEcho(getLiveEchoById(prog.slots[0].id) ?? prog.slots[0]);
+    if (prog.slots[1]) applyEcho(getLiveEchoById(prog.slots[1].id) ?? prog.slots[1]);
+    for (let i = 0; i < prog.scars.length; i++) {
+      const sc = prog.scars[i];
+      applyScar(getLiveEchoById(sc.id) ?? sc);
+    }
+
+    const synergy = this.getWeaponSynergy(weaponId);
+    damageMul *= synergy.damageMul;
+    spreadMul *= synergy.spreadMul;
+    knockbackMul *= synergy.knockbackMul;
+    reloadMul *= synergy.reloadMul;
+    fireIntervalMul *= synergy.fireIntervalMul;
+
+    const res = this.getLiveResonanceLevel(weaponId);
+    if (res > 0) {
+      damageMul *= 1 + res * this.scarConfig.resonanceDamageBonus;
+      const resFactor = Math.max(0.2, 1 - res * this.scarConfig.resonanceReloadBonus);
+      reloadMul *= resFactor;
+      heatPerShot *= resFactor;
+    }
+
+    return {
+      spreadMul: Math.max(0.08, Math.min(4.0, spreadMul)),
+      burstCount: Math.max(1, Math.min(8, Math.round(burstCount))),
+      magMul: Math.max(0.5, Math.min(12.0, magMul)),
+      reloadMul: Math.max(0.15, Math.min(6.0, reloadMul)),
+      damageMul: Math.max(0.3, Math.min(20.0, damageMul)),
+      fireIntervalMul: Math.max(0.15, Math.min(4.0, fireIntervalMul)),
+      heatPerShot: Math.max(0, heatPerShot),
+      rangeMul: Math.max(0.4, Math.min(4.0, rangeMul)),
+      knockbackMul: Math.max(0.2, Math.min(10.0, knockbackMul)),
+      coolRateMul: synergy.coolRateMul,
+      synergy
+    };
+  }
+
+  getEffectiveMagSize(weaponId: WeaponId, settings: GameSettings): number {
+    const base = weaponId === 'pistol' ? settings.pistolMagSize : settings.rifleMagSize;
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return Math.max(1, Math.round(base * mods.magMul));
+  }
+
+  getEffectiveReloadTime(weaponId: WeaponId, settings: GameSettings): number {
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return Math.max(0.35, settings.reloadTime * mods.reloadMul);
+  }
+
+  getEffectiveRange(weaponId: WeaponId, settings: GameSettings): number {
+    const base =
+      weaponId === 'pistol'
+        ? Math.max(6.0, settings.shotgunEffectiveRange)
+        : Math.max(12.0, settings.rifleEffectiveRange);
+    const mods = this.getEffectiveWeaponMods(weaponId);
+    return base * mods.rangeMul;
+  }
+
+  evolveWeapon(weaponId: WeaponId, settings: GameSettings): WeaponEchoDef | null {
+    const prog = this.weaponProg[weaponId];
+    const s0 = prog.slots[0];
+    const s1 = prog.slots[1];
+    if (!s0 || !s1 || prog.scars.length >= MAX_WEAPON_SCARS) return null;
+
+    const chosen = Math.random() < 0.5 ? s0 : s1;
+    const scar = createScarFromEcho(chosen, this.scarConfig.scarStrengthMul);
+    prog.scars.push(scar);
+    prog.slots = [null, null];
+    prog.evolutions++;
+    this.getLiveResonanceLevel(weaponId);
+
+    this.ammo[weaponId] = this.getEffectiveMagSize(weaponId, settings);
+    if (this.weapon === weaponId) {
+      this.reloading = false;
+      this.reloadTimer = 0;
+      this.reloadLower = 0;
+      this.burstRemaining = 0;
+      this.burstDelayTimer = 0;
+    }
+    return scar;
+  }
+
+  isInvulnerable(): boolean {
+    return this.dashIframeTimer > 0 || this.executionPhase !== 'none';
+  }
+
+  isMomentumActive(): boolean {
+    return this.momentumTimer > 0;
+  }
+
+  addMomentumKills(count: number): void {
+    if (count <= 0) return;
+    this.momentumKills += count;
+    this.momentumDecayTimer = 4.0;
+    if (this.momentumKills >= 3 || this.momentumTimer > 0) {
+      this.momentumTimer = 4.5;
+    }
+  }
+
+  recordKills(count: number): void {
+    if (count <= 0) return;
+    this.addMomentumKills(count);
+    if (this.cryoCharges < this.maxCryoCharges) {
+      this.fragKillProgress += count;
+      while (this.fragKillProgress >= 6 && this.cryoCharges < this.maxCryoCharges) {
+        this.fragKillProgress -= 6;
+        this.cryoCharges++;
+      }
+      if (this.cryoCharges >= this.maxCryoCharges) {
+        this.fragKillProgress = 0;
+      }
+    }
+  }
+
+  grantFinisherFragCharge(): void {
+    this.addMomentumKills(1);
+    if (this.cryoCharges < this.maxCryoCharges) {
+      this.cryoCharges++;
+      if (this.cryoCharges >= this.maxCryoCharges) {
+        this.fragKillProgress = 0;
+      }
+    }
+  }
+
+  triggerPerfectDodge(): boolean {
+    if (!this.isInvulnerable() || this.perfectDodgeTriggeredThisDash || this.executionPhase !== 'none') {
+      return false;
+    }
+    this.perfectDodgeTriggeredThisDash = true;
+    this.dashCooldownTimer *= 0.5;
+    this.empoweredShotTimer = 2.2;
+    return true;
+  }
+
+  recoverContestedHealth(dealtDamage: number): void {
+    if (this.contestedHp > 0 && dealtDamage > 0) {
+      const heal = Math.min(this.contestedHp, dealtDamage * 0.30);
+      this.hp = Math.min(this.maxHp, this.hp + heal);
+      this.contestedHp -= heal;
+    }
+  }
+
+  addSuppression(amount: number): void {
+    if (amount <= 0) return;
+    this.suppression = Math.min(100, this.suppression + amount);
+    this.suppressionHoldTimer = 0.9;
+  }
+
+  triggerHitFlinch(dirX: number, dirZ: number): void {
+    const len = Math.hypot(dirX, dirZ);
+    this.hitFlinchX = len > 0.001 ? dirX / len : -Math.sin(this.torsoYaw);
+    this.hitFlinchZ = len > 0.001 ? dirZ / len : -Math.cos(this.torsoYaw);
+    this.hitFlinchTimer = 0.22;
+  }
+
+  refillActiveMagazine(settings: GameSettings): void {
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
+    this.ammo[this.weapon] = maxMag;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    this.fireCooldown = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    this.recoilKickArm = 0;
+    this.shoveAnimTimer = 0;
+    this.firingMoveTimer = 0;
+    this.dashTimer = 0;
+    this.vx = 0;
+    this.vz = 0;
+  }
+
+  applyKnockback(dirX: number, dirZ: number, strength: number, spatialHash: SpatialHash): void {
+    this.vx += dirX * strength;
+    this.vz += dirZ * strength;
+    const pushDist = strength * 0.075;
+    spatialHash.resolveCircleMove(
+      this.x,
+      this.z,
+      this.x + dirX * pushDist,
+      this.z + dirZ * pushDist,
+      0.46,
+      this.knockbackOut
+    );
+    this.x = this.knockbackOut.x;
+    this.z = this.knockbackOut.z;
+    this.root.position.set(this.x, 0, this.z);
+  }
+
+  /**
+   * Sharp, grounded directional Dash in current WASD direction (or aim direction if standing still).
+   * Brief ~0.25s i-frame window, crisp foot dust puff.
+   */
+  triggerDash(moveX: number, moveZ: number, settings: GameSettings, fx: FxPoolManager): boolean {
+    if (this.dashCooldownTimer > 0 || this.dashTimer > 0) {
+      this.dashBufferTimer = 0.16;
+      return false;
+    }
+    this.dashBufferTimer = 0;
+    sfx.playDash();
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 0.01) {
+      this.dashDirX = moveX / len;
+      this.dashDirZ = moveZ / len;
+    } else {
+      this.dashDirX = Math.sin(this.aimYaw);
+      this.dashDirZ = Math.cos(this.aimYaw);
+    }
+    this.dashTimer = this.dashDuration;
+    this.dashIframeTimer = 0.25;
+    this.perfectDodgeTriggeredThisDash = false;
+    this.dashCooldownTimer = Math.max(0.8, Math.min(30, settings.dashCooldown));
+    this.dashDustAccum = 0;
+    this.suppression = 0;
+    this.suppressionHoldTimer = 0;
+    this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
+
+    // Immediately cancel weapon recovery/lowering; preserve reload or finish >= 75%
+    this.recoilKickArm = 0;
+    this.shoveAnimTimer = 0;
+    this.fireCooldown = Math.min(this.fireCooldown, this.dashDuration);
+    if (this.reloading) {
+      const reloadProgress = 1 - this.reloadTimer / Math.max(0.01, this.reloadDuration);
+      if (reloadProgress >= 0.75) {
+        const maxMag = this.getEffectiveMagSize(this.weapon, settings);
+        this.ammo[this.weapon] = maxMag;
+        this.reloading = false;
+        this.reloadTimer = 0;
+        this.reloadLower = 0;
+        this.fireCooldown = 0;
+      }
+    } else {
+      this.reloadLower = 0;
+    }
+
+    for (let i = 0; i < 4; i++) {
+      fx.spawnSmoke(
+        this.x + (Math.random() - 0.5) * 0.35,
+        0.16,
+        this.z + (Math.random() - 0.5) * 0.35,
+        -this.dashDirX * (1.8 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.9,
+        0.45 + Math.random() * 0.35,
+        -this.dashDirZ * (1.8 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.9,
+        0.24 + Math.random() * 0.12,
+        0xc4c9cd,
+        0.38,
+        1.15
+      );
+    }
+    fx.spawnChipBurst(this.x, 0.12, this.z, -this.dashDirX, -this.dashDirZ, 6, 0xbec4c8, 0.75);
+    return true;
+  }
+
+  triggerShove(
+    enemies: EnemyManager,
+    spatialHash: SpatialHash,
+    fx: FxPoolManager,
+    renderer: PixelRenderer,
+    settings: GameSettings,
+    feedback?: CombatFeedback
+  ): boolean {
+    if (this.shoveCooldownTimer > 0) return false;
+    sfx.playShove();
+    this.shoveCooldownTimer = 1.0;
+    this.shoveAnimTimer = 0.24;
+    this.recoilKickArm = 0;
+    this.reloadLower = 0;
+    this.firingMoveTimer = 0;
+
+    const aimDirX = Math.sin(this.torsoYaw);
+    const aimDirZ = Math.cos(this.torsoYaw);
+    renderer.addDirectionalKick(aimDirX, aimDirZ, 0.26 * settings.cameraKickback);
+
+    fx.spawnChipBurst(
+      this.x + aimDirX * 1.0,
+      1.05,
+      this.z + aimDirZ * 1.0,
+      aimDirX,
+      aimDirZ,
+      7,
+      0xcfd6db,
+      1.1
+    );
+    fx.spawnSmoke(
+      this.x + aimDirX * 1.05,
+      0.95,
+      this.z + aimDirZ * 1.05,
+      aimDirX * 2.2,
+      0.35,
+      aimDirZ * 2.2,
+      0.34,
+      0xc2c9ce,
+      0.38,
+      1.2
+    );
+
+    const res = enemies.applyShoveCone(
+      this.x,
+      this.z,
+      aimDirX,
+      aimDirZ,
+      spatialHash,
+      fx,
+      settings
+    );
+    if (res.dealtDamage > 0) {
+      this.recoverContestedHealth(res.dealtDamage);
+    }
+    if (res.hitCount > 0) {
+      feedback?.onHitMarker?.(res.killCount > 0 ? 'kill' : 'normal');
+    }
+    if (res.killCount > 0) {
+      this.recordKills(res.killCount);
+      feedback?.onKill?.(res.killCount, res.eliteKillCount > 0);
+    }
+    if (res.killCount >= 2 || res.brokeArmorOrShield) {
+      feedback?.onHitstop?.(0.03);
+    }
+    return true;
+  }
+
+  switchWeapon(next: WeaponId): void {
+    if (this.weapon === next) return;
+    this.weapon = next;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    const nextMods = this.getEffectiveWeaponMods(next);
+    const effectiveBaseSpread = WEAPON_SPECS[next].baseSpread * nextMods.spreadMul;
+    if (this.momentumTimer > 0) {
+      this.reloadLower = 0;
+      this.fireCooldown = 0;
+      this.currentSpread = effectiveBaseSpread;
+    } else {
+      this.reloadLower = 0.35;
+      this.currentSpread = Math.max(this.currentSpread, effectiveBaseSpread * 1.8);
+    }
+    this.pistolGroup.visible = next === 'pistol';
+    this.rifleGroup.visible = next === 'rifle';
+    this.pistolFlashMesh.visible = false;
+    this.rifleFlashMesh.visible = false;
+  }
+
+  startReload(settings: GameSettings, fx: FxPoolManager): void {
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
+    if (this.reloading || this.ammo[this.weapon] >= maxMag) return;
+    this.reloading = true;
+    this.burstRemaining = 0;
+    this.burstDelayTimer = 0;
+    this.reloadDuration = this.getEffectiveReloadTime(this.weapon, settings);
+    this.reloadTimer = this.reloadDuration;
+    sfx.playReload();
+    this.readActiveWeaponAnchors();
+    fx.spawnDroppedMagazine(
+      this.tmpEjectPos.x,
+      this.tmpEjectPos.y - 0.08,
+      this.tmpEjectPos.z,
+      this.weapon,
+      this.torsoYaw
+    );
+  }
+
+  throwCryoGrenade(targetX: number, targetZ: number, fx: FxPoolManager): void {
+    if (this.cryoCharges <= 0 || this.cryoThrowCooldown > 0) return;
+    const dx = targetX - this.x;
+    const dz = targetZ - this.z;
+    const dist = Math.hypot(dx, dz);
+    const maxRange = 20.0;
+    let tx = targetX;
+    let tz = targetZ;
+    if (dist > maxRange) {
+      tx = this.x + (dx / dist) * maxRange;
+      tz = this.z + (dz / dist) * maxRange;
+    }
+    this.cryoCharges--;
+    this.cryoThrowCooldown = 0.65;
+    fx.launchCryoGrenade(this.x, 1.35, this.z, tx, tz);
+  }
+
+  update(
+    dt: number,
+    input: {
+      moveX: number;
+      moveZ: number;
+      firing: boolean;
+      aimWorldX: number;
+      aimWorldZ: number;
+    },
+    settings: GameSettings,
+    world: BuiltWorld,
+    spatialHash: SpatialHash,
+    enemies: EnemyManager,
+    fx: FxPoolManager,
+    renderer: PixelRenderer,
+    feedback?: CombatFeedback,
+    isSafeHub = false
+  ): void {
+    const spec = WEAPON_SPECS[this.weapon];
+    const activeMods = this.getEffectiveWeaponMods(this.weapon);
+    const activeProg = this.weaponProg[this.weapon];
+    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
+    const wantsFiring = !isSafeHub && input.firing;
+
+    // Clamp ammo if slider or progression changed mag size
+    if (this.ammo[this.weapon] > maxMag) {
+      this.ammo[this.weapon] = maxMag;
+    }
+
+    // Passive heat cooling independently for both weapons using live ScarTuningConfig rates
+    for (let wi = 0; wi < WEAPON_IDS.length; wi++) {
+      const prog = this.weaponProg[WEAPON_IDS[wi]];
+      if (prog.heat > 0 || prog.overheated) {
+        const s0 = prog.slots[0];
+        const s1 = prog.slots[1];
+        const coolRateMul = s0 && s1 && s0.category === s1.category ? 1.25 : 1.0;
+        const baseCool = prog.overheated ? this.scarConfig.overheatCoolRate : this.scarConfig.heatCoolRate;
+        const coolPerSec = Math.max(1, baseCool) * coolRateMul;
+        prog.heat = Math.max(0, prog.heat - coolPerSec * dt);
+        if (prog.overheated && prog.heat <= 0) {
+          prog.overheated = false;
+        }
+      }
+    }
+
+    // Cooldowns & timers (Frag recharges strictly via kills/finishers)
+    this.cryoThrowCooldown = Math.max(0, this.cryoThrowCooldown - dt);
+    this.shoveCooldownTimer = Math.max(0, this.shoveCooldownTimer - dt);
+    this.shoveAnimTimer = Math.max(0, this.shoveAnimTimer - dt);
+    this.empoweredShotTimer = Math.max(0, this.empoweredShotTimer - dt);
+    if (this.momentumTimer > 0) {
+      this.momentumTimer = Math.max(0, this.momentumTimer - dt);
+    }
+    if (this.momentumDecayTimer > 0) {
+      this.momentumDecayTimer -= dt;
+      if (this.momentumDecayTimer <= 0) {
+        this.momentumDecayTimer = 0;
+        this.momentumKills = 0;
+      }
+    }
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
+    this.dashIframeTimer = Math.max(0, this.dashIframeTimer - dt);
+    if (this.dashBufferTimer > 0) {
+      this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
+      if (this.dashCooldownTimer <= 0 && this.dashTimer <= 0) {
+        this.triggerDash(input.moveX, input.moveZ, settings, fx);
+      }
+    }
+    if (this.autoReloadTimer > 0) {
+      this.autoReloadTimer = Math.max(0, this.autoReloadTimer - dt);
+      if (this.autoReloadTimer <= 0 && !this.reloading && this.ammo[this.weapon] <= 0 && !isSafeHub) {
+        this.startReload(settings, fx);
+      }
+    }
+    this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
+    if (wantsFiring) {
+      this.firingMoveTimer = 0.32;
+    } else {
+      this.firingMoveTimer = Math.max(0, this.firingMoveTimer - dt);
+    }
+    if (this.contestedDecayDelay > 0) {
+      this.contestedDecayDelay = Math.max(0, this.contestedDecayDelay - dt);
+    } else if (this.contestedHp > 0) {
+      this.contestedHp = Math.max(0, this.contestedHp - 24 * dt);
+    }
+
+    // 1. Snappy mouse aim tracking
+    const toAimX = input.aimWorldX - this.x;
+    const toAimZ = input.aimWorldZ - this.z;
+    if (toAimX * toAimX + toAimZ * toAimZ > 0.02) {
+      this.aimYaw = Math.atan2(toAimX, toAimZ);
+    }
+
+    const turnSpeed =
+      this.weapon === 'pistol' ? settings.pistolTurnSpeed : settings.rifleTurnSpeed;
+    const yawErr = wrapAngle(this.aimYaw - this.torsoYaw);
+    const maxTurnStep = turnSpeed * dt;
+    let actualTurnRate = 0;
+    if (Math.abs(yawErr) <= maxTurnStep) {
+      actualTurnRate = Math.abs(yawErr) / Math.max(dt, 0.001);
+      this.torsoYaw = this.aimYaw;
+    } else {
+      actualTurnRate = turnSpeed;
+      this.torsoYaw = wrapAngle(this.torsoYaw + Math.sign(yawErr) * maxTurnStep);
+    }
+
+    // 2. Free movement: players crouch manually via C only (zero auto-cover slowdown)
+    this.inAutoCover = false;
+    this.peekAmount = 0;
+    const wantCrouch = this.dashTimer <= 0 && this.manualCrouch;
+    this.crouchAmount += ((wantCrouch ? 1 : 0) - this.crouchAmount) * Math.min(1, dt * 12);
+
+    if (this.crouchAmount < 0.5) {
+      spatialHash.collectAdjacentLowCoverIds(this.x, this.z, 1.65, this.ownLowCoverIds);
+    } else {
+      this.ownLowCoverIds.clear();
+    }
+
+    // 3. Movement with collision sliding (or crisp directional Dash burst)
+    let speed = 0;
+    if (this.dashTimer > 0) {
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      const frac = this.dashTimer / this.dashDuration;
+      const dashSpd = 12.5 + frac * 6.5;
+      this.vx = this.dashDirX * dashSpd;
+      this.vz = this.dashDirZ * dashSpd;
+      speed = dashSpd;
+
+      spatialHash.resolveCircleMove(
+        this.x,
+        this.z,
+        this.x + this.vx * dt,
+        this.z + this.vz * dt,
+        0.46,
+        this.moveOut
+      );
+      this.x = this.moveOut.x;
+      this.z = this.moveOut.z;
+      this.walkPhase += dt * speed * 2.2;
+      this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
+
+      this.dashDustAccum += dt;
+      if (this.dashDustAccum >= 0.055) {
+        this.dashDustAccum = 0;
+        fx.spawnSmoke(
+          this.x,
+          0.14,
+          this.z,
+          -this.dashDirX * 1.2 + (Math.random() - 0.5) * 0.5,
+          0.32,
+          -this.dashDirZ * 1.2 + (Math.random() - 0.5) * 0.5,
+          0.22,
+          0xc8cdd1,
+          0.32,
+          1.1
+        );
+      }
+    } else {
+      const inLen = Math.hypot(input.moveX, input.moveZ);
+      const nx = inLen > 0.01 ? input.moveX / inLen : 0;
+      const nz = inLen > 0.01 ? input.moveZ / inLen : 0;
+      const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
+      const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
+      const momentumMul = this.momentumTimer > 0 ? 1.15 : 1.0;
+      const firingMul = this.firingMoveTimer > 0 ? settings.firingSpeedMul : 1.0;
+      const maxSpd = settings.playerMoveSpeed * crouchMul * weaponMul * momentumMul * firingMul;
+
+      const targetVx = nx * maxSpd;
+      const targetVz = nz * maxSpd;
+      const accel = inLen > 0.01 ? 32.0 : 28.0;
+      this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
+      this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
+
+      speed = Math.hypot(this.vx, this.vz);
+      if (speed > 0.02) {
+        spatialHash.resolveCircleMove(
+          this.x,
+          this.z,
+          this.x + this.vx * dt,
+          this.z + this.vz * dt,
+          0.46,
+          this.moveOut
+        );
+        this.x = this.moveOut.x;
+        this.z = this.moveOut.z;
+        this.walkPhase += dt * speed * 2.8;
+
+        const moveYaw = Math.atan2(this.vx, this.vz);
+        const legErr = wrapAngle(moveYaw - this.legYaw);
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 10));
+      } else {
+        const legErr = wrapAngle(this.torsoYaw - this.legYaw);
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 6));
+      }
+    }
+
+    // 4. Reload handling (+35% faster under Combat Momentum)
+    if (this.reloading) {
+      const reloadRate = this.momentumTimer > 0 ? 1.35 : 1.0;
+      this.reloadTimer -= dt * reloadRate;
+      this.reloadLower += (1 - this.reloadLower) * Math.min(1, dt * 14);
+      if (this.reloadTimer <= 0) {
+        this.reloading = false;
+        this.reloadTimer = 0;
+        this.ammo[this.weapon] = maxMag;
+      }
+    } else {
+      this.reloadLower += (0 - this.reloadLower) * Math.min(1, dt * 12);
+    }
+
+    // 4b. Suppression hold & cover-accelerated decay (clear immediately in safe Hub)
+    if (isSafeHub) {
+      this.suppression = 0;
+      this.suppressionHoldTimer = 0;
+      this.inCoverForSuppression = false;
+    } else {
+      const nearbyCover = spatialHash.queryRadius(this.x, this.z, 1.45, this.coverQueryScratch);
+      let nearCover = false;
+      for (let i = 0; i < nearbyCover.length; i++) {
+        const c = nearbyCover[i];
+        if (c.disabled || c.heightType === 'boundary') continue;
+        const dx = this.x - c.x;
+        const dz = this.z - c.z;
+        const lx = Math.abs(dx * c.cos + dz * c.sin) - c.halfW;
+        const lz = Math.abs(-dx * c.sin + dz * c.cos) - c.halfD;
+        const ox = Math.max(0, lx);
+        const oz = Math.max(0, lz);
+        if (ox * ox + oz * oz <= 1.45 * 1.45) {
+          nearCover = true;
+          break;
+        }
+      }
+      const inCoverOrCrouched = nearCover || this.manualCrouch;
+      this.inCoverForSuppression = inCoverOrCrouched;
+      if (this.suppressionHoldTimer > 0) {
+        const holdRate = inCoverOrCrouched ? 2.0 : 1.0;
+        this.suppressionHoldTimer = Math.max(0, this.suppressionHoldTimer - dt * holdRate);
+      } else if (this.suppression > 0) {
+        const decayRate = inCoverOrCrouched ? 55.0 : 18.0;
+        this.suppression = Math.max(0, this.suppression - decayRate * dt);
+      }
+    }
+
+    // 5. Crisp Aim Settle (+ Suppression spread bloom & Echo spread modifiers)
+    const spreadMod = activeMods.spreadMul;
+    this.bloomSpread = Math.max(0, this.bloomSpread - dt * 0.14 * settings.aimSettleSpeed);
+    const crouchTighten = 1.0 - this.crouchAmount * 0.34;
+    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor * spreadMod;
+    const turnLagBloom =
+      Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor * spreadMod;
+    const suppSpread = 0;
+    const effectiveMaxSpread = spec.maxSpread * spreadMod;
+    const desiredSpread = Math.min(
+      effectiveMaxSpread,
+      spec.baseSpread * spreadMod * crouchTighten + moveBloom + turnLagBloom + this.bloomSpread + suppSpread
+    );
+
+    const settleTau = 0.115 / Math.max(0.35, settings.aimSettleSpeed);
+    const settleAlpha = 1 - Math.exp(-dt / settleTau);
+    this.currentSpread += (desiredSpread - this.currentSpread) * settleAlpha;
+
+    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+    this.recoilKickArm *= Math.max(0, 1 - dt * 18);
+
+    this.idleBreathPhase += dt * 2.3;
+    const relFwd = this.vx * Math.sin(this.torsoYaw) + this.vz * Math.cos(this.torsoYaw);
+    const relLeft = this.vx * Math.cos(this.torsoYaw) - this.vz * Math.sin(this.torsoYaw);
+    const targetLeanFwd = Math.max(-1, Math.min(1, relFwd / 5.5)) * 0.14;
+    const targetLeanSide = Math.max(-1, Math.min(1, -relLeft / 5.5)) * 0.12;
+    const leanAlpha = Math.min(1, dt * 11);
+    this.moveLeanFwd += (targetLeanFwd - this.moveLeanFwd) * leanAlpha;
+    this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;
+
+    // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
+    this.applyVisualPose(speed);
+
+    // 6. Firing Logic (with 2-round burst follow-up and per-weapon overheat lockout; disabled in safe Hub)
+    if (isSafeHub) {
+      this.burstRemaining = 0;
+      this.burstDelayTimer = 0;
+    } else {
+      if (this.burstRemaining > 0) {
+        if (
+          this.burstWeapon !== this.weapon ||
+          this.reloading ||
+          activeProg.overheated ||
+          this.ammo[this.weapon] <= 0
+        ) {
+          this.burstRemaining = 0;
+          this.burstDelayTimer = 0;
+        } else {
+          this.burstDelayTimer -= dt;
+          if (this.burstDelayTimer <= 0) {
+            this.burstRemaining--;
+            this.burstDelayTimer = this.burstRemaining > 0 ? 0.075 : 0;
+            const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+            this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, true);
+          }
+        }
+      }
+
+      if (wantsFiring && this.reloading && this.ammo[this.weapon] > 0) {
+        this.reloading = false;
+        this.reloadTimer = 0;
+        this.reloadLower = 0;
+      }
+
+      if (
+        wantsFiring &&
+        !this.reloading &&
+        !activeProg.overheated &&
+        this.fireCooldown <= 0 &&
+        this.burstRemaining <= 0
+      ) {
+        if (this.ammo[this.weapon] <= 0) {
+          this.startReload(settings, fx);
+        } else {
+          const aimDist = Math.hypot(input.aimWorldX - this.x, input.aimWorldZ - this.z);
+          this.fireShot(spec, settings, world, spatialHash, enemies, fx, renderer, aimDist, speed, feedback, false);
+        }
+      }
+    }
+
+    // 7. Barrel smoke wisps after shots (spawned directly from muzzleAnchor)
+    if (this.barrelSmokeTimer > 0) {
+      this.barrelSmokeTimer = Math.max(0, this.barrelSmokeTimer - dt);
+      this.barrelSmokeAccum += dt;
+      if (this.barrelSmokeAccum >= 0.09) {
+        this.barrelSmokeAccum = 0;
+        this.readActiveWeaponAnchors();
+        fx.spawnSmoke(
+          this.tmpMuzzlePos.x,
+          this.tmpMuzzlePos.y,
+          this.tmpMuzzlePos.z,
+          (Math.random() - 0.5) * 0.28,
+          0.55 + Math.random() * 0.25,
+          (Math.random() - 0.5) * 0.28,
+          0.14,
+          0xb4bec4,
+          0.72,
+          0.8
+        );
+      }
+    }
+
+    // 8. Cold breath puffs (outdoors only)
+    if (!isSafeHub) {
+      this.breathTimer -= dt;
+      if (this.breathTimer <= 0) {
+        this.breathTimer = 2.4 + Math.random() * 1.4;
+        const fxDir = Math.sin(this.torsoYaw);
+        const fzDir = Math.cos(this.torsoYaw);
+        fx.spawnSmoke(
+          this.x + fxDir * 0.26,
+          1.52 - this.crouchAmount * 0.34,
+          this.z + fzDir * 0.26,
+          fxDir * 0.5,
+          0.38,
+          fzDir * 0.5,
+          0.16,
+          0xcbe0ea,
+          0.68,
+          0.85
+        );
+      }
+    }
+  }
+
+  private readActiveWeaponAnchors(): void {
+    const weaponGroup = this.weapon === 'rifle' ? this.rifleGroup : this.pistolGroup;
+    const muzzleAnchor = this.weapon === 'rifle' ? this.rifleMuzzleAnchor : this.pistolMuzzleAnchor;
+    const ejectAnchor = this.weapon === 'rifle' ? this.rifleEjectAnchor : this.pistolEjectAnchor;
+
+    weaponGroup.updateWorldMatrix(true, true);
+
+    muzzleAnchor.getWorldPosition(this.tmpMuzzlePos);
+    muzzleAnchor.getWorldQuaternion(this.tmpQuat);
+    this.tmpBarrelFwd.set(0, 0, 1).applyQuaternion(this.tmpQuat);
+    this.tmpBarrelFwd.y = 0;
+    if (this.tmpBarrelFwd.lengthSq() > 1e-6) {
+      this.tmpBarrelFwd.normalize();
+    } else {
+      this.tmpBarrelFwd.set(Math.sin(this.torsoYaw), 0, Math.cos(this.torsoYaw));
+    }
+
+    ejectAnchor.getWorldPosition(this.tmpEjectPos);
+    ejectAnchor.getWorldQuaternion(this.tmpQuat);
+    this.tmpEjectDir.set(-1, 0, 0).applyQuaternion(this.tmpQuat);
+    this.tmpEjectDir.y = 0;
+    if (this.tmpEjectDir.lengthSq() > 1e-6) {
+      this.tmpEjectDir.normalize();
+    } else {
+      this.tmpEjectDir.set(-Math.cos(this.torsoYaw), 0, Math.sin(this.torsoYaw));
+    }
+
+    this.lastMuzzleWorld.x = this.tmpMuzzlePos.x;
+    this.lastMuzzleWorld.y = this.tmpMuzzlePos.y;
+    this.lastMuzzleWorld.z = this.tmpMuzzlePos.z;
+    this.lastEjectWorld.x = this.tmpEjectPos.x;
+    this.lastEjectWorld.y = this.tmpEjectPos.y;
+    this.lastEjectWorld.z = this.tmpEjectPos.z;
+  }
+
+  private updateWeaponArmAndFlash(): void {
+    const isRifle = this.weapon === 'rifle';
+    const recoil = this.recoilKickArm;
+    const breath = this.lastBreathScale;
+    const shoveSwing =
+      this.shoveAnimTimer > 0 ? Math.sin((this.shoveAnimTimer / 0.24) * Math.PI) : 0;
+
+    if (this.executionPhase === 'lunge') {
+      const p = this.executionProgress;
+      this.rightShoulderPivot.position.z = 0.01 - 0.05 * p;
+      this.rightShoulderPivot.rotation.x = -0.34 + 0.19 * p;
+      this.rightElbowPivot.rotation.x = -1.23 - 0.19 * p;
+
+      this.leftShoulderPivot.position.z = 0.04 - 0.08 * p;
+      this.leftShoulderPivot.rotation.set(-0.9 + 0.65 * p, -0.7 + 1.05 * p, 0);
+      this.leftElbowPivot.rotation.x = -0.72 - 0.63 * p;
+    } else if (this.executionPhase === 'strike') {
+      this.rightShoulderPivot.position.z = 0.11;
+      this.rightShoulderPivot.rotation.x = -0.85;
+      this.rightElbowPivot.rotation.x = -0.72;
+
+      this.leftShoulderPivot.position.z = 0.12;
+      this.leftShoulderPivot.rotation.set(-1.25, -0.35, 0);
+      this.leftElbowPivot.rotation.x = -0.45;
+    } else {
+      // Right arm: grip/stock stance + shoulder recoil Z-kick + reload lowering + subtle breath
+      const recoilPitch = isRifle ? 0.12 : 0.18;
+      this.rightShoulderPivot.position.z = 0.01 - recoil * (isRifle ? 0.065 : 0.095);
+      this.rightShoulderPivot.rotation.x =
+        -0.34 - recoil * recoilPitch + this.reloadLower * 0.5 + breath * 0.018;
+      this.rightElbowPivot.rotation.x = -1.23 - recoil * 0.12 + this.reloadLower * 0.22;
+
+      // Left arm: elbow bent cradling weapon forend, extending smoothly during shove
+      const baseShX = isRifle ? -0.94 : -0.9;
+      const baseShY = isRifle ? -0.68 : -0.72;
+      const baseElX = isRifle ? -0.68 : -0.74;
+      const gunShX =
+        baseShX - recoil * recoilPitch + this.reloadLower * 0.42 + breath * 0.014;
+      const gunShY = baseShY + this.reloadLower * 0.24;
+      const gunElX = baseElX - recoil * 0.1 - this.reloadLower * 0.28;
+
+      this.leftShoulderPivot.position.z = 0.04 - recoil * 0.055 + shoveSwing * 0.1;
+      this.leftShoulderPivot.rotation.set(
+        gunShX * (1 - shoveSwing) + -1.42 * shoveSwing,
+        gunShY * (1 - shoveSwing) + -0.18 * shoveSwing,
+        0
+      );
+      this.leftElbowPivot.rotation.x = gunElX * (1 - shoveSwing) + -0.22 * shoveSwing;
+    }
+
+    const showFlash = this.muzzleFlashTimer > 0;
+    this.pistolFlashMesh.visible = showFlash && this.weapon === 'pistol';
+    this.rifleFlashMesh.visible = showFlash && this.weapon === 'rifle';
+    if (showFlash) {
+      const flashMesh = isRifle ? this.rifleFlashMesh : this.pistolFlashMesh;
+      const s = 0.75 + Math.random() * 0.55;
+      flashMesh.scale.set(s, s, s * 1.4);
+      flashMesh.rotation.z = Math.random() * Math.PI;
+    }
+  }
+
+  private fireShot(
+    spec: (typeof WEAPON_SPECS)['pistol'],
+    settings: GameSettings,
+    world: BuiltWorld,
+    spatialHash: SpatialHash,
+    enemies: EnemyManager,
+    fx: FxPoolManager,
+    renderer: PixelRenderer,
+    aimDist: number,
+    _moveSpeed: number,
+    feedback?: CombatFeedback,
+    isBurstFollowup = false
+  ): void {
+    const empowered = this.empoweredShotTimer > 0;
+    if (empowered) {
+      this.empoweredShotTimer = 0;
+    }
+
+    const mods = this.getEffectiveWeaponMods(this.weapon);
+    const prog = this.weaponProg[this.weapon];
+
+    this.ammo[this.weapon]--;
+    if (this.weapon === 'pistol') sfx.playShotgun(empowered);
+    else sfx.playRifle(empowered);
+    if (this.ammo[this.weapon] <= 0) {
+      this.autoReloadTimer = 0.12;
+    }
+    const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
+    this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
+    this.firingMoveTimer = 0.32;
+    this.muzzleFlashTimer = 0.055;
+    this.barrelSmokeTimer = 1.45;
+    this.recoilKickArm = 1.0;
+
+    if (mods.heatPerShot > 0) {
+      prog.heat = Math.min(100, prog.heat + mods.heatPerShot);
+      if (prog.heat >= 100) {
+        prog.overheated = true;
+        this.burstRemaining = 0;
+        this.burstDelayTimer = 0;
+        this.barrelSmokeTimer = Math.max(this.barrelSmokeTimer, 2.2);
+      }
+    }
+    if (!isBurstFollowup && mods.burstCount > 1 && this.ammo[this.weapon] > 0 && !prog.overheated) {
+      this.burstRemaining = mods.burstCount - 1;
+      this.burstDelayTimer = 0.075;
+      this.burstWeapon = this.weapon;
+    }
+
+    // Sync arm recoil & flash transforms, then compute world matrices directly from gun-hand anchors
+    this.updateWeaponArmAndFlash();
+    this.readActiveWeaponAnchors();
+
+    const mx = this.tmpMuzzlePos.x;
+    const my = this.tmpMuzzlePos.y;
+    const mz = this.tmpMuzzlePos.z;
+    const ex = this.tmpEjectPos.x;
+    const ey = this.tmpEjectPos.y;
+    const ez = this.tmpEjectPos.z;
+    const ejectDirX = this.tmpEjectDir.x;
+    const ejectDirZ = this.tmpEjectDir.z;
+    const barrelFwdX = this.tmpBarrelFwd.x;
+    const barrelFwdZ = this.tmpBarrelFwd.z;
+
+    const kickDirX = Math.sin(this.torsoYaw);
+    const kickDirZ = Math.cos(this.torsoYaw);
+    renderer.addDirectionalKick(-kickDirX, -kickDirZ, spec.kickStrength * settings.cameraKickback);
+
+    fx.triggerPointLight(mx, my + 0.06, mz, empowered ? 0xffe48a : 0xffd284, 5.4, 0.065);
+    fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ);
+    fx.spawnSmoke(
+      mx,
+      my,
+      mz,
+      barrelFwdX * 1.4,
+      0.35,
+      barrelFwdZ * 1.4,
+      0.18,
+      0xbfc7cc,
+      0.42,
+      0.9
+    );
+
+    this.bloomSpread = Math.min(
+      spec.maxSpread * mods.spreadMul,
+      this.bloomSpread + spec.recoilBloom * mods.spreadMul
+    );
+    enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
+
+    const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
+    const maxEffectiveRange = this.getEffectiveRange(this.weapon, settings);
+    const aimDirX = Math.sin(this.torsoYaw);
+    const aimDirZ = Math.cos(this.torsoYaw);
+    const clampedDist = Math.max(1.8, Math.min(maxEffectiveRange, aimDist));
+    const clampedX = this.x + aimDirX * clampedDist;
+    const clampedZ = this.z + aimDirZ * clampedDist;
+    const spreadScale = Math.max(0.4, settings.groundSpreadScale);
+
+    let totalDealtDamage = 0;
+    let totalKills = 0;
+    let eliteKills = 0;
+    let anyArmorBroke = false;
+    let bestMarker: HitMarkerKind | null = null;
+    const recordMarker = (kind: HitMarkerKind): void => {
+      if (kind === 'kill') bestMarker = 'kill';
+      else if (kind === 'normal' && bestMarker !== 'kill') bestMarker = 'normal';
+      else if (bestMarker === null) bestMarker = kind;
+    };
+
+    if (this.weapon === 'pistol') {
+      // Slot 1: 6-pellet Shotgun with cursor-zone scatter & close-range shred/falloff
+      const pelletCount = 6;
+      const baseR = (0.16 + clampedDist * 0.09) * mods.spreadMul;
+      const spreadContrib = clampedDist * this.currentSpread * 0.75;
+      const scatterR = Math.min(clampedDist * 0.35, (baseR + spreadContrib) * spreadScale);
+      const sector = (Math.PI * 2) / pelletCount;
+
+      for (let p = 0; p < pelletCount; p++) {
+        const theta = p * sector + (Math.random() - 0.5) * sector * 0.85;
+        const rad = scatterR * Math.sqrt(Math.random());
+        const landX = clampedX + Math.cos(theta) * rad;
+        const landZ = clampedZ + Math.sin(theta) * rad;
+        const toLandX = landX - this.x;
+        const toLandZ = landZ - this.z;
+        const toLandDist = Math.hypot(toLandX, toLandZ);
+        const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
+        const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
+
+        const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
+        const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
+        const lowHit = spatialHash.raycast2D(
+          this.x,
+          this.z,
+          dirX,
+          dirZ,
+          maxHighDist,
+          -1,
+          false,
+          ignoreSet
+        );
+        const enemyHit = enemies.raycastEnemiesHeightAware(
+          this.x,
+          this.z,
+          dirX,
+          dirZ,
+          maxHighDist,
+          lowHit
+        );
+        const worldHit = lowHit ?? highHit;
+
+        if (p === 0) {
+          const resolvedEndDist = enemyHit
+            ? enemyHit.dist
+            : worldHit
+              ? worldHit.dist
+              : Math.min(maxEffectiveRange, toLandDist);
+          enemies.notifyShotNearMiss(
+            this.x,
+            this.z,
+            dirX,
+            dirZ,
+            resolvedEndDist,
+            enemyHit ? enemyHit.enemy.id : -1,
+            settings
+          );
+        }
+
+        if (enemyHit) {
+          const dot = (enemyHit.hitX - mx) * dirX + (enemyHit.hitZ - mz) * dirZ;
+          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+          fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
+
+          const tFalloff = Math.max(
+            0,
+            Math.min(1, (enemyHit.dist - 5.5) / Math.max(0.5, maxEffectiveRange - 5.5))
+          );
+          const falloffMul = 1.0 - tFalloff * 0.65;
+          const hitDamage = spec.damage * falloffMul * mods.damageMul;
+          const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
+          const hitKnockback = spec.knockback * falloffMul * mods.knockbackMul;
+
+          const out = enemies.applyHit(
+            enemyHit.enemy,
+            enemyHit.hitX,
+            enemyHit.hitY,
+            enemyHit.hitZ,
+            dirX,
+            dirZ,
+            hitDamage,
+            hitArmorDamage,
+            hitKnockback,
+            settings,
+            spatialHash,
+            fx,
+            { empowered, shotgunOrBlast: true }
+          );
+          totalDealtDamage += out.effectiveDamage;
+          if (out.killed) {
+            totalKills++;
+            if (out.isElite) eliteKills++;
+            recordMarker('kill');
+          } else if (out.shielded) {
+            recordMarker('shield');
+          } else {
+            recordMarker('normal');
+          }
+          if (out.armorBroke) anyArmorBroke = true;
+        } else if (worldHit) {
+          const hy =
+            worldHit.collider.heightType === 'low'
+              ? Math.min(worldHit.collider.topY * 0.82, my)
+              : my;
+          const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
+          if (dot > 0.15) {
+            fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
+          } else {
+            fx.spawnTracer(
+              this.x + dirX * 0.25,
+              my,
+              this.z + dirZ * 0.25,
+              worldHit.x,
+              hy,
+              worldHit.z
+            );
+          }
+
+          const kind = worldHit.collider.kind;
+          if (kind === 'car') {
+            const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 14);
+            fx.spawnCarHitEffects(
+              worldHit.x,
+              hy,
+              worldHit.z,
+              dirX,
+              dirZ,
+              res.carX,
+              res.carZ,
+              res.colorHex,
+              res.brokeHeadlights,
+              res.brokeGlass,
+              res.detachedParts,
+              res.ignited,
+              true,
+              res.detachStage,
+              res.tireBurst,
+              res.tireX,
+              res.tireZ
+            );
+          } else if (kind === 'tree') {
+            world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
+            fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
+            fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
+          } else {
+            const hitInfo = world.hitStructure(
+              worldHit.collider,
+              worldHit.x,
+              hy,
+              worldHit.z,
+              dirX,
+              dirZ,
+              spec.damage * mods.damageMul
+            );
+            fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+          }
+        } else {
+          let gx = landX;
+          let gz = landZ;
+          if (toLandDist > maxEffectiveRange) {
+            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+            const extMax = extHigh ? extHigh.dist : toLandDist;
+            const extLow = spatialHash.raycast2D(
+              this.x,
+              this.z,
+              dirX,
+              dirZ,
+              extMax,
+              -1,
+              false,
+              ignoreSet
+            );
+            const extHit = extLow ?? extHigh;
+            if (extHit) {
+              gx = extHit.x;
+              gz = extHit.z;
+            }
+          }
+          const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
+          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+          fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
+          if (spatialHash.isWalkableCell(gx, gz)) {
+            fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+          }
+        }
+      }
+    } else {
+      // Slot 2: Heavy Rifle — crisp cursor-zone precision, pierces up to 2 enemies (3 when empowered)
+      const distR = (0.04 + clampedDist * 0.018) * mods.spreadMul;
+      const spreadR = clampedDist * this.currentSpread * 0.75;
+      const crouchTighten = this.crouchAmount > 0.5 ? 0.65 : 1.0;
+      const scatterR = Math.min(clampedDist * 0.18, (distR + spreadR) * crouchTighten * spreadScale);
+
+      const u1 = Math.max(1e-6, Math.random());
+      const u2 = Math.random();
+      const gaussMag = Math.min(1.0, Math.sqrt(-2.0 * Math.log(u1)) * 0.45);
+      const theta = u2 * Math.PI * 2;
+      const landX = clampedX + Math.cos(theta) * gaussMag * scatterR;
+      const landZ = clampedZ + Math.sin(theta) * gaussMag * scatterR;
+      const toLandX = landX - this.x;
+      const toLandZ = landZ - this.z;
+      const toLandDist = Math.hypot(toLandX, toLandZ);
+      const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
+      const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
+
+      const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
+      const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
+      const lowHit = spatialHash.raycast2D(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        maxHighDist,
+        -1,
+        false,
+        ignoreSet
+      );
+
+      const maxPierceHits = empowered ? 3 : 2;
+      const hitCount = enemies.raycastEnemiesPiercing(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        maxHighDist,
+        lowHit,
+        maxPierceHits,
+        this.pierceHits
+      );
+      const worldHit = lowHit ?? highHit;
+
+      const resolvedEndDist =
+        hitCount > 0
+          ? this.pierceHits[hitCount - 1].dist
+          : worldHit
+            ? worldHit.dist
+            : Math.min(maxEffectiveRange, toLandDist);
+      enemies.notifyShotNearMiss(
+        this.x,
+        this.z,
+        dirX,
+        dirZ,
+        resolvedEndDist,
+        hitCount > 0 ? this.pierceHits[0].enemy.id : -1,
+        settings
+      );
+
+      let stoppedOnShield = false;
+      let lastHitX = mx;
+      let lastHitY = my;
+      let lastHitZ = mz;
+      for (let h = 0; h < hitCount; h++) {
+        const eh = this.pierceHits[h];
+        lastHitX = eh.hitX;
+        lastHitY = eh.hitY;
+        lastHitZ = eh.hitZ;
+
+        const tFalloff = Math.max(
+          0,
+          Math.min(1, (eh.dist - 11.0) / Math.max(0.5, maxEffectiveRange - 11.0))
+        );
+        const falloffMul = 1.0 - tFalloff * 0.45;
+        const hitDamage = spec.damage * falloffMul * mods.damageMul;
+        const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
+
+        const out = enemies.applyHit(
+          eh.enemy,
+          eh.hitX,
+          eh.hitY,
+          eh.hitZ,
+          dirX,
+          dirZ,
+          hitDamage,
+          hitArmorDamage,
+          spec.knockback * mods.knockbackMul,
+          settings,
+          spatialHash,
+          fx,
+          { empowered, shotgunOrBlast: false }
+        );
+        totalDealtDamage += out.effectiveDamage;
+        if (out.killed) {
+          totalKills++;
+          if (out.isElite) eliteKills++;
+          recordMarker('kill');
+        } else if (out.shielded) {
+          recordMarker('shield');
+        } else {
+          recordMarker('normal');
+        }
+        if (out.armorBroke) anyArmorBroke = true;
+        if (out.shielded) {
+          stoppedOnShield = true;
+          break;
+        }
+      }
+
+      if (stoppedOnShield || hitCount >= maxPierceHits) {
+        const dot = (lastHitX - mx) * dirX + (lastHitZ - mz) * dirZ;
+        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+        fx.spawnTracer(sx, my, sz, lastHitX, lastHitY, lastHitZ);
+      } else if (worldHit) {
+        const hy =
+          worldHit.collider.heightType === 'low'
+            ? Math.min(worldHit.collider.topY * 0.82, my)
+            : my;
+        const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
+        if (dot > 0.15) {
+          fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
+        } else {
+          fx.spawnTracer(this.x + dirX * 0.25, my, this.z + dirZ * 0.25, worldHit.x, hy, worldHit.z);
+        }
+
+        const kind = worldHit.collider.kind;
+        if (kind === 'car') {
+          const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 30);
+          fx.spawnCarHitEffects(
+            worldHit.x,
+            hy,
+            worldHit.z,
+            dirX,
+            dirZ,
+            res.carX,
+            res.carZ,
+            res.colorHex,
+            res.brokeHeadlights,
+            res.brokeGlass,
+            res.detachedParts,
+            res.ignited,
+            true,
+            res.detachStage,
+            res.tireBurst,
+            res.tireX,
+            res.tireZ
+          );
+        } else if (kind === 'tree') {
+          world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
+          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
+          fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
+        } else {
+          const hitInfo = world.hitStructure(
+            worldHit.collider,
+            worldHit.x,
+            hy,
+            worldHit.z,
+            dirX,
+            dirZ,
+            spec.damage * mods.damageMul
+          );
+          fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+        }
+      } else {
+        let gx = landX;
+        let gz = landZ;
+        if (hitCount > 0) {
+          const lastHitDist = this.pierceHits[hitCount - 1].dist;
+          if (toLandDist < lastHitDist + 0.5) {
+            const pastDist = Math.min(maxEffectiveRange, lastHitDist + 2.8);
+            gx = this.x + dirX * pastDist;
+            gz = this.z + dirZ * pastDist;
+          } else if (toLandDist > maxEffectiveRange) {
+            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+            const extMax = extHigh ? extHigh.dist : toLandDist;
+            const extLow = spatialHash.raycast2D(
+              this.x,
+              this.z,
+              dirX,
+              dirZ,
+              extMax,
+              -1,
+              false,
+              ignoreSet
+            );
+            const extHit = extLow ?? extHigh;
+            if (extHit) {
+              gx = extHit.x;
+              gz = extHit.z;
+            }
+          }
+        } else if (toLandDist > maxEffectiveRange) {
+          const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
+          const extMax = extHigh ? extHigh.dist : toLandDist;
+          const extLow = spatialHash.raycast2D(
+            this.x,
+            this.z,
+            dirX,
+            dirZ,
+            extMax,
+            -1,
+            false,
+            ignoreSet
+          );
+          const extHit = extLow ?? extHigh;
+          if (extHit) {
+            gx = extHit.x;
+            gz = extHit.z;
+          }
+        }
+        const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
+        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
+        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
+        fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
+        if (spatialHash.isWalkableCell(gx, gz)) {
+          fx.spawnGroundImpact(gx, gz, dirX, dirZ);
+        }
+      }
+    }
+
+    if (totalDealtDamage > 0) {
+      this.recoverContestedHealth(totalDealtDamage);
+    }
+    if (bestMarker) {
+      feedback?.onHitMarker?.(bestMarker);
+    }
+    if (totalKills > 0) {
+      this.recordKills(totalKills);
+      feedback?.onKill?.(totalKills, eliteKills > 0);
+    }
+    if (totalKills >= 2 || anyArmorBroke) {
+      feedback?.onHitstop?.(0.03);
+    }
+  }
+
+  setExecutionPose(phase: 'none' | 'lunge' | 'strike', progress: number): void {
+    this.executionPhase = phase;
+    this.executionProgress = Math.max(0, Math.min(1, progress));
+  }
+
+  syncVisualPose(speed = 0, walkPhaseDelta = 0): void {
+    if (walkPhaseDelta !== 0) {
+      this.walkPhase += walkPhaseDelta;
+    }
+    this.applyVisualPose(speed);
+  }
+
+  private applyVisualPose(speed: number): void {
+    this.root.position.set(this.x, 0, this.z);
+
+    const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
+    const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
+    const inExec = this.executionPhase !== 'none';
+    const walkAmp =
+      speed > 0.15 ? Math.min(1.2, speed / 5.0) * (this.executionPhase === 'strike' ? 0.25 : 1.0) : 0;
+
+    // Articulated Hip -> Knee stride (negative hip X swings forward; positive knee X bends backward)
+    const pL = this.walkPhase;
+    const fwdL = Math.sin(pL);
+    const trailL = Math.max(0, -fwdL);
+    const liftL = Math.max(0, Math.cos(pL));
+    this.leftHipPivot.rotation.x = -fwdL * 0.56 * walkAmp - effectiveCrouch * 0.58;
+    this.leftKneePivot.rotation.x =
+      (0.12 + trailL * 0.48 + liftL * 0.62) * walkAmp +
+      effectiveCrouch * 1.08 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const pR = this.walkPhase + Math.PI;
+    const fwdR = Math.sin(pR);
+    const trailR = Math.max(0, -fwdR);
+    const liftR = Math.max(0, Math.cos(pR));
+    this.rightHipPivot.rotation.x = -fwdR * 0.56 * walkAmp - effectiveCrouch * 0.58;
+    this.rightKneePivot.rotation.x =
+      (0.12 + trailR * 0.48 + liftR * 0.62) * walkAmp +
+      effectiveCrouch * 1.08 +
+      (walkAmp === 0 ? 0.05 : 0);
+
+    const strideBob = Math.abs(Math.sin(this.walkPhase)) * 0.044 * walkAmp * (1 - effectiveCrouch * 0.5);
+    const pelvisCounterTwist = Math.sin(this.walkPhase) * 0.09 * walkAmp;
+
+    let execLeanFwd = 0;
+    let execTwistY = 0;
+    let execDrop = 0;
+    if (this.executionPhase === 'lunge') {
+      execLeanFwd = 0.34 * this.executionProgress;
+      execTwistY = -0.32 * this.executionProgress;
+      execDrop = 0.14 * this.executionProgress;
+    } else if (this.executionPhase === 'strike') {
+      execLeanFwd = 0.44;
+      execTwistY = 0.36;
+      execDrop = 0.12;
+    }
+
+    // Idle breathing when standing still
+    const idleFactor = !inExec ? Math.max(0, Math.min(1, 1 - speed / 1.2)) : 0;
+    const breath = Math.sin(this.idleBreathPhase) * idleFactor;
+    this.lastBreathScale = breath;
+    this.chestMesh.scale.set(1 + breath * 0.018, 1 + breath * 0.012, 1 + breath * 0.025);
+
+    // Grounded slight body lean during Dash + sharp torso impact flinch
+    const relDashAngle = wrapAngle(Math.atan2(this.dashDirX, this.dashDirZ) - this.torsoYaw);
+    const dashLeanFwd = dashFrac > 0 ? Math.cos(relDashAngle) * 0.28 * dashFrac : 0;
+    const dashLeanSide = dashFrac > 0 ? -Math.sin(relDashAngle) * 0.24 * dashFrac : 0;
+
+    const hitFrac = this.hitFlinchTimer > 0 ? this.hitFlinchTimer / 0.22 : 0;
+    const hitEase = hitFrac * hitFrac;
+    const relHitAngle =
+      hitFrac > 0 ? wrapAngle(Math.atan2(this.hitFlinchX, this.hitFlinchZ) - this.torsoYaw) : 0;
+    const hitLeanFwd = hitEase > 0 ? Math.cos(relHitAngle) * 0.36 * hitEase : 0;
+    const hitLeanSide = hitEase > 0 ? -Math.sin(relHitAngle) * 0.34 * hitEase : 0;
+
+    this.pelvisGroup.position.y =
+      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop;
+    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist;
+
+    const recoil = this.recoilKickArm;
+    const recoilTorsoTwist = -recoil * (this.weapon === 'rifle' ? 0.075 : 0.105);
+    const moveFwd = inExec ? 0 : this.moveLeanFwd;
+    const moveSide = inExec ? 0 : this.moveLeanSide;
+
+    this.torsoGroup.position.y =
+      0.78 +
+      strideBob +
+      breath * 0.012 -
+      effectiveCrouch * 0.28 -
+      dashFrac * 0.08 -
+      hitEase * 0.05 -
+      execDrop;
+    this.torsoGroup.rotation.y = this.torsoYaw + recoilTorsoTwist + execTwistY;
+    this.torsoGroup.rotation.x =
+      effectiveCrouch * 0.24 +
+      this.reloadLower * 0.14 +
+      moveFwd +
+      dashLeanFwd +
+      hitLeanFwd +
+      execLeanFwd;
+    this.torsoGroup.rotation.z = moveSide + dashLeanSide + hitLeanSide;
+
+    // Keep head & gaze aim-locked toward target while upper torso twists under recoil
+    this.headGroup.rotation.y = -recoilTorsoTwist - execTwistY * 0.45;
+    this.headGroup.rotation.x = -moveFwd * 0.35 - execLeanFwd * 0.3;
+
+    this.updateWeaponArmAndFlash();
+  }
+
+  getBarrelPointAtDistance(dist: number, maxRange = 35): { x: number; y: number; z: number } {
+    const spec = WEAPON_SPECS[this.weapon];
+    const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
+    const d = Math.max(1.8, Math.min(maxRange, dist));
+    return {
+      x: this.x + Math.sin(this.torsoYaw) * d,
+      y: spec.muzzleHeight - effectiveCrouch * 0.32,
+      z: this.z + Math.cos(this.torsoYaw) * d
+    };
+  }
+
+  dispose(): void {
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+  }
+}
