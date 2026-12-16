@@ -314,7 +314,6 @@ export class PlayerController {
   private readonly flashTextures: THREE.CanvasTexture[];
   private readonly packTexture: THREE.CanvasTexture;
   private glbLoaded = false;
-  private glbTorsoHolder: THREE.Group | null = null;
   private readonly glbGeos: THREE.BufferGeometry[] = [];
   private readonly glbMats: THREE.Material[] = [];
   private readonly fallbackVisuals: THREE.Object3D[] = [];
@@ -905,18 +904,38 @@ export class PlayerController {
 
     this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
 
-    // Track procedural fallback meshes so they hide seamlessly once /models/player.glb loads
+    // Track procedural fallback body meshes (keep weapons & pivots active once /models/player.glb loads)
     for (const child of this.pelvisGroup.children) {
-      if (child !== this.leftHipPivot && child !== this.rightHipPivot) {
+      if (child !== this.leftHipPivot && child !== this.rightHipPivot) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.leftHipPivot.children) {
+      if (child !== this.leftKneePivot) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.leftKneePivot.children) this.fallbackVisuals.push(child);
+    for (const child of this.rightHipPivot.children) {
+      if (child !== this.rightKneePivot) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.rightKneePivot.children) this.fallbackVisuals.push(child);
+    for (const child of this.torsoGroup.children) {
+      if (
+        child !== this.headGroup &&
+        child !== this.leftShoulderPivot &&
+        child !== this.rightShoulderPivot
+      ) {
         this.fallbackVisuals.push(child);
       }
     }
-    for (const child of this.leftHipPivot.children) this.fallbackVisuals.push(child);
-    for (const child of this.rightHipPivot.children) this.fallbackVisuals.push(child);
-    for (const child of this.torsoGroup.children) {
-      if (child !== this.headGroup) this.fallbackVisuals.push(child);
-    }
     for (const child of this.headGroup.children) this.fallbackVisuals.push(child);
+    for (const child of this.leftShoulderPivot.children) {
+      if (child !== this.leftElbowPivot) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.leftElbowPivot.children) this.fallbackVisuals.push(child);
+    for (const child of this.rightShoulderPivot.children) {
+      if (child !== this.rightElbowPivot) this.fallbackVisuals.push(child);
+    }
+    for (const child of this.rightElbowPivot.children) {
+      if (child !== this.pistolGroup && child !== this.rifleGroup) this.fallbackVisuals.push(child);
+    }
 
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
@@ -945,50 +964,36 @@ export class PlayerController {
           }
         });
 
-        if (!parts.Torso || !parts.Head || !parts.LeftLeg || !parts.RightLeg) {
-          return;
+        const required = [
+          'Pelvis', 'Torso', 'Head',
+          'LeftUpperLeg', 'LeftLowerLeg', 'RightUpperLeg', 'RightLowerLeg',
+          'LeftUpperArm', 'LeftForearm', 'RightUpperArm', 'RightForearm'
+        ];
+        for (const key of required) {
+          if (!parts[key]) return;
+          parts[key].position.set(0, 0, 0);
         }
 
-        // Hide procedural fallback primitives
+        // Hide procedural fallback body primitives (weapons stay visible & switch normally)
         for (let i = 0; i < this.fallbackVisuals.length; i++) {
           this.fallbackVisuals[i].visible = false;
         }
 
-        // Mount articulated GLB parts into existing animation pivots
-        parts.LeftLeg.position.set(0, 0, 0);
-        this.leftHipPivot.add(parts.LeftLeg);
+        // Mount all 11 articulated GLB parts into existing anatomical pivots
+        this.pelvisGroup.add(parts.Pelvis);
+        this.leftHipPivot.add(parts.LeftUpperLeg);
+        this.leftKneePivot.add(parts.LeftLowerLeg);
+        this.rightHipPivot.add(parts.RightUpperLeg);
+        this.rightKneePivot.add(parts.RightLowerLeg);
 
-        parts.RightLeg.position.set(0, 0, 0);
-        this.rightHipPivot.add(parts.RightLeg);
-
+        this.torsoGroup.add(parts.Torso);
         parts.Head.position.set(0, 0.01, 0);
         this.headGroup.add(parts.Head);
 
-        // Tactical shooting stance: angle torso -0.78 rad so the sculpted shotgun aims forward along +Z
-        const holder = new THREE.Group();
-        holder.rotation.y = -0.78;
-        parts.Torso.position.set(0, 0, 0);
-        holder.add(parts.Torso);
-        this.torsoGroup.add(holder);
-        this.glbTorsoHolder = holder;
-
-        // Reparent muzzle & shell ejection anchors onto the GLB barrel tip & receiver
-        this.pistolMuzzleAnchor.position.set(0.54, 0.05, 0.26);
-        this.pistolMuzzleAnchor.rotation.set(0, 0.78, 0);
-        this.pistolEjectAnchor.position.set(0.14, 0.16, 0.12);
-        this.pistolEjectAnchor.rotation.set(0, 0.78, 0);
-
-        this.rifleMuzzleAnchor.position.set(0.56, 0.05, 0.27);
-        this.rifleMuzzleAnchor.rotation.set(0, 0.78, 0);
-        this.rifleEjectAnchor.position.set(0.14, 0.16, 0.12);
-        this.rifleEjectAnchor.rotation.set(0, 0.78, 0);
-
-        holder.add(
-          this.pistolMuzzleAnchor,
-          this.pistolEjectAnchor,
-          this.rifleMuzzleAnchor,
-          this.rifleEjectAnchor
-        );
+        this.leftShoulderPivot.add(parts.LeftUpperArm);
+        this.leftElbowPivot.add(parts.LeftForearm);
+        this.rightShoulderPivot.add(parts.RightUpperArm);
+        this.rightElbowPivot.add(parts.RightForearm);
 
         this.glbLoaded = true;
         this.readActiveWeaponAnchors();
@@ -1920,13 +1925,21 @@ export class PlayerController {
         this.z = this.moveOut.z;
       }
       if (inLen > 0.01 && speed > 0.18) {
-        this.walkPhase += dt * speed * 2.8;
+        const aimDirX = Math.sin(this.torsoYaw);
+        const aimDirZ = Math.cos(this.torsoYaw);
+        const forwardDot = (this.vx * aimDirX + this.vz * aimDirZ) / speed;
+        const isBackpedaling = forwardDot < -0.25;
+        this.walkPhase += (isBackpedaling ? -1 : 1) * dt * speed * 2.8;
+
         const moveYaw = Math.atan2(this.vx, this.vz);
-        const legErr = wrapAngle(moveYaw - this.legYaw);
-        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 10));
+        const desiredLegYaw = isBackpedaling ? wrapAngle(moveYaw + Math.PI) : moveYaw;
+        const relToTorso = Math.max(-0.78, Math.min(0.78, wrapAngle(desiredLegYaw - this.torsoYaw)));
+        const clampedLegYaw = wrapAngle(this.torsoYaw + relToTorso);
+        const legErr = wrapAngle(clampedLegYaw - this.legYaw);
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 12));
       } else {
         const legErr = wrapAngle(this.torsoYaw - this.legYaw);
-        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 5));
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 8));
       }
     }
 
@@ -2124,11 +2137,7 @@ export class PlayerController {
   }
 
   private readActiveWeaponAnchors(): void {
-    const weaponGroup = this.glbLoaded && this.glbTorsoHolder
-      ? this.glbTorsoHolder
-      : this.weapon === 'rifle'
-        ? this.rifleGroup
-        : this.pistolGroup;
+    const weaponGroup = this.weapon === 'rifle' ? this.rifleGroup : this.pistolGroup;
     const muzzleAnchor = this.weapon === 'rifle' ? this.rifleMuzzleAnchor : this.pistolMuzzleAnchor;
     const ejectAnchor = this.weapon === 'rifle' ? this.rifleEjectAnchor : this.pistolEjectAnchor;
 
@@ -2212,14 +2221,6 @@ export class PlayerController {
         0
       );
       this.leftElbowPivot.rotation.x = gunElX * (1 - shoveSwing) + -0.22 * shoveSwing;
-    }
-
-    if (this.glbTorsoHolder) {
-      const isRifleKick = this.weapon === 'rifle';
-      this.glbTorsoHolder.position.z = -recoil * (isRifleKick ? 0.11 : 0.16);
-      this.glbTorsoHolder.position.y = -this.reloadLower * 0.06;
-      this.glbTorsoHolder.rotation.y = -0.78 + shoveSwing * 0.42;
-      this.glbTorsoHolder.rotation.x = this.reloadLower * 0.18;
     }
 
     const showFlash = this.muzzleFlashTimer > 0;
