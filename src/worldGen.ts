@@ -711,44 +711,44 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     cars: Array<{ arch: CarArchetype; x: number; z: number; yaw: number; smoke?: boolean }>;
   }
   const crashTemplates: CrashSceneDef[] = [
+    // Plaza west-mid emergency crash right in the combat zone
+    {
+      subArea: 'rotuses_plaza',
+      cars: [
+        { arch: 'sedan', x: -11.6 * s, z: -4.2 * s, yaw: 0.48, smoke: true },
+        { arch: 'hatchback', x: -14.8 * s, z: -2.4 * s, yaw: -0.95 }
+      ]
+    },
+    // Plaza east-south T-bone crash on the tiles
+    {
+      subArea: 'rotuses_plaza',
+      cars: [
+        { arch: 'van', x: 11.4 * s, z: 8.6 * s, yaw: -2.35, smoke: true },
+        { arch: 'pickup', x: 14.4 * s, z: 11.2 * s, yaw: -1.2 }
+      ]
+    },
     // South plaza curb T-bone collision
     {
       subArea: 'rotuses_plaza',
       cars: [
-        { arch: 'sedan', x: -3.2 * s, z: 23.6 * s, yaw: 0.18, smoke: true },
-        { arch: 'pickup', x: -1.4 * s, z: 26.2 * s, yaw: -1.28 }
+        { arch: 'sedan', x: -3.2 * s, z: 19.8 * s, yaw: 0.22, smoke: true },
+        { arch: 'pickup', x: -0.6 * s, z: 22.6 * s, yaw: -1.18 }
+      ]
+    },
+    // North-east Town Hall approach swerved wreck
+    {
+      subArea: 'town_hall',
+      cars: [
+        { arch: 'pickup', x: 11.8 * s, z: -12.6 * s, yaw: -2.68, smoke: true },
+        { arch: 'sedan', x: 15.2 * s, z: -10.8 * s, yaw: -1.55 }
       ]
     },
     // Vokiečių g. skidded pileup encroaching on west edge
     {
       subArea: 'vokieciu_street',
       cars: [
-        { arch: 'van', x: -20.5 * s, z: 14.5 * s, yaw: -0.52, smoke: true },
-        { arch: 'hatchback', x: -23.6 * s, z: 16.4 * s, yaw: -1.18 }
-      ]
-    },
-    // Didžioji g. head-on collision
-    {
-      subArea: 'didzioji_street',
-      cars: [
-        { arch: 'sedan', x: 20.6 * s, z: 14.8 * s, yaw: -2.42, smoke: true },
-        { arch: 'hatchback', x: 23.8 * s, z: 16.6 * s, yaw: -1.78 }
-      ]
-    },
-    // East flank skidded van mounted onto plaza edge near Stiklių
-    {
-      subArea: 'stikliu_alley',
-      cars: [
-        { arch: 'van', x: 18.8 * s, z: -7.5 * s, yaw: -2.75, smoke: true },
-        { arch: 'sedan', x: 22.0 * s, z: -9.2 * s, yaw: -1.42 }
-      ]
-    },
-    // West flank emergency swerve onto plaza edge
-    {
-      subArea: 'vokieciu_street',
-      cars: [
-        { arch: 'pickup', x: -18.8 * s, z: -8.2 * s, yaw: 0.42, smoke: true },
-        { arch: 'sedan', x: -22.2 * s, z: -10.0 * s, yaw: -1.48 }
+        { arch: 'van', x: -17.5 * s, z: 13.5 * s, yaw: -0.52, smoke: true },
+        { arch: 'hatchback', x: -20.8 * s, z: 15.6 * s, yaw: -1.18 }
       ]
     }
   ];
@@ -793,11 +793,11 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
       const backX = tx - Math.cos(yaw) * 3.1;
       const backZ = tz - Math.sin(yaw) * 3.1;
       roadMarkings.push({
-        kind: 'dash',
+        kind: 'skid',
         x: backX,
         z: backZ,
         yaw,
-        len: 3.4,
+        len: 3.8,
         wid: 0.24
       });
       pushCar(

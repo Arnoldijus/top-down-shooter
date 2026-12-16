@@ -1911,6 +1911,70 @@ export class FxPoolManager {
     kickPool(this.scraps, 1.15);
   }
 
+  spawnGrenadeExplosion(x: number, z: number, radius: number): void {
+    this.triggerPointLight(x, 1.8, z, 0xffaa42, 16.0, 0.40);
+    this.spawnExplosionScorchRing(x, z, radius * 0.85);
+    this.spawnBlastRing(x, z, radius * 1.15, 0xff8a33, 0.56);
+    this.applyBlastImpulse(x, z, radius * 1.65, 9.2);
+
+    // Layered fireball (white-hot core -> bright orange -> deep red)
+    for (let k = 0; k < 18; k++) {
+      const ang = (k / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const spd = 2.0 + Math.random() * 4.4;
+      const isCore = k < 5;
+      this.spawnFlame(
+        x + Math.cos(ang) * (isCore ? 0.2 : 0.5),
+        0.38 + Math.random() * 0.55,
+        z + Math.sin(ang) * (isCore ? 0.2 : 0.5),
+        Math.cos(ang) * spd,
+        (isCore ? 2.4 : 1.5) + Math.random() * 2.8,
+        Math.sin(ang) * spd,
+        (isCore ? 0.68 : 0.46) + Math.random() * 0.42,
+        isCore ? 0xfff0a0 : FLAME_COLORS[k % FLAME_COLORS.length],
+        0.30 + Math.random() * 0.24
+      );
+    }
+
+    // Billowing dark smoke column & dust plume
+    for (let k = 0; k < 15; k++) {
+      const ang = (k / 15) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const spd = 1.6 + Math.random() * 3.0;
+      this.spawnSmoke(
+        x + Math.cos(ang) * 0.55,
+        0.45 + Math.random() * 0.45,
+        z + Math.sin(ang) * 0.55,
+        Math.cos(ang) * spd,
+        1.2 + Math.random() * 1.8,
+        Math.sin(ang) * spd,
+        0.62 + Math.random() * 0.48,
+        SMOKE_EXPLOSION_COLORS[k % SMOKE_EXPLOSION_COLORS.length],
+        1.35 + Math.random() * 0.65,
+        1.5
+      );
+    }
+
+    // Tumbling physical shrapnel & charred stone debris chunks
+    for (let k = 0; k < 7; k++) {
+      const ang = (k / 7) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spd = 3.8 + Math.random() * 4.5;
+      this.spawnCarPart(
+        x + Math.cos(ang) * 0.35,
+        0.45 + Math.random() * 0.3,
+        z + Math.sin(ang) * 0.35,
+        Math.cos(ang) * spd,
+        3.2 + Math.random() * 3.0,
+        Math.sin(ang) * spd,
+        0.14 + Math.random() * 0.16,
+        0.07 + Math.random() * 0.06,
+        0.12 + Math.random() * 0.14,
+        CHARRED_DEBRIS_COLORS[k % CHARRED_DEBRIS_COLORS.length]
+      );
+    }
+
+    this.spawnChipBurst(x, 0.5, z, 0, 1, 20, 0xffca62, 1.75);
+    this.spawnShardBurst(x, 0.5, z, 0, 0, 14, 0x3b3f44, 1.3);
+  }
+
   spawnCarExplosion(x: number, z: number, radius: number): void {
     this.triggerPointLight(x, 2.2, z, 0xffaa44, 18.0, 0.48);
     this.spawnExplosionScorchRing(x, z, radius * 0.78);
@@ -2201,46 +2265,8 @@ export class FxPoolManager {
         this.grenadeMesh.setMatrixAt(i, this.dummy.matrix);
         this.targetRingMesh.setMatrixAt(i, this.dummy.matrix);
 
-        // Detonate frag blast + warm ring (zero ice/frost)
         const blastR = 5.2;
-        this.spawnBlastRing(g.targetX, g.targetZ, blastR, 0xff8a33, 0.48);
-        this.applyBlastImpulse(g.targetX, g.targetZ, blastR * 1.4, 7.6);
-        this.triggerPointLight(g.targetX, 1.4, g.targetZ, 0xff8a33, 11.5, 0.30);
-        this.spawnScorchPatch(g.targetX, g.targetZ, 1.5, 1.5, 6);
-        this.spawnImpactMark(g.targetX, g.targetZ, 1.25, 0x181a1c);
-        this.spawnChipBurst(g.targetX, 0.45, g.targetZ, 0, 1, 20, 0xffc668, 1.45);
-        this.spawnShardBurst(g.targetX, 0.5, g.targetZ, 0, 0, 14, 0x3b3f44, 1.35);
-        for (let k = 0; k < 14; k++) {
-          const ang = (k / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
-          const spd = 2.6 + Math.random() * 4.2;
-          this.spawnFlame(
-            g.targetX + Math.cos(ang) * 0.45,
-            0.45 + Math.random() * 0.35,
-            g.targetZ + Math.sin(ang) * 0.45,
-            Math.cos(ang) * spd,
-            1.4 + Math.random() * 2.2,
-            Math.sin(ang) * spd,
-            0.55 + Math.random() * 0.38,
-            FLAME_COLORS[k % FLAME_COLORS.length],
-            0.28 + Math.random() * 0.18
-          );
-        }
-        for (let k = 0; k < 12; k++) {
-          const ang = (k / 12) * Math.PI * 2;
-          const spd = 2.0 + Math.random() * 3.0;
-          this.spawnSmoke(
-            g.targetX + Math.cos(ang) * 0.55,
-            0.35,
-            g.targetZ + Math.sin(ang) * 0.55,
-            Math.cos(ang) * spd,
-            1.1 + Math.random() * 1.1,
-            Math.sin(ang) * spd,
-            0.7 + Math.random() * 0.4,
-            k % 2 === 0 ? 0x26292d : 0x34383d,
-            1.25,
-            1.4
-          );
-        }
+        this.spawnGrenadeExplosion(g.targetX, g.targetZ, blastR);
         onCryoDetonate(g.targetX, g.targetZ, blastR);
       } else {
         this.dummy.position.set(g.x, g.y, g.z);
@@ -2249,12 +2275,15 @@ export class FxPoolManager {
         this.dummy.updateMatrix();
         this.grenadeMesh.setMatrixAt(i, this.dummy.matrix);
 
-        const pulse = 0.8 + Math.sin(g.life * 22) * 0.14;
-        this.dummy.position.set(g.targetX, 0.04, g.targetZ);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(5.2 * pulse, 1, 5.2 * pulse);
+        // Hide flat arcade target ring; emit physical smoke trail instead
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
         this.targetRingMesh.setMatrixAt(i, this.dummy.matrix);
+
+        if (Math.random() < dt * 24) {
+          this.spawnSmoke(g.x, g.y, g.z, (Math.random() - 0.5) * 0.25, 0.35, (Math.random() - 0.5) * 0.25, 0.14, 0xbec6cc, 0.42, 0.85);
+        }
       }
     }
     if (grenDirty) {

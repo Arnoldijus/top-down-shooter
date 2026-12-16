@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { sfx } from './audio';
 import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
@@ -966,7 +965,6 @@ export class PlayerController {
       return false;
     }
     this.dashBufferTimer = 0;
-    sfx.playDash();
     const len = Math.hypot(moveX, moveZ);
     if (len > 0.01) {
       this.dashDirX = moveX / len;
@@ -1030,7 +1028,6 @@ export class PlayerController {
     feedback?: CombatFeedback
   ): boolean {
     if (this.shoveCooldownTimer > 0) return false;
-    sfx.playShove();
     this.shoveCooldownTimer = 1.0;
     this.shoveAnimTimer = 0.24;
     this.recoilKickArm = 0;
@@ -1121,7 +1118,6 @@ export class PlayerController {
     this.burstDelayTimer = 0;
     this.reloadDuration = this.getEffectiveReloadTime(this.weapon, settings);
     this.reloadTimer = this.reloadDuration;
-    sfx.playReload();
     this.readActiveWeaponAnchors();
     fx.spawnDroppedMagazine(
       this.tmpEjectPos.x,
@@ -1318,7 +1314,7 @@ export class PlayerController {
 
       const targetVx = nx * maxSpd;
       const targetVz = nz * maxSpd;
-      const accel = inLen > 0.01 ? 32.0 : 28.0;
+      const accel = inLen > 0.01 ? 15.0 : 18.0;
       this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
       this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
 
@@ -1636,9 +1632,6 @@ export class PlayerController {
     const prog = this.weaponProg[this.weapon];
 
     this.ammo[this.weapon]--;
-    if (this.weapon === 'pistol') sfx.playShotgun(empowered);
-    else sfx.playRifle(empowered);
-    sfx.playCasingClink();
     if (this.ammo[this.weapon] <= 0) {
       this.autoReloadTimer = 0.12;
     }
@@ -1845,8 +1838,6 @@ export class PlayerController {
           const kind = worldHit.collider.kind;
           if (kind === 'car') {
             const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 14);
-            if (res.brokeGlass || res.brokeHeadlights) sfx.playGlassShatter();
-            if (res.ignited) sfx.playCarIgnite();
             fx.spawnCarHitEffects(
               worldHit.x,
               hy,
@@ -1880,10 +1871,6 @@ export class PlayerController {
               dirZ,
               spec.damage * mods.damageMul
             );
-            if (hitInfo.destroyed) {
-              if (hitInfo.kind === 'window' || hitInfo.kind === 'bottle_cluster' || hitInfo.kind === 'lamp') sfx.playGlassShatter();
-              else if (hitInfo.kind === 'wood_crate' || hitInfo.kind === 'bench' || hitInfo.kind === 'cafe_table' || hitInfo.kind === 'cafe_chair') sfx.playWoodBreak();
-            }
             fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
           }
         } else {
@@ -2048,8 +2035,6 @@ export class PlayerController {
         const kind = worldHit.collider.kind;
         if (kind === 'car') {
           const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 30);
-          if (res.brokeGlass || res.brokeHeadlights) sfx.playGlassShatter();
-          if (res.ignited) sfx.playCarIgnite();
           fx.spawnCarHitEffects(
             worldHit.x,
             hy,
@@ -2083,10 +2068,6 @@ export class PlayerController {
             dirZ,
             spec.damage * mods.damageMul
           );
-          if (hitInfo.destroyed) {
-            if (hitInfo.kind === 'window' || hitInfo.kind === 'bottle_cluster' || hitInfo.kind === 'lamp') sfx.playGlassShatter();
-            else if (hitInfo.kind === 'wood_crate' || hitInfo.kind === 'bench' || hitInfo.kind === 'cafe_table' || hitInfo.kind === 'cafe_chair') sfx.playWoodBreak();
-          }
           fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
         }
       } else {

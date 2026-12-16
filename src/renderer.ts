@@ -38,9 +38,9 @@ export class PixelRenderer {
   private readonly ndc = new THREE.Vector2();
   private readonly hitVec = new THREE.Vector3();
 
-  // Base camera offset from focus point (2.5D tactical elevation)
-  private readonly camOffsetY = 24.5;
-  private readonly camOffsetZ = 18.8;
+  // Closer, grounded 2.5D tactical camera for clear silhouette & combat readability
+  private readonly camOffsetY = 18.8;
+  private readonly camOffsetZ = 15.6;
 
   constructor(mount: HTMLElement, renderHeight: number, statusCb: RendererStatusCallback) {
     this.mount = mount;
@@ -74,7 +74,7 @@ export class PixelRenderer {
     this.dirLight = dir;
 
     const aspect = Math.max(0.5, mount.clientWidth / Math.max(1, mount.clientHeight));
-    this.camera = new THREE.PerspectiveCamera(36, aspect, 0.5, 160);
+    this.camera = new THREE.PerspectiveCamera(38, aspect, 0.5, 160);
 
     this.renderTarget = this.createTarget(mount.clientWidth, mount.clientHeight);
     this.quadMat = new THREE.MeshBasicMaterial({

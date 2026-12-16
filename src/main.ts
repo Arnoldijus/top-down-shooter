@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { sfx } from './audio';
 import { EnemyManager, EnemyUnit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
@@ -359,7 +358,6 @@ function syncVignetteTheme(hpFrac: number): void {
 }
 
 function triggerHitMarker(kind: HitMarkerKind): void {
-  sfx.playHit(kind);
   if (
     hitMarkerTimer > 0.045 &&
     (hitMarkerKind === 'kill' || (hitMarkerKind === 'normal' && kind === 'shield'))
@@ -2542,7 +2540,6 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerdown', (e) => {
-  sfx.unlock();
   syncGameState();
   if (gameState !== 'PLAYING') return;
   if (currentLocation === 'HUB' || executionState.active) return;
@@ -2589,7 +2586,6 @@ function findNearestHubAnchorInRange(): HubInteractAnchor | null {
 }
 
 window.addEventListener('keydown', (e) => {
-  sfx.unlock();
   const code = e.code;
   if (gameState === 'GAME_OVER' || gameState === 'VICTORY') {
     if ((code === 'KeyR' || code === 'Space') && !e.repeat) {
@@ -3449,7 +3445,6 @@ function applyPlayerDamage(
   kickStrength: number
 ): void {
   if (gameState !== 'PLAYING' || player.isInvulnerable() || damage <= 0) return;
-  sfx.playPlayerHit();
   const prevHp = player.hp;
   player.hp = Math.max(0, player.hp - damage);
   const applied = prevHp - player.hp;
@@ -3502,9 +3497,28 @@ function handlePerfectDodge(): void {
   }
 }
 
+function handleEnemyExplosion(cx: number, cz: number, radius: number): void {
+  triggerShockwave(cx, cz, 1.05);
+  builtWorld.damageStructuresInRadius(cx, cz, radius + 1.4, 90, (hx, hy, hz, dx, dz, info) => {
+    fx.spawnStructureHitEffects(hx, hy, hz, dx, dz, info, false);
+  });
+  const pdx = player.x - cx;
+  const pdz = player.z - cz;
+  const pDist = Math.hypot(pdx, pdz);
+  const pnx = pDist > 0.001 ? pdx / pDist : 0;
+  const pnz = pDist > 0.001 ? pdz / pDist : 1;
+  pixelRenderer.addDirectionalKick(
+    pnx,
+    pnz,
+    (0.36 + 0.72 * Math.max(0, 1 - pDist / 18)) * Math.max(0.45, settings.cameraKickback)
+  );
+}
+
 function handleFragDetonation(cx: number, cz: number, _radius: number): void {
-  sfx.playExplosion();
-  triggerShockwave(cx, cz, 0.85);
+  triggerShockwave(cx, cz, 0.95);
+  builtWorld.damageStructuresInRadius(cx, cz, 6.2, 120, (hx, hy, hz, dx, dz, info) => {
+    fx.spawnStructureHitEffects(hx, hy, hz, dx, dz, info, true);
+  });
   enemyMgr.alertNearby(cx, cz, 26, cx, cz);
   const res = enemyMgr.applyExplosionDamage(
     cx,
@@ -3575,9 +3589,11 @@ function handleFragDetonation(cx: number, cz: number, _radius: number): void {
 }
 
 function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
-  sfx.playExplosion();
   triggerShockwave(cx, cz, 1.35);
   fx.spawnCarExplosion(cx, cz, radius);
+  builtWorld.damageStructuresInRadius(cx, cz, radius + 1.5, 160, (hx, hy, hz, dx, dz, info) => {
+    fx.spawnStructureHitEffects(hx, hy, hz, dx, dz, info, true);
+  });
   enemyMgr.alertNearby(cx, cz, 28, cx, cz);
 
   explodingCarColliderIds.clear();
@@ -3917,7 +3933,8 @@ function tick(now: number): void {
           },
           (amount) => {
             player.addSuppression(amount);
-          }
+          },
+          handleEnemyExplosion
         );
 
         builtWorld.updateCars(scaledDt, carUpdateCallbacks);
@@ -4136,7 +4153,8 @@ function tick(now: number): void {
             },
             (amount) => {
               player.addSuppression(amount);
-            }
+            },
+            handleEnemyExplosion
           );
 
           // Update cars (wobble, smoking, fire, burnout & 100% explosions)

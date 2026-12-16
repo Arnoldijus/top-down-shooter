@@ -555,19 +555,27 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
     ctx.rotate(-m.yaw);
     const pw = Math.max(1.5, m.len * worldToPx);
     const ph = Math.max(1.2, m.wid * worldToPx);
-    if (isMono) {
-      ctx.fillStyle = m.kind === 'dash' ? 'rgba(154, 154, 154, 0.56)' : 'rgba(190, 190, 190, 0.5)';
-    } else if (m.kind === 'dash') {
-      ctx.fillStyle = 'rgba(164, 138, 74, 0.56)';
-    } else if (m.kind === 'stall') {
-      ctx.fillStyle = 'rgba(176, 182, 178, 0.42)';
+    if (m.kind === 'skid') {
+      ctx.fillStyle = 'rgba(18, 20, 22, 0.68)';
+      const trackGap = Math.max(2.5, ph * 2.6);
+      const trackH = Math.max(1.2, ph * 0.72);
+      ctx.fillRect(-pw * 0.5, -trackGap * 0.5 - trackH * 0.5, pw, trackH);
+      ctx.fillRect(-pw * 0.5, trackGap * 0.5 - trackH * 0.5, pw, trackH);
     } else {
-      ctx.fillStyle = 'rgba(182, 186, 182, 0.52)';
+      if (isMono) {
+        ctx.fillStyle = m.kind === 'dash' ? 'rgba(154, 154, 154, 0.56)' : 'rgba(190, 190, 190, 0.5)';
+      } else if (m.kind === 'dash') {
+        ctx.fillStyle = 'rgba(164, 138, 74, 0.56)';
+      } else if (m.kind === 'stall') {
+        ctx.fillStyle = 'rgba(176, 182, 178, 0.42)';
+      } else {
+        ctx.fillStyle = 'rgba(182, 186, 182, 0.52)';
+      }
+      ctx.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+      // Pixel wear cutouts so markings look aged
+      ctx.fillStyle = 'rgba(46, 50, 55, 0.45)';
+      ctx.fillRect(-pw * 0.25, -ph * 0.5, Math.max(1, pw * 0.14), ph);
     }
-    ctx.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
-    // Pixel wear cutouts so markings look aged
-    ctx.fillStyle = 'rgba(46, 50, 55, 0.45)';
-    ctx.fillRect(-pw * 0.25, -ph * 0.5, Math.max(1, pw * 0.14), ph);
     ctx.restore();
   }
 

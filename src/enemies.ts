@@ -206,9 +206,10 @@ interface EnemyGrenade {
   targetZ: number;
   elapsed: number;
   duration: number;
+  fuseTimer: number;
+  landed: boolean;
+  trailAccum: number;
   bodyMesh: THREE.Mesh;
-  ringMesh: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
 }
 
 function wrapAngle(a: number): number {
@@ -653,8 +654,8 @@ export class EnemyManager {
       })
     );
 
-    const projGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 0.11, 0.65));
-    const projMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xff702b }));
+    const projGeo = this.trackGeo(new THREE.BoxGeometry(0.14, 0.14, 0.95));
+    const projMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xff9a3c }));
     this.projMesh = new THREE.InstancedMesh(projGeo, projMat, MAX_ENEMY_PROJECTILES);
     this.projMesh.frustumCulled = false;
     this.projMesh.count = 0;
@@ -681,25 +682,14 @@ export class EnemyManager {
       });
     }
 
-    const grenBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.24, 8));
-    const grenBodyMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x262b2f }));
-    const grenRingGeo = this.trackGeo(new THREE.RingGeometry(2.35, 2.6, 20));
-    grenRingGeo.rotateX(-Math.PI * 0.5);
+    const grenBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.13, 0.13, 0.28, 8));
+    const grenBodyMat = this.trackMat(
+      new THREE.MeshLambertMaterial({ color: 0x2a2f33, emissive: 0x5c1808, emissiveIntensity: 0.65 })
+    );
     for (let i = 0; i < MAX_ENEMY_GRENADES; i++) {
       const bodyMesh = new THREE.Mesh(grenBodyGeo, grenBodyMat);
       bodyMesh.visible = false;
-      const ringMat = this.trackMat(
-        new THREE.MeshBasicMaterial({
-          color: 0xd9482b,
-          transparent: true,
-          opacity: 0.55,
-          depthWrite: false,
-          side: THREE.DoubleSide
-        })
-      );
-      const ringMesh = new THREE.Mesh(grenRingGeo, ringMat);
-      ringMesh.visible = false;
-      this.group.add(bodyMesh, ringMesh);
+      this.group.add(bodyMesh);
       this.grenades.push({
         active: false,
         startX: 0,
@@ -708,10 +698,11 @@ export class EnemyManager {
         targetX: 0,
         targetZ: 0,
         elapsed: 0,
-        duration: 1.25,
-        bodyMesh,
-        ringMesh,
-        ringMat
+        duration: 1.15,
+        fuseTimer: 0.45,
+        landed: false,
+        trailAccum: 0,
+        bodyMesh
       });
     }
 
@@ -741,8 +732,8 @@ export class EnemyManager {
     for (let i = 0; i < this.grenades.length; i++) {
       const g = this.grenades[i];
       g.active = false;
+      g.landed = false;
       g.bodyMesh.visible = false;
-      g.ringMesh.visible = false;
     }
   }
 
@@ -3912,12 +3903,11 @@ export class EnemyManager {
     slot.targetZ = targetZ;
     slot.elapsed = 0;
     slot.duration = duration;
+    slot.fuseTimer = 0.45;
+    slot.landed = false;
+    slot.trailAccum = 0;
     slot.bodyMesh.position.set(sx, sy, sz);
     slot.bodyMesh.visible = true;
-    slot.ringMesh.position.set(targetX, 0.04, targetZ);
-    slot.ringMesh.scale.setScalar(1);
-    slot.ringMat.opacity = 0.38;
-    slot.ringMesh.visible = true;
 
     e.muzzleFlashTimer = 0.06;
     e.shoulderKick = Math.max(e.shoulderKick, 0.55);
@@ -3957,28 +3947,59 @@ export class EnemyManager {
     settings: GameSettings,
     onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
     onPerfectDodge?: () => void,
-    onFriendlyFireKill?: (isElite: boolean) => void
+    onFriendlyFireKill?: (isElite: boolean) => void,
+    onEnemyExplosion?: (x: number, z: number, radius: number) => void
   ): void {
     for (let i = 0; i < this.grenades.length; i++) {
       const g = this.grenades[i];
       if (!g.active) continue;
 
-      g.elapsed += dt;
-      const t = Math.min(1, g.elapsed / Math.max(0.05, g.duration));
-      const gx = g.startX + (g.targetX - g.startX) * t;
-      const gz = g.startZ + (g.targetZ - g.startZ) * t;
-      const gy = (1 - t) * g.startY + t * 0.14 + Math.sin(t * Math.PI) * 3.3;
+      g.trailAccum += dt;
+      let detonateNow = false;
 
-      g.bodyMesh.position.set(gx, gy, gz);
-      g.bodyMesh.rotation.x += dt * 7.5;
-      g.bodyMesh.rotation.z += dt * 5.2;
+      if (!g.landed) {
+        g.elapsed += dt;
+        const t = Math.min(1, g.elapsed / Math.max(0.05, g.duration));
+        const gx = g.startX + (g.targetX - g.startX) * t;
+        const gz = g.startZ + (g.targetZ - g.startZ) * t;
+        const gy = (1 - t) * g.startY + t * 0.16 + Math.sin(t * Math.PI) * 3.6;
 
-      g.ringMat.opacity = Math.max(0.22, Math.min(0.95, 0.35 + t * 0.38 + Math.sin(g.elapsed * 20) * 0.16));
+        g.bodyMesh.position.set(gx, gy, gz);
+        g.bodyMesh.rotation.x += dt * 8.0;
+        g.bodyMesh.rotation.z += dt * 5.6;
 
-      if (t >= 1) {
+        if (g.trailAccum >= 0.045) {
+          g.trailAccum = 0;
+          fx.spawnSmoke(gx, gy, gz, (Math.random() - 0.5) * 0.3, 0.35, (Math.random() - 0.5) * 0.3, 0.16, 0xbec6cc, 0.45, 0.9);
+          fx.spawnChipBurst(gx, gy, gz, 0, 0, 1, 0xff9b38, 0.45);
+        }
+
+        if (t >= 1) {
+          g.landed = true;
+          g.trailAccum = 0;
+          fx.spawnSmoke(g.targetX, 0.16, g.targetZ, 0, 0.55, 0, 0.28, 0xaba498, 0.45, 1.1);
+          fx.spawnChipBurst(g.targetX, 0.18, g.targetZ, 0, 1, 4, 0xffaa44, 0.75);
+        }
+      } else {
+        // Short physical ground fuse (0.45s) with tiny bounce + hissing sparks so player reads danger naturally
+        g.fuseTimer -= dt;
+        const bounceH = Math.max(0, Math.sin(Math.min(1, (0.45 - g.fuseTimer) / 0.18) * Math.PI)) * 0.28;
+        g.bodyMesh.position.set(g.targetX, 0.14 + bounceH, g.targetZ);
+        g.bodyMesh.rotation.x += dt * 4.0;
+        if (g.trailAccum >= 0.07) {
+          g.trailAccum = 0;
+          fx.spawnChipBurst(g.targetX, 0.22 + bounceH, g.targetZ, 0, 1, 3, 0xff8a24, 0.85);
+          fx.spawnSmoke(g.targetX, 0.24, g.targetZ, 0, 0.75, 0, 0.2, 0xd8dce0, 0.36, 0.9);
+        }
+        if (g.fuseTimer <= 0) {
+          detonateNow = true;
+        }
+      }
+
+      if (detonateNow) {
         g.active = false;
+        g.landed = false;
         g.bodyMesh.visible = false;
-        g.ringMesh.visible = false;
 
         const pdx = playerX - g.targetX;
         const pdz = playerZ - g.targetZ;
@@ -4102,11 +4123,8 @@ export class EnemyManager {
           }
         }
 
-        fx.spawnFlame(g.targetX, 0.25, g.targetZ, 0, 2.2, 0, 0.95, 0xff7a2e, 0.34);
-        fx.spawnFlame(g.targetX + 0.22, 0.2, g.targetZ - 0.18, 0.5, 1.5, -0.4, 0.72, 0xffb347, 0.28);
-        fx.spawnSmoke(g.targetX, 0.35, g.targetZ, 0, 1.4, 0, 0.65, 0x2c2f33, 0.95, 1.4);
-        fx.spawnChipBurst(g.targetX, 0.22, g.targetZ, 0, 1, 14, 0x3b3834, 1.25);
-        fx.spawnImpactMark(g.targetX, g.targetZ, 0.95, 0x1b1e22);
+        fx.spawnGrenadeExplosion(g.targetX, g.targetZ, 3.6);
+        onEnemyExplosion?.(g.targetX, g.targetZ, 3.6);
       }
     }
   }
@@ -4125,7 +4143,8 @@ export class EnemyManager {
     onPlayerHit: (damage: number, dirX: number, dirZ: number) => void,
     onPerfectDodge?: () => void,
     onFriendlyFireKill?: (isElite: boolean) => void,
-    onPlayerSuppressed?: (amount: number) => void
+    onPlayerSuppressed?: (amount: number) => void,
+    onEnemyExplosion?: (x: number, z: number, radius: number) => void
   ): void {
     this.elapsedTime += dt;
     const moveOut = { x: 0, z: 0 };
@@ -6628,7 +6647,8 @@ export class EnemyManager {
       settings,
       onPlayerHit,
       onPerfectDodge,
-      onFriendlyFireKill
+      onFriendlyFireKill,
+      onEnemyExplosion
     );
   }
 

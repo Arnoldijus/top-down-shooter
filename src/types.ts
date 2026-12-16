@@ -313,7 +313,7 @@ export interface WorldGrid {
   treePits: Array<{ x: number; z: number; halfSize: number }>;
   parkingStalls: Array<{ x: number; z: number; yaw: number }>;
   roadMarkings: Array<{
-    kind: 'dash' | 'stop' | 'stall' | 'crosswalk';
+    kind: 'dash' | 'stop' | 'stall' | 'crosswalk' | 'skid';
     x: number;
     z: number;
     yaw: number;
@@ -375,37 +375,37 @@ export interface GameSettings {
 
 export const DEFAULT_SETTINGS: GameSettings = {
   arenaSize: 100,
-  dashCooldown: 1.3,
-  cameraLookAhead: 2.0,
-  pistolTurnSpeed: 33,
-  rifleTurnSpeed: 27,
-  hitFlinchForce: 1.15,
-  cameraKickback: 0.42,
-  aimSettleSpeed: 1.35,
+  dashCooldown: 1.9,
+  cameraLookAhead: 2.1,
+  pistolTurnSpeed: 24,
+  rifleTurnSpeed: 20,
+  hitFlinchForce: 1.25,
+  cameraKickback: 0.52,
+  aimSettleSpeed: 1.25,
   pistolMagSize: 6,
   rifleMagSize: 30,
-  reloadTime: 1.25,
+  reloadTime: 1.35,
   dirtGrassDensity: 1.65,
   treeHeightScale: 1.4,
   canopyFadeOpacity: 0.3,
   renderHeight: 480,
   showBarrelLead: false,
-  enemyAccuracy: 1.8,
-  enemyCourage: 1.4,
-  playerMoveSpeed: 5.6,
-  firingSpeedMul: 0.92,
+  enemyAccuracy: 1.6,
+  enemyCourage: 1.35,
+  playerMoveSpeed: 4.1,
+  firingSpeedMul: 0.74,
   shotgunEffectiveRange: 10,
   rifleEffectiveRange: 18,
   groundSpreadScale: 1.1,
-  rusherSpeed: 5,
-  enemyProjectileSpeedMul: 1.6,
-  rifleFireInterval: 0.2,
-  impactForceMul: 1.15,
+  rusherSpeed: 3.9,
+  enemyProjectileSpeedMul: 1.1,
+  rifleFireInterval: 0.26,
+  impactForceMul: 1.25,
   hitVignetteStrength: 1,
   rusherHp: 55,
   shieldHeatCapacity: 360,
   shieldRestDuration: 4,
-  heavyAimTime: 0.5,
+  heavyAimTime: 0.55,
   heavyArmorCapacity: 320
 };
 
@@ -432,16 +432,16 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
   pistol: {
     id: 'pistol',
     label: 'SHOTGUN',
-    fireInterval: 0.5,
-    damage: 18,
-    armorDamage: 12,
+    fireInterval: 0.64,
+    damage: 20,
+    armorDamage: 14,
     baseSpread: 0.018,
     maxSpread: 0.09,
     moveSpreadFactor: 0.006,
     turnSpreadFactor: 0.005,
-    recoilBloom: 0.02,
-    kickStrength: 0.52,
-    knockback: 2.8,
+    recoilBloom: 0.022,
+    kickStrength: 0.62,
+    knockback: 3.2,
     range: 20,
     muzzleOffsetForward: 0.68,
     muzzleOffsetRight: 0.18,
@@ -450,16 +450,16 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
   rifle: {
     id: 'rifle',
     label: 'HEAVY RIFLE',
-    fireInterval: 0.2,
-    damage: 32,
-    armorDamage: 36,
+    fireInterval: 0.26,
+    damage: 34,
+    armorDamage: 38,
     baseSpread: 0.004,
     maxSpread: 0.055,
     moveSpreadFactor: 0.005,
     turnSpreadFactor: 0.004,
-    recoilBloom: 0.01,
-    kickStrength: 0.38,
-    knockback: 0.85,
+    recoilBloom: 0.012,
+    kickStrength: 0.44,
+    knockback: 1.0,
     range: 52,
     muzzleOffsetForward: 0.94,
     muzzleOffsetRight: 0.21,
@@ -813,7 +813,7 @@ export function createScarFromEcho(
   return scar;
 }
 
-export const TUNING_STORAGE_KEY = 'vilnius_shooter_defaults_v1';
+export const TUNING_STORAGE_KEY = 'vilnius_shooter_defaults_v2';
 
 export interface SavedTuningBundle {
   settings: GameSettings;

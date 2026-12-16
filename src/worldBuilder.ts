@@ -259,6 +259,13 @@ export interface BuiltWorld {
     damage: number
   ) => StructureHitResult;
   hitTree: (treeIdx: number, dirX: number, dirZ: number) => void;
+  damageStructuresInRadius: (
+    cx: number,
+    cz: number,
+    radius: number,
+    damage: number,
+    onStructHit: (hx: number, hy: number, hz: number, dx: number, dz: number, info: StructureHitResult) => void
+  ) => void;
   updateCars: (dt: number, callbacks: CarUpdateCallbacks) => void;
   updateHub?: (dt: number, playerX: number, playerZ: number) => readonly HubCalloutView[];
   dispose: () => void;
@@ -3544,6 +3551,38 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     ts.swayDirZ = dirZ;
   };
 
+  const blastQueryScratch: ColliderBox[] = [];
+  const damageStructuresInRadius = (
+    cx: number,
+    cz: number,
+    radius: number,
+    damage: number,
+    onStructHit: (hx: number, hy: number, hz: number, dx: number, dz: number, info: StructureHitResult) => void
+  ) => {
+    const nearby = spatialHash.queryRadius(cx, cz, radius, blastQueryScratch);
+    const rSq = radius * radius;
+    for (let i = 0; i < nearby.length; i++) {
+      const c = nearby[i];
+      if (c.disabled || c.isCarCabin || c.kind === 'car') continue;
+      const dx = c.x - cx;
+      const dz = c.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rSq) continue;
+      const dist = Math.sqrt(dSq);
+      const nx = dist > 0.01 ? dx / dist : 0;
+      const nz = dist > 0.01 ? dz / dist : 1;
+      if (c.kind === 'tree') {
+        hitTree(c.refIndex, nx, nz);
+        continue;
+      }
+      const falloff = Math.max(0.35, 1 - dist / radius);
+      const info = hitStructure(c, c.x, Math.min(1.1, c.topY * 0.65), c.z, nx, nz, damage * falloff);
+      if (info.destroyed || info.stageChanged || info.plateKnockedOff || info.lampCut) {
+        onStructHit(c.x, Math.min(1.1, c.topY * 0.65), c.z, nx, nz, info);
+      }
+    }
+  };
+
   const hitProp = (
     propIdx: number,
     damage: number
@@ -5081,6 +5120,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     hitProp,
     hitStructure,
     hitTree,
+    damageStructuresInRadius,
     updateCars,
     updateHub,
     dispose
