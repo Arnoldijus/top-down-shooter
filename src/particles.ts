@@ -24,6 +24,8 @@ interface PhysItem {
   floorY: number;
   bounce: number;
   fadeOut: boolean;
+  hotColorHex?: number;
+  coolColorHex?: number;
 }
 
 interface WeatherItem {
@@ -58,14 +60,18 @@ interface SmokeItem {
 
 interface TracerItem {
   active: boolean;
-  x: number;
-  y: number;
-  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  totalDist: number;
+  traveled: number;
+  speed: number;
+  boltLen: number;
   pitch: number;
   yaw: number;
-  len: number;
-  life: number;
-  maxLife: number;
 }
 
 interface CryoGrenadeItem {
@@ -370,10 +376,10 @@ export class FxPoolManager {
     // Casings
     for (let i = 0; i < this.casingCap; i++) this.casings.push(makeEmptyPhys(0.02, 0.36, false));
     this.casingMesh = makeHiddenMesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.16, 6),
+      new THREE.CylinderGeometry(0.023, 0.023, 0.105, 6),
       new THREE.MeshLambertMaterial({ color: 0xffffff }),
       this.casingCap,
-      0xe6c86a
+      0xb59548
     );
 
     // Dropped Magazines
@@ -541,12 +547,26 @@ export class FxPoolManager {
     );
     this.bloodDecalMesh.renderOrder = 1;
 
-    // Tracers
+    // Flying Ballistic Tracers (short fast streak, never a full-screen static laser)
     for (let i = 0; i < this.tracerCap; i++) {
-      this.tracers.push({ active: false, x: 0, y: -50, z: 0, pitch: 0, yaw: 0, len: 1, life: 0, maxLife: 0.08 });
+      this.tracers.push({
+        active: false,
+        sx: 0,
+        sy: -50,
+        sz: 0,
+        dx: 0,
+        dy: 0,
+        dz: 1,
+        totalDist: 1,
+        traveled: 0,
+        speed: 100,
+        boltLen: 1.6,
+        pitch: 0,
+        yaw: 0
+      });
     }
     this.tracerMesh = makeHiddenMesh(
-      new THREE.BoxGeometry(0.072, 0.072, 1.0),
+      new THREE.BoxGeometry(0.042, 0.042, 1.0),
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
       this.tracerCap,
       0xffeaab
@@ -1629,31 +1649,44 @@ export class FxPoolManager {
     }
   }
 
-  spawnShellCasing(x: number, y: number, z: number, rightX: number, rightZ: number, fwdX: number, fwdZ: number): void {
+  spawnShellCasing(
+    x: number,
+    y: number,
+    z: number,
+    rightX: number,
+    rightZ: number,
+    fwdX: number,
+    fwdZ: number,
+    weapon: WeaponId = 'rifle'
+  ): void {
     const idx = this.casingCursor;
     this.casingCursor = (this.casingCursor + 1) % this.casingCap;
     const item = this.casings[idx];
+    const isShotgun = weapon === 'pistol';
     item.active = true;
     item.settled = false;
     item.x = x;
     item.y = y;
     item.z = z;
-    const spd = 2.8 + Math.random() * 1.6;
-    item.vx = rightX * spd - fwdX * (0.65 + Math.random() * 0.65) + (Math.random() - 0.5) * 0.45;
-    item.vy = 2.7 + Math.random() * 1.2;
-    item.vz = rightZ * spd - fwdZ * (0.65 + Math.random() * 0.65) + (Math.random() - 0.5) * 0.45;
+    const spd = 2.4 + Math.random() * 1.5;
+    item.vx = rightX * spd - fwdX * (0.55 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.45;
+    item.vy = 2.3 + Math.random() * 1.1;
+    item.vz = rightZ * spd - fwdZ * (0.55 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.45;
     item.rx = Math.random() * 6;
     item.ry = Math.random() * 6;
     item.rz = Math.random() * 6;
-    item.vrx = (Math.random() - 0.5) * 26;
-    item.vry = (Math.random() - 0.5) * 22;
-    item.vrz = (Math.random() - 0.5) * 26;
-    item.sx = 1;
-    item.sy = 1;
-    item.sz = 1;
+    item.vrx = (Math.random() - 0.5) * 28;
+    item.vry = (Math.random() - 0.5) * 24;
+    item.vrz = (Math.random() - 0.5) * 28;
+    // Shotgun shells are slightly thicker & red; rifle casings are slim burnished brass
+    item.sx = isShotgun ? 1.25 : 0.95;
+    item.sy = isShotgun ? 1.12 : 1.0;
+    item.sz = isShotgun ? 1.25 : 0.95;
     item.life = 9999;
     item.maxLife = 9999;
-    this.casingMesh.setColorAt(idx, this.color.setHex(0xe8c96c));
+    item.hotColorHex = isShotgun ? 0xf2523e : 0xffe89c;
+    item.coolColorHex = isShotgun ? 0x8f221e : 0x8a6d2e;
+    this.casingMesh.setColorAt(idx, this.color.setHex(item.hotColorHex));
     if (this.casingMesh.instanceColor) this.casingMesh.instanceColor.needsUpdate = true;
   }
 
@@ -1809,33 +1842,23 @@ export class FxPoolManager {
     const dy = ey - sy;
     const dz = ez - sz;
     const horiz = Math.hypot(dx, dz);
-    const len = Math.max(0.5, Math.hypot(horiz, dy));
+    const len = Math.max(0.4, Math.hypot(horiz, dy));
+    const invLen = 1 / len;
     const item = this.tracers[idx];
     item.active = true;
-    item.x = (sx + ex) * 0.5;
-    item.y = (sy + ey) * 0.5;
-    item.z = (sz + ez) * 0.5;
+    item.sx = sx;
+    item.sy = sy;
+    item.sz = sz;
+    item.dx = dx * invLen;
+    item.dy = dy * invLen;
+    item.dz = dz * invLen;
+    item.totalDist = len;
+    item.boltLen = Math.min(len, 1.95);
+    item.traveled = Math.min(len, 0.85);
+    item.speed = 115.0;
     item.yaw = Math.atan2(dx, dz);
     item.pitch = -Math.atan2(dy, Math.max(0.01, horiz));
-    item.len = len;
-    item.maxLife = 0.072;
-    item.life = item.maxLife;
     this.tracerMesh.setColorAt(idx, this.color.setHex(colorHex));
-    if (len > 3.0 && Math.random() < 0.65) {
-      const t = 0.35 + Math.random() * 0.35;
-      this.spawnSmoke(
-        sx + dx * t,
-        sy + dy * t,
-        sz + dz * t,
-        (Math.random() - 0.5) * 0.25,
-        0.22,
-        (Math.random() - 0.5) * 0.25,
-        0.13,
-        0xbec4c9,
-        0.34,
-        0.8
-      );
-    }
     if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
   }
 
@@ -2053,6 +2076,9 @@ export class FxPoolManager {
     this.spawnShardBurst(x, 0.95, z, 0, 0, 12, 0x26292d, 1.15);
   }
 
+  private readonly glintFlashColor = new THREE.Color(0xfff8dc);
+  private readonly glintBaseColor = new THREE.Color();
+
   private stepPhysPool(
     list: PhysItem[],
     mesh: THREE.InstancedMesh,
@@ -2060,6 +2086,7 @@ export class FxPoolManager {
     settleRx = Math.PI * 0.5
   ): void {
     let dirty = false;
+    let colorDirty = false;
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       if (!p.active) continue;
@@ -2113,7 +2140,18 @@ export class FxPoolManager {
             p.vz = 0;
             p.rx = settleRx;
             p.rz = 0;
+            if (p.coolColorHex !== undefined) {
+              mesh.setColorAt(i, this.color.setHex(p.coolColorHex));
+              colorDirty = true;
+            }
           }
+        }
+        // Subtle metallic specular glint while spinning in mid-air
+        if (!p.settled && p.hotColorHex !== undefined) {
+          const glint = Math.pow(Math.abs(Math.sin(p.rx * 1.8 + p.ry)), 3);
+          this.glintBaseColor.setHex(p.hotColorHex).lerp(this.glintFlashColor, glint * 0.62);
+          mesh.setColorAt(i, this.glintBaseColor);
+          colorDirty = true;
         }
         dirty = true;
       } else if (!p.fadeOut) {
@@ -2130,6 +2168,7 @@ export class FxPoolManager {
       mesh.setMatrixAt(i, this.dummy.matrix);
     }
     if (dirty) mesh.instanceMatrix.needsUpdate = true;
+    if (colorDirty && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
   update(
@@ -2235,14 +2274,17 @@ export class FxPoolManager {
     }
     if (smokeDirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
 
-    // Tracers (YXZ rotation supports downward pitch toward pavement)
+    // Flying Ballistic Tracers (short fast projectile bolt from muzzle to impact)
     let tracerDirty = false;
     this.dummy.rotation.order = 'YXZ';
     for (let i = 0; i < this.tracerCap; i++) {
       const tr = this.tracers[i];
       if (!tr.active) continue;
-      tr.life -= dt;
-      if (tr.life <= 0) {
+      tr.traveled += tr.speed * dt;
+      const head = Math.min(tr.totalDist, tr.traveled);
+      const tail = Math.max(0, tr.traveled - tr.boltLen);
+      const segLen = head - tail;
+      if (tail >= tr.totalDist || segLen <= 0.04) {
         tr.active = false;
         this.dummy.position.set(0, -50, 0);
         this.dummy.rotation.set(0, 0, 0);
@@ -2252,10 +2294,14 @@ export class FxPoolManager {
         tracerDirty = true;
         continue;
       }
-      const w = tr.life / tr.maxLife;
-      this.dummy.position.set(tr.x, tr.y, tr.z);
+      const mid = (head + tail) * 0.5;
+      this.dummy.position.set(
+        tr.sx + tr.dx * mid,
+        tr.sy + tr.dy * mid,
+        tr.sz + tr.dz * mid
+      );
       this.dummy.rotation.set(tr.pitch, tr.yaw, 0);
-      this.dummy.scale.set(w, w, tr.len);
+      this.dummy.scale.set(1, 1, segLen);
       this.dummy.updateMatrix();
       this.tracerMesh.setMatrixAt(i, this.dummy.matrix);
       tracerDirty = true;

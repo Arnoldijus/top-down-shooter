@@ -36,6 +36,221 @@ function wrapAngle(a: number): number {
   return a;
 }
 
+function createMuzzleFlashTextures(): THREE.CanvasTexture[] {
+  const textures: THREE.CanvasTexture[] = [];
+  const size = 64;
+
+  const makeTex = (draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, size, size);
+    draw(ctx);
+    const tex = new THREE.CanvasTexture(c);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  // Helper: draw glowing flame polygon from base (x=32, y=58) shooting upward toward y=0
+  const fillFlame = (
+    ctx: CanvasRenderingContext2D,
+    pts: Array<[number, number]>,
+    innerColor: string,
+    outerColor: string,
+    cx = 32,
+    cy = 52,
+    rad = 48
+  ) => {
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy - rad * 0.35, rad);
+    grad.addColorStop(0, innerColor);
+    grad.addColorStop(0.42, outerColor);
+    grad.addColorStop(1, 'rgba(255, 110, 20, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawCore = (ctx: CanvasRenderingContext2D, rx = 8, ry = 12, cy = 50) => {
+    const g = ctx.createRadialGradient(32, cy, 1, 32, cy, Math.max(rx, ry));
+    g.addColorStop(0, 'rgba(255, 255, 240, 0.98)');
+    g.addColorStop(0.55, 'rgba(255, 224, 130, 0.72)');
+    g.addColorStop(1, 'rgba(255, 160, 40, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(32, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  const drawSparks = (ctx: CanvasRenderingContext2D, sparks: Array<[number, number, number]>) => {
+    ctx.fillStyle = 'rgba(255, 235, 165, 0.9)';
+    for (let i = 0; i < sparks.length; i++) {
+      const [sx, sy, r] = sparks[i];
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  // Variant 0: Classic Compensator Cross (forward spear + twin horizontal side gas jets)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [32, 4], [38, 34], [60, 44], [39, 51], [35, 60], [29, 60], [25, 51], [4, 44], [26, 34]
+        ],
+        'rgba(255, 248, 210, 0.95)',
+        'rgba(255, 155, 42, 0.82)',
+        32, 46, 46
+      );
+      drawCore(ctx, 8, 13, 47);
+    })
+  );
+
+  // Variant 1: Wide Ragged Blast Cone (heavy shotgun / muzzle blast)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [32, 8], [43, 18], [56, 26], [48, 42], [54, 52], [36, 58], [28, 58], [10, 52], [16, 42], [8, 26], [21, 18]
+        ],
+        'rgba(255, 242, 196, 0.92)',
+        'rgba(255, 132, 32, 0.78)',
+        32, 48, 48
+      );
+      drawCore(ctx, 11, 12, 48);
+      drawSparks(ctx, [[12, 14, 1.5], [52, 16, 1.4], [34, 4, 1.3], [22, 10, 1.2]]);
+    })
+  );
+
+  // Variant 2: Asymmetric Side-Jet (heavier left vent + diagonal spark tongue)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [29, 6], [37, 26], [52, 36], [38, 48], [35, 59], [27, 59], [22, 50], [3, 40], [18, 32], [22, 18]
+        ],
+        'rgba(255, 246, 200, 0.94)',
+        'rgba(255, 145, 36, 0.8)',
+        31, 46, 46
+      );
+      drawCore(ctx, 8, 12, 47);
+      drawSparks(ctx, [[8, 28, 1.5], [16, 12, 1.2], [48, 22, 1.3]]);
+    })
+  );
+
+  // Variant 3: Tri-Lobe Muzzle Brake (central lance + 2 angled 45-deg jets)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [32, 5], [37, 30], [56, 18], [42, 43], [36, 58], [28, 58], [22, 43], [8, 18], [27, 30]
+        ],
+        'rgba(255, 250, 218, 0.96)',
+        'rgba(255, 162, 46, 0.82)',
+        32, 44, 46
+      );
+      drawCore(ctx, 7, 13, 46);
+    })
+  );
+
+  // Variant 4: Compact Tactical Star (tight 5-point crisp burst)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [32, 14], [38, 34], [54, 34], [41, 45], [46, 57], [32, 52], [18, 57], [23, 45], [10, 34], [26, 34]
+        ],
+        'rgba(255, 252, 224, 0.96)',
+        'rgba(255, 174, 58, 0.8)',
+        32, 44, 36
+      );
+      drawCore(ctx, 7, 9, 44);
+    })
+  );
+
+  // Variant 5: Split Fork Flame (bifurcated double-tongue + core)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [24, 7], [32, 24], [40, 8], [44, 34], [52, 46], [36, 58], [28, 58], [12, 46], [20, 34]
+        ],
+        'rgba(255, 246, 206, 0.93)',
+        'rgba(255, 138, 34, 0.78)',
+        32, 46, 46
+      );
+      drawCore(ctx, 9, 11, 48);
+      drawSparks(ctx, [[32, 10, 1.4], [14, 24, 1.2], [50, 26, 1.2]]);
+    })
+  );
+
+  // Variant 6: Long Supersonic Spike (narrow high-velocity rifle lance)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [32, 2], [38, 28], [48, 44], [37, 54], [34, 61], [30, 61], [27, 54], [16, 44], [26, 28]
+        ],
+        'rgba(255, 254, 232, 0.98)',
+        'rgba(255, 168, 52, 0.8)',
+        32, 46, 50
+      );
+      drawCore(ctx, 6, 16, 44);
+    })
+  );
+
+  // Variant 7: Ragged Fireball + Spark Ring
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [30, 12], [40, 16], [48, 28], [44, 42], [48, 52], [34, 58], [24, 56], [14, 46], [18, 30], [22, 18]
+        ],
+        'rgba(255, 238, 182, 0.9)',
+        'rgba(255, 122, 26, 0.76)',
+        32, 44, 42
+      );
+      drawCore(ctx, 10, 11, 45);
+      drawSparks(ctx, [[10, 20, 1.6], [54, 22, 1.5], [24, 6, 1.4], [44, 8, 1.3], [8, 42, 1.2], [56, 44, 1.2]]);
+    })
+  );
+
+  // Variant 8: Twin-Port V-Blast (heavy angled dual-vent jet)
+  textures.push(
+    makeTex((ctx) => {
+      fillFlame(
+        ctx,
+        [
+          [16, 10], [32, 30], [48, 10], [50, 36], [40, 52], [34, 60], [30, 60], [24, 52], [14, 36]
+        ],
+        'rgba(255, 248, 212, 0.95)',
+        'rgba(255, 150, 38, 0.8)',
+        32, 46, 46
+      );
+      drawCore(ctx, 8, 12, 47);
+      drawSparks(ctx, [[32, 14, 1.5], [10, 22, 1.3], [54, 22, 1.3]]);
+    })
+  );
+
+  return textures;
+}
+
 export class PlayerController {
   readonly root = new THREE.Group();
   private readonly pelvisGroup = new THREE.Group();
@@ -58,6 +273,10 @@ export class PlayerController {
   private readonly rifleEjectAnchor = new THREE.Object3D();
   private readonly pistolFlashMesh: THREE.Group;
   private readonly rifleFlashMesh: THREE.Group;
+  private readonly pistolFlashMat: THREE.MeshBasicMaterial;
+  private readonly rifleFlashMat: THREE.MeshBasicMaterial;
+  private readonly flashTextures: THREE.CanvasTexture[];
+  private lastFlashVariant = -1;
   private readonly shadowMesh: THREE.Mesh;
 
   x = 0;
@@ -219,7 +438,6 @@ export class PlayerController {
     const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262b30 }));
     const gunMetalMat = addMat(new THREE.MeshLambertMaterial({ color: 0x384047 }));
     const gunWoodMat = addMat(new THREE.MeshLambertMaterial({ color: 0x4a3829 }));
-    const flashMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffe49e }));
 
     // Pelvis & Articulated Legs (Hip -> Knee -> Boot, standing height boot bottom at y = 0.0)
     this.pelvisGroup.rotation.order = 'YXZ';
@@ -409,31 +627,57 @@ export class PlayerController {
       this.rifleEjectAnchor
     );
 
-    const flashCoreMat = addMat(new THREE.MeshBasicMaterial({ color: 0xfff5cc }));
-    const flashSideMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffa638 }));
-    const flashFwdGeo = addGeo(new THREE.OctahedronGeometry(0.17, 0));
-    flashFwdGeo.scale(0.85, 0.85, 2.35);
-    const flashSideGeo = addGeo(new THREE.OctahedronGeometry(0.13, 0));
-    flashSideGeo.scale(2.45, 0.72, 0.78);
+    this.flashTextures = createMuzzleFlashTextures();
+    // Plane oriented flat horizontally along +Z (top of texture = +Z forward, bottom = barrel tip)
+    const flashHorizGeo = addGeo(new THREE.PlaneGeometry(0.82, 1.05));
+    flashHorizGeo.rotateX(Math.PI * 0.5);
+    flashHorizGeo.translate(0, 0, 0.44);
 
-    const makeMuzzleFlashGroup = (zOff: number): THREE.Group => {
+    // Crossed secondary plane for 3D volumetric fullness at camera angle
+    const flashCrossGeo = addGeo(new THREE.PlaneGeometry(0.68, 0.96));
+    flashCrossGeo.rotateX(Math.PI * 0.5);
+    flashCrossGeo.rotateZ(Math.PI * 0.38);
+    flashCrossGeo.translate(0, 0, 0.42);
+
+    this.pistolFlashMat = addMat(
+      new THREE.MeshBasicMaterial({
+        map: this.flashTextures[0],
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      })
+    );
+    this.rifleFlashMat = addMat(
+      new THREE.MeshBasicMaterial({
+        map: this.flashTextures[0],
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      })
+    );
+
+    const makeMuzzleFlashGroup = (zOff: number, mat: THREE.MeshBasicMaterial): THREE.Group => {
       const fg = new THREE.Group();
       fg.position.set(0, 0, zOff);
-      const fwd = new THREE.Mesh(flashFwdGeo, flashCoreMat);
-      fwd.position.set(0, 0, 0.16);
-      const side = new THREE.Mesh(flashSideGeo, flashSideMat);
-      side.position.set(0, 0, 0.04);
-      const outer = new THREE.Mesh(addGeo(new THREE.OctahedronGeometry(0.16, 0)), flashMat);
-      outer.position.set(0, 0, 0.09);
-      fg.add(fwd, side, outer);
+      const p1 = new THREE.Mesh(flashHorizGeo, mat);
+      const p2 = new THREE.Mesh(flashCrossGeo, mat);
+      p1.renderOrder = 4;
+      p2.renderOrder = 4;
+      fg.add(p1, p2);
       fg.visible = false;
       return fg;
     };
 
-    this.pistolFlashMesh = makeMuzzleFlashGroup(0.05);
+    this.pistolFlashMesh = makeMuzzleFlashGroup(0.02, this.pistolFlashMat);
     this.pistolMuzzleAnchor.add(this.pistolFlashMesh);
 
-    this.rifleFlashMesh = makeMuzzleFlashGroup(0.06);
+    this.rifleFlashMesh = makeMuzzleFlashGroup(0.02, this.rifleFlashMat);
     this.rifleMuzzleAnchor.add(this.rifleFlashMesh);
 
     this.rightElbowPivot.add(this.pistolGroup, this.rifleGroup);
@@ -1361,14 +1605,15 @@ export class PlayerController {
         );
         this.x = this.moveOut.x;
         this.z = this.moveOut.z;
+      }
+      if (inLen > 0.01 && speed > 0.18) {
         this.walkPhase += dt * speed * 2.8;
-
         const moveYaw = Math.atan2(this.vx, this.vz);
         const legErr = wrapAngle(moveYaw - this.legYaw);
         this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 10));
       } else {
         const legErr = wrapAngle(this.torsoYaw - this.legYaw);
-        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 6));
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 5));
       }
     }
 
@@ -1625,23 +1870,23 @@ export class PlayerController {
       this.leftShoulderPivot.rotation.set(-1.25, -0.35, 0);
       this.leftElbowPivot.rotation.x = -0.45;
     } else {
-      // Right arm: heavy bolter-style sharp Z-kick & barrel climb + slow weighty settle
-      const recoilPitch = isRifle ? 0.28 : 0.42;
-      const recoilBackZ = isRifle ? 0.135 : 0.185;
+      // Right arm: axial straight-back recoil into shoulder (barrel stays level, never points at sky)
+      const recoilPitch = isRifle ? 0.05 : 0.08;
+      const recoilBackZ = isRifle ? 0.145 : 0.19;
       this.rightShoulderPivot.position.z = 0.01 - recoil * recoilBackZ;
       this.rightShoulderPivot.rotation.x =
         -0.34 - recoil * recoilPitch + this.reloadLower * 0.5 + breath * 0.018;
       this.rightElbowPivot.rotation.x =
-        -1.23 - recoil * (isRifle ? 0.22 : 0.30) + this.reloadLower * 0.22;
+        -1.23 + recoil * (isRifle ? 0.04 : 0.06) + this.reloadLower * 0.22;
 
-      // Left arm: welded to forend, riding the heavy kickback in sync
+      // Left arm: welded to forend, riding straight-back kick in sync
       const baseShX = isRifle ? -0.94 : -0.9;
       const baseShY = isRifle ? -0.68 : -0.72;
       const baseElX = isRifle ? -0.68 : -0.74;
       const gunShX =
-        baseShX - recoil * (recoilPitch * 0.92) + this.reloadLower * 0.42 + breath * 0.014;
-      const gunShY = baseShY + recoil * 0.08 + this.reloadLower * 0.24;
-      const gunElX = baseElX - recoil * (isRifle ? 0.18 : 0.25) - this.reloadLower * 0.28;
+        baseShX - recoil * recoilPitch + this.reloadLower * 0.42 + breath * 0.014;
+      const gunShY = baseShY + recoil * 0.06 + this.reloadLower * 0.24;
+      const gunElX = baseElX + recoil * 0.04 - this.reloadLower * 0.28;
 
       this.leftShoulderPivot.position.z = 0.04 - recoil * (recoilBackZ * 0.85) + shoveSwing * 0.1;
       this.leftShoulderPivot.rotation.set(
@@ -1656,11 +1901,9 @@ export class PlayerController {
     this.pistolFlashMesh.visible = showFlash && this.weapon === 'pistol';
     this.rifleFlashMesh.visible = showFlash && this.weapon === 'rifle';
     if (showFlash) {
-      const flashMesh = isRifle ? this.rifleFlashMesh : this.pistolFlashMesh;
-      const baseS = isRifle ? 1.05 : 1.35;
-      const s = baseS * (0.85 + Math.random() * 0.45);
-      flashMesh.scale.set(s, s, s * (1.15 + Math.random() * 0.35));
-      flashMesh.rotation.z = (Math.random() - 0.5) * 0.55;
+      const flashMat = isRifle ? this.rifleFlashMat : this.pistolFlashMat;
+      const t = Math.min(1, this.muzzleFlashTimer / 0.042);
+      flashMat.opacity = 0.25 + t * 0.72;
     }
   }
 
@@ -1692,12 +1935,27 @@ export class PlayerController {
     const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
     this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
     this.firingMoveTimer = 0.32;
-    this.muzzleFlashTimer = 0.068;
-    this.barrelSmokeTimer = 1.65;
-    this.recoilKickArm = Math.min(1.35, this.recoilKickArm * 0.35 + 1.0);
-    this.recoilKickVel = this.weapon === 'rifle' ? 4.2 : 5.8;
-    this.recoilBodyKick = Math.min(1.25, this.recoilBodyKick * 0.35 + (this.weapon === 'rifle' ? 0.85 : 1.15));
-    this.recoilBodyVel = this.weapon === 'rifle' ? 2.6 : 4.0;
+    this.muzzleFlashTimer = 0.042;
+    this.barrelSmokeTimer = 1.55;
+    this.recoilKickArm = Math.min(1.25, this.recoilKickArm * 0.3 + 1.0);
+    this.recoilKickVel = this.weapon === 'rifle' ? 3.8 : 5.2;
+    this.recoilBodyKick = Math.min(1.15, this.recoilBodyKick * 0.3 + (this.weapon === 'rifle' ? 0.72 : 1.0));
+    this.recoilBodyVel = this.weapon === 'rifle' ? 2.2 : 3.2;
+
+    // Pick a fresh muzzle flash shape from 9 distinct variants (never repeat twice in a row)
+    let nextVariant = Math.floor(Math.random() * this.flashTextures.length);
+    if (nextVariant === this.lastFlashVariant) {
+      nextVariant = (nextVariant + 1 + Math.floor(Math.random() * (this.flashTextures.length - 1))) % this.flashTextures.length;
+    }
+    this.lastFlashVariant = nextVariant;
+    const activeFlashMat = this.weapon === 'rifle' ? this.rifleFlashMat : this.pistolFlashMat;
+    const activeFlashMesh = this.weapon === 'rifle' ? this.rifleFlashMesh : this.pistolFlashMesh;
+    activeFlashMat.map = this.flashTextures[nextVariant];
+    activeFlashMat.needsUpdate = true;
+    const flipX = Math.random() < 0.5 ? -1 : 1;
+    const baseS = this.weapon === 'rifle' ? 0.88 + Math.random() * 0.36 : 1.12 + Math.random() * 0.42;
+    activeFlashMesh.scale.set(baseS * flipX, baseS, baseS * (0.88 + Math.random() * 0.35));
+    activeFlashMesh.rotation.z = (Math.random() - 0.5) * 0.25;
 
     if (mods.heatPerShot > 0) {
       prog.heat = Math.min(100, prog.heat + mods.heatPerShot);
@@ -1733,20 +1991,15 @@ export class PlayerController {
     const kickDirZ = Math.cos(this.torsoYaw);
     renderer.addDirectionalKick(-kickDirX, -kickDirZ, spec.kickStrength * settings.cameraKickback);
 
-    // Subtle physical recoil pushback into character stance
-    const stancePush = this.weapon === 'rifle' ? 0.35 : 0.72;
-    this.vx -= kickDirX * stancePush;
-    this.vz -= kickDirZ * stancePush;
-
     fx.triggerPointLight(
       mx,
       my + 0.08,
       mz,
       empowered ? 0xffe896 : 0xffc468,
-      this.weapon === 'rifle' ? 8.8 : 11.2,
-      0.078
+      this.weapon === 'rifle' ? 7.6 : 10.0,
+      0.06
     );
-    fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ);
+    fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ, this.weapon);
     // Crisp muzzle gas & cordite puff
     fx.spawnSmoke(
       mx,
@@ -2291,14 +2544,15 @@ export class PlayerController {
     const hitLeanSide = hitEase > 0 ? -Math.sin(relHitAngle) * 0.34 * hitEase : 0;
 
     const bodyKick = this.recoilBodyKick;
-    const recoilBraceDip = Math.max(0, bodyKick) * (this.weapon === 'rifle' ? 0.026 : 0.044);
-    const recoilTorsoTwist = -bodyKick * (this.weapon === 'rifle' ? 0.16 : 0.24);
-    const recoilTorsoLeanBack = -bodyKick * (this.weapon === 'rifle' ? 0.12 : 0.20);
-    const recoilShoulderRoll = bodyKick * (this.weapon === 'rifle' ? 0.05 : 0.085);
+    const recoilBraceDip = Math.max(0, bodyKick) * (this.weapon === 'rifle' ? 0.018 : 0.032);
+    const recoilTorsoTwist = -bodyKick * (this.weapon === 'rifle' ? 0.13 : 0.19);
+    const recoilTorsoLeanBack = -bodyKick * (this.weapon === 'rifle' ? 0.055 : 0.095);
+    const recoilShoulderRoll = bodyKick * (this.weapon === 'rifle' ? 0.04 : 0.065);
 
+    // Legs & pelvis stay firmly planted while upper body absorbs recoil
     this.pelvisGroup.position.y =
-      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop - recoilBraceDip;
-    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist + recoilTorsoTwist * 0.22;
+      0.74 + strideBob - effectiveCrouch * 0.26 - dashFrac * 0.07 - hitEase * 0.05 - execDrop;
+    this.pelvisGroup.rotation.y = this.legYaw + pelvisCounterTwist;
 
     const moveFwd = inExec ? 0 : this.moveLeanFwd;
     const moveSide = inExec ? 0 : this.moveLeanSide;
@@ -2342,6 +2596,7 @@ export class PlayerController {
   }
 
   dispose(): void {
+    for (const t of this.flashTextures) t.dispose();
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
   }
