@@ -106,6 +106,18 @@ interface GroundDecalItem {
   ry: number;
   sx: number;
   sz: number;
+  life: number;
+  maxLife: number;
+}
+
+interface DustMoundItem {
+  active: boolean;
+  x: number;
+  z: number;
+  ry: number;
+  baseScale: number;
+  integrity: number;
+  cooldown: number;
 }
 
 interface FlameItem {
@@ -235,11 +247,17 @@ export class FxPoolManager {
   private impactDecalCursor = 0;
   private readonly impactDecalMesh: THREE.InstancedMesh;
 
-  private readonly bloodDecalCap = 260;
+  private readonly bloodDecalCap = 520;
   private readonly bloodDecals: GroundDecalItem[] = [];
   private bloodDecalCursor = 0;
   private pendingBloodCount = 0;
   private readonly bloodDecalMesh: THREE.InstancedMesh;
+
+  // Interactive Corpse-Decomposition Dust/Ash Mounds (scatter on footsteps, bullets & blasts)
+  private readonly dustMoundCap = 48;
+  private readonly dustMounds: DustMoundItem[] = [];
+  private dustMoundCursor = 0;
+  private readonly dustMoundMesh: THREE.InstancedMesh;
 
   // Bullet Tracers
   private readonly tracerCap = 32;
@@ -494,7 +512,9 @@ export class FxPoolManager {
         z: 0,
         ry: 0,
         sx: 0.2,
-        sz: 0.2
+        sz: 0.2,
+        life: 9999,
+        maxLife: 9999
       });
     }
     const impactDecalGeo = new THREE.PlaneGeometry(1, 1);
@@ -515,7 +535,7 @@ export class FxPoolManager {
     );
     this.impactDecalMesh.renderOrder = 1;
 
-    // Pooled Pixel Blood Decals (y = 0.020-0.0244)
+    // Pooled Pixel Blood Decals (y = 0.020-0.0244, persist ~60s)
     for (let i = 0; i < this.bloodDecalCap; i++) {
       this.bloodDecals.push({
         active: false,
@@ -526,7 +546,9 @@ export class FxPoolManager {
         z: 0,
         ry: 0,
         sx: 0.14,
-        sz: 0.14
+        sz: 0.14,
+        life: 60,
+        maxLife: 60
       });
     }
     const bloodDecalGeo = new THREE.PlaneGeometry(1, 1);
@@ -546,6 +568,27 @@ export class FxPoolManager {
       0x741418
     );
     this.bloodDecalMesh.renderOrder = 1;
+
+    // Pooled Interactive Dust/Ash Mounds
+    for (let i = 0; i < this.dustMoundCap; i++) {
+      this.dustMounds.push({
+        active: false,
+        x: 0,
+        z: 0,
+        ry: 0,
+        baseScale: 1,
+        integrity: 0,
+        cooldown: 0
+      });
+    }
+    const moundGeo = new THREE.DodecahedronGeometry(0.46, 0);
+    moundGeo.scale(1.18, 0.34, 1.04);
+    this.dustMoundMesh = makeHiddenMesh(
+      moundGeo,
+      new THREE.MeshLambertMaterial({ color: 0xffffff }),
+      this.dustMoundCap,
+      0x4e4a44
+    );
 
     // Flying Ballistic Tracers (short fast streak, never a full-screen static laser)
     for (let i = 0; i < this.tracerCap; i++) {
@@ -672,7 +715,13 @@ export class FxPoolManager {
     for (let i = 0; i < this.bloodDecalCap; i++) {
       this.bloodDecals[i].active = false;
       this.bloodDecals[i].settled = true;
+      this.bloodDecals[i].life = 0;
       this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    for (let i = 0; i < this.dustMoundCap; i++) {
+      this.dustMounds[i].active = false;
+      this.dustMounds[i].integrity = 0;
+      this.dustMoundMesh.setMatrixAt(i, this.dummy.matrix);
     }
     for (let i = 0; i < this.grenadeCap; i++) {
       this.grenades[i].active = false;
@@ -697,6 +746,7 @@ export class FxPoolManager {
     this.flameCursor = 0;
     this.impactDecalCursor = 0;
     this.bloodDecalCursor = 0;
+    this.dustMoundCursor = 0;
     this.pendingBloodCount = 0;
     this.fireLightUsedThisFrame = 0;
     this.muzzleLightTimer = 0;
@@ -712,6 +762,7 @@ export class FxPoolManager {
     this.flameMesh.instanceMatrix.needsUpdate = true;
     this.impactDecalMesh.instanceMatrix.needsUpdate = true;
     this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
+    this.dustMoundMesh.instanceMatrix.needsUpdate = true;
     this.grenadeMesh.instanceMatrix.needsUpdate = true;
     this.targetRingMesh.instanceMatrix.needsUpdate = true;
   }
@@ -870,6 +921,8 @@ export class FxPoolManager {
       item.ry = Math.random() * Math.PI * 2;
       item.sx = size * (0.85 + Math.random() * 0.35);
       item.sz = size * (0.85 + Math.random() * 0.35);
+      item.maxLife = 56 + Math.random() * 10;
+      item.life = item.maxLife;
       this.bloodDecalMesh.setColorAt(idx, this.color.setHex(BLOOD_COLORS[(i + idx) % BLOOD_COLORS.length]));
     }
     if (hidOld) this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
@@ -1042,6 +1095,7 @@ export class FxPoolManager {
     const nz = dLen > 0.001 ? dirZ / dLen : 1;
 
     this.spawnImpactMark(gx, gz, 0.16 + Math.random() * 0.11);
+    this.disturbDustMounds(gx, gz, 1.85, nx, nz, 0.58);
 
     // Small cobblestone / asphalt chips kicking up
     const chipCount = 4 + (Math.random() < 0.45 ? 1 : 0);
@@ -1922,7 +1976,118 @@ export class FxPoolManager {
     }
   }
 
+  spawnDustMound(x: number, z: number, scale = 1.0): void {
+    const idx = this.dustMoundCursor;
+    this.dustMoundCursor = (this.dustMoundCursor + 1) % this.dustMoundCap;
+    const m = this.dustMounds[idx];
+    m.active = true;
+    m.x = x;
+    m.z = z;
+    m.ry = Math.random() * Math.PI * 2;
+    m.baseScale = scale * (0.88 + Math.random() * 0.28);
+    m.integrity = 1.0;
+    m.cooldown = 0;
+
+    this.dummy.position.set(m.x, 0.04, m.z);
+    this.dummy.rotation.set(0, m.ry, 0);
+    this.dummy.scale.set(m.baseScale, m.baseScale, m.baseScale);
+    this.dummy.updateMatrix();
+    this.dustMoundMesh.setMatrixAt(idx, this.dummy.matrix);
+    this.dustMoundMesh.setColorAt(
+      idx,
+      this.color.setHex(idx % 2 === 0 ? 0x524e48 : 0x45423d)
+    );
+    this.dustMoundMesh.instanceMatrix.needsUpdate = true;
+    if (this.dustMoundMesh.instanceColor) this.dustMoundMesh.instanceColor.needsUpdate = true;
+
+    this.spawnSmoke(x, 0.16, z, (Math.random() - 0.5) * 0.3, 0.35, (Math.random() - 0.5) * 0.3, 0.38, 0x66625b, 0.8, 1.1);
+  }
+
+  disturbDustMounds(
+    cx: number,
+    cz: number,
+    radius: number,
+    dirX: number,
+    dirZ: number,
+    strength: number
+  ): void {
+    const rSq = radius * radius;
+    const dLen = Math.hypot(dirX, dirZ);
+    const hasDir = dLen > 0.01;
+    const bdx = hasDir ? dirX / dLen : 0;
+    const bdz = hasDir ? dirZ / dLen : 0;
+    let dirty = false;
+
+    for (let i = 0; i < this.dustMoundCap; i++) {
+      const m = this.dustMounds[i];
+      if (!m.active || m.cooldown > 0) continue;
+      const dx = m.x - cx;
+      const dz = m.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const falloff = Math.max(0.28, 1 - dist / radius);
+      const erosion = strength * falloff;
+      m.integrity = Math.max(0, m.integrity - erosion);
+      m.cooldown = strength >= 0.8 ? 0.04 : 0.14;
+
+      const rx = dist > 0.05 ? dx / dist : (Math.random() - 0.5);
+      const rz = dist > 0.05 ? dz / dist : (Math.random() - 0.5);
+      const sx = hasDir ? bdx * 0.68 + rx * 0.32 : rx;
+      const sz = hasDir ? bdz * 0.68 + rz * 0.32 : rz;
+
+      const puffCount = Math.max(1, Math.min(4, Math.round(1 + erosion * 3.2)));
+      for (let k = 0; k < puffCount; k++) {
+        const spd = (1.1 + erosion * 2.4) * (0.7 + Math.random() * 0.6);
+        this.spawnSmoke(
+          m.x + (Math.random() - 0.5) * 0.35,
+          0.12 + Math.random() * 0.14,
+          m.z + (Math.random() - 0.5) * 0.35,
+          sx * spd + (Math.random() - 0.5) * 0.9,
+          0.35 + Math.random() * 0.55 + erosion * 0.4,
+          sz * spd + (Math.random() - 0.5) * 0.9,
+          0.26 + Math.random() * 0.22,
+          k % 2 === 0 ? 0x6b665d : 0x545049,
+          0.65 + Math.random() * 0.45,
+          1.25
+        );
+      }
+      this.spawnChipBurst(
+        m.x,
+        0.1,
+        m.z,
+        sx,
+        sz,
+        Math.max(3, Math.min(10, Math.round(3 + erosion * 7))),
+        0x5a564f,
+        0.65 + erosion * 0.75
+      );
+
+      if (m.integrity <= 0.08) {
+        m.active = false;
+        m.integrity = 0;
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.dustMoundMesh.setMatrixAt(i, this.dummy.matrix);
+      } else {
+        const scXZ = m.baseScale * (0.35 + 0.65 * m.integrity);
+        const scY = m.baseScale * (0.18 + 0.82 * m.integrity);
+        this.dummy.position.set(m.x, 0.03 * m.integrity, m.z);
+        this.dummy.rotation.set(0, m.ry, 0);
+        this.dummy.scale.set(scXZ, scY, scXZ);
+        this.dummy.updateMatrix();
+        this.dustMoundMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      dirty = true;
+    }
+
+    if (dirty) this.dustMoundMesh.instanceMatrix.needsUpdate = true;
+  }
+
   applyBlastImpulse(cx: number, cz: number, radius: number, force: number): void {
+    this.disturbDustMounds(cx, cz, radius * 0.9, 0, 0, Math.max(0.45, force * 0.14));
     const rSq = radius * radius;
     const kickPool = (list: PhysItem[], liftMul: number): void => {
       for (let i = 0; i < list.length; i++) {
@@ -2192,16 +2357,16 @@ export class FxPoolManager {
     this.stepPhysPool(this.carDebris, this.carDebrisMesh, dt, 0);
     this.stepPhysPool(this.scraps, this.scrapMesh, dt, 0);
 
-    // Delayed ground blood pixel settling
-    if (this.pendingBloodCount > 0) {
-      let bloodDirty = false;
-      for (let i = 0; i < this.bloodDecalCap; i++) {
-        const bd = this.bloodDecals[i];
-        if (!bd.active || bd.settled) continue;
+    // Ground blood pixels: settle after splatter delay, persist ~60s, then shrink away
+    let bloodDirty = false;
+    for (let i = 0; i < this.bloodDecalCap; i++) {
+      const bd = this.bloodDecals[i];
+      if (!bd.active) continue;
+      if (!bd.settled) {
         bd.delay -= dt;
         if (bd.delay <= 0) {
           bd.settled = true;
-          this.pendingBloodCount--;
+          this.pendingBloodCount = Math.max(0, this.pendingBloodCount - 1);
           this.dummy.position.set(bd.x, bd.y, bd.z);
           this.dummy.rotation.set(0, bd.ry, 0);
           this.dummy.scale.set(bd.sx, 1, bd.sz);
@@ -2209,8 +2374,33 @@ export class FxPoolManager {
           this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
           bloodDirty = true;
         }
+        continue;
       }
-      if (bloodDirty) this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
+      bd.life -= dt;
+      if (bd.life <= 0) {
+        bd.active = false;
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
+        bloodDirty = true;
+      } else if (bd.life < 6.0) {
+        const fade = bd.life / 6.0;
+        this.dummy.position.set(bd.x, bd.y, bd.z);
+        this.dummy.rotation.set(0, bd.ry, 0);
+        this.dummy.scale.set(bd.sx * fade, 1, bd.sz * fade);
+        this.dummy.updateMatrix();
+        this.bloodDecalMesh.setMatrixAt(i, this.dummy.matrix);
+        bloodDirty = true;
+      }
+    }
+    if (bloodDirty) this.bloodDecalMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < this.dustMoundCap; i++) {
+      const m = this.dustMounds[i];
+      if (m.active && m.cooldown > 0) {
+        m.cooldown = Math.max(0, m.cooldown - dt);
+      }
     }
 
     // Flickering Fire Flames

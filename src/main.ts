@@ -1222,6 +1222,7 @@ function stepWaveSpawner(dt: number): void {
 
 function startWave(waveNum: number): void {
   currentWave = Math.max(1, Math.min(TOTAL_WAVES, waveNum));
+  if (enemyMgr) enemyMgr.setCurrentWave(currentWave);
   sandboxWaveHold = false;
   waveQueue = [];
   relentlessSubWaves = [];
@@ -1970,6 +1971,7 @@ function loadLocation(
     continueStreak = 0;
   }
 
+  enemyMgr.setCurrentWave(currentWave);
   pixelRenderer.snapFocus(player.x, player.z);
   flowFieldAccum = 0;
   if (location === 'SQUARE') {
@@ -4110,6 +4112,19 @@ function tick(now: number): void {
             combatFeedback,
             false
           );
+
+          // Running feet physically kick up & scatter decomposed corpse dust piles
+          const pMoveSpd = Math.hypot(player.vx, player.vz);
+          if (pMoveSpd > 0.35) {
+            fx.disturbDustMounds(
+              player.x,
+              player.z,
+              0.92,
+              player.vx,
+              player.vz,
+              Math.min(0.65, scaledDt * pMoveSpd * 0.95)
+            );
+          }
 
           updateGroundEchoes(scaledDt);
           updateSupplyCrate(scaledDt);

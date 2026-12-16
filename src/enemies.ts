@@ -251,7 +251,27 @@ export interface EnemyUnit {
   collapsing: boolean;
   collapseProgress: number;
   corpseFade: number;
+  corpseFadeDuration: number;
+  deathWave: number;
+  corpseDecomposed: boolean;
+  corpseDecomposeProgress: number;
   fallYaw: number;
+  ragdollMode: 'crumple' | 'knockback' | 'side';
+  ragdollVelX: number;
+  ragdollVelZ: number;
+  ragdollPelvisY: number;
+  ragdollPelvisVelY: number;
+  ragdollPitch: number;
+  ragdollPitchVel: number;
+  ragdollPitchTarget: number;
+  ragdollRoll: number;
+  ragdollRollVel: number;
+  ragdollRollTarget: number;
+  ragdollYawVel: number;
+  ragdollHitGround: boolean;
+  ragdollSettled: boolean;
+  ragdollTimer: number;
+  ragdollLimbSeeds: [number, number, number, number, number, number];
   x: number;
   z: number;
   vx: number;
@@ -539,6 +559,7 @@ export class EnemyManager {
   private elapsedTime = 0;
   private prevActiveProjectiles = 0;
 
+  private currentWave = 1;
   private squadCoordTimer = 0;
   private squadCalloutCooldown = 0;
   private readonly recentPhraseIdx: Record<CalloutCategory, number[]> = {
@@ -715,6 +736,10 @@ export class EnemyManager {
     this.callbacks = cbs;
   }
 
+  setCurrentWave(wave: number): void {
+    this.currentWave = Math.max(1, Math.floor(wave));
+  }
+
   clearCallouts(): void {
     for (let i = 0; i < this.callouts.length; i++) {
       this.callouts[i].active = false;
@@ -762,9 +787,9 @@ export class EnemyManager {
     if (archetype === 'heavy') {
       return Math.max(0.15, settings?.heavyAimTime ?? DEFAULT_SETTINGS.heavyAimTime);
     }
-    if (archetype === 'shield') return 0.36;
-    if (archetype === 'grenadier') return 0.42;
-    return 0.45 + Math.random() * 0.06;
+    if (archetype === 'shield') return 0.32;
+    if (archetype === 'grenadier') return 0.38;
+    return 0.24 + Math.random() * 0.06;
   }
 
   private getMoveSpeeds(e: EnemyUnit, settings: GameSettings): { sprint: number; tactical: number } {
@@ -1370,7 +1395,27 @@ export class EnemyManager {
       collapsing: false,
       collapseProgress: 0,
       corpseFade: 0,
+      corpseFadeDuration: 20,
+      deathWave: 1,
+      corpseDecomposed: false,
+      corpseDecomposeProgress: 0,
       fallYaw: 0,
+      ragdollMode: 'crumple',
+      ragdollVelX: 0,
+      ragdollVelZ: 0,
+      ragdollPelvisY: 0,
+      ragdollPelvisVelY: 0,
+      ragdollPitch: 0,
+      ragdollPitchVel: 0,
+      ragdollPitchTarget: 1.48,
+      ragdollRoll: 0,
+      ragdollRollVel: 0,
+      ragdollRollTarget: 0,
+      ragdollYawVel: 0,
+      ragdollHitGround: false,
+      ragdollSettled: true,
+      ragdollTimer: 0,
+      ragdollLimbSeeds: [0, 0, 0, 0, 0, 0],
       x: sp.x,
       z: sp.z,
       vx: 0,
@@ -1964,7 +2009,11 @@ export class EnemyManager {
     }
   }
 
-  private finalizeEnemyDeath(e: EnemyUnit, suppressCallback = false): void {
+  private finalizeEnemyDeath(
+    e: EnemyUnit,
+    suppressCallback = false,
+    impulse?: { dirX: number; dirZ: number; force: number; twistSign?: number }
+  ): void {
     e.alive = false;
     e.finishable = false;
     e.finishableTimer = 0;
@@ -1993,6 +2042,80 @@ export class EnemyManager {
     e.collapsing = true;
     e.collapseProgress = 0;
     e.corpseFade = 0;
+    e.corpseFadeDuration = 15 + Math.random() * 15;
+    e.deathWave = this.currentWave;
+    e.corpseDecomposed = false;
+    e.corpseDecomposeProgress = 0;
+
+    // Physics-driven ragdoll death setup (varied crumple vs restrained directional knockback)
+    const dirX = impulse ? impulse.dirX : Math.sin(e.fallYaw);
+    const dirZ = impulse ? impulse.dirZ : Math.cos(e.fallYaw);
+    const force = impulse ? impulse.force : 0.7;
+    const twistSign = impulse?.twistSign ?? (Math.random() < 0.5 ? 1 : -1);
+    const isHeavyBody = e.archetype === 'heavy' || e.archetype === 'shield' || Boolean(e.bossKind);
+    const massInv = isHeavyBody ? 0.45 : 1.0;
+
+    // Determine whether the hit crumples them in place, knocks them back along shot vector, or collapses sideways
+    const facingDot = Math.sin(e.yaw) * dirX + Math.cos(e.yaw) * dirZ;
+    const modeRoll = Math.random();
+    if (force < 1.05 && modeRoll < 0.52) {
+      e.ragdollMode = 'crumple';
+    } else if (modeRoll < 0.78 || force >= 1.45) {
+      e.ragdollMode = 'knockback';
+    } else {
+      e.ragdollMode = 'side';
+    }
+
+    // Restrained, grounded knockback velocity (feels like heavy recoil impact, not flying across the plaza)
+    const slideSpd =
+      e.ragdollMode === 'crumple'
+        ? (0.45 + Math.random() * 0.55) * massInv
+        : Math.min(4.2, (1.2 + force * 1.15 + Math.random() * 0.65) * massInv);
+    e.ragdollVelX = dirX * slideSpd + (Math.random() - 0.5) * 0.45;
+    e.ragdollVelZ = dirZ * slideSpd + (Math.random() - 0.5) * 0.45;
+    e.ragdollPelvisY = 0;
+    e.ragdollPelvisVelY = e.ragdollMode === 'crumple' ? -1.4 : 0.45 + Math.min(1.1, force * 0.35) * massInv;
+
+    // Align fall direction naturally with shot impact + random asymmetry
+    const shotYaw = Math.atan2(dirX, dirZ);
+    e.fallYaw = e.ragdollMode === 'crumple' ? e.yaw + (Math.random() - 0.5) * 0.6 : shotYaw + (Math.random() - 0.5) * 0.45;
+    e.ragdollPitch = 0;
+    e.ragdollRoll = 0;
+    e.ragdollHitGround = false;
+    e.ragdollSettled = false;
+    e.ragdollTimer = 0;
+
+    if (e.ragdollMode === 'crumple') {
+      // Knees buckle & torso slumps forward or slightly back
+      const fallFwd = facingDot >= -0.15 ? 1 : -1;
+      e.ragdollPitchTarget = fallFwd * (1.36 + Math.random() * 0.14);
+      e.ragdollPitchVel = fallFwd * (1.2 + Math.random() * 0.9);
+      e.ragdollRollTarget = twistSign * (0.28 + Math.random() * 0.45);
+      e.ragdollRollVel = twistSign * (0.8 + Math.random() * 0.7);
+      e.ragdollYawVel = twistSign * (0.6 + Math.random() * 0.9);
+    } else if (e.ragdollMode === 'side') {
+      e.ragdollPitchTarget = (Math.random() < 0.5 ? 1 : -1) * (0.55 + Math.random() * 0.35);
+      e.ragdollPitchVel = e.ragdollPitchTarget * 2.2;
+      e.ragdollRollTarget = twistSign * (1.42 + Math.random() * 0.12);
+      e.ragdollRollVel = twistSign * (2.6 + Math.random() * 1.4);
+      e.ragdollYawVel = twistSign * (1.2 + Math.random() * 1.4);
+    } else {
+      // Knocked backward/forward along shot vector
+      e.ragdollPitchTarget = 1.46 + Math.random() * 0.08;
+      e.ragdollPitchVel = (2.8 + Math.min(2.4, force * 1.1)) * massInv;
+      e.ragdollRollTarget = twistSign * (0.18 + Math.random() * 0.38);
+      e.ragdollRollVel = twistSign * (1.0 + Math.random() * 0.9);
+      e.ragdollYawVel = twistSign * (1.5 + Math.random() * 1.6) * massInv;
+    }
+
+    e.ragdollLimbSeeds = [
+      (Math.random() - 0.5) * 2,
+      (Math.random() - 0.5) * 2,
+      (Math.random() - 0.5) * 2,
+      (Math.random() - 0.5) * 2,
+      (Math.random() - 0.5) * 2,
+      (Math.random() - 0.5) * 2
+    ];
     e.iceOverlay.visible = false;
     e.muzzleFlashTimer = 0;
     e.muzzleFlashMesh.visible = false;
@@ -2121,7 +2244,7 @@ export class EnemyManager {
     best.bossFinalKneel = false;
     best.hp = 0;
     best.fallYaw = Math.atan2(dirX, dirZ);
-    this.finalizeEnemyDeath(best);
+    this.finalizeEnemyDeath(best, false, { dirX, dirZ, force: 1.4 });
 
     fx.spawnBloodSplatter(targetX, 1.12, targetZ, dirX, dirZ, 2.15);
     fx.spawnBloodSplatter(targetX, 0.92, targetZ, -dirZ, dirX, 1.15);
@@ -2135,8 +2258,6 @@ export class EnemyManager {
       best.armored ? 0x758086 : 0xb84a14,
       1.35
     );
-
-    this.slideBody(best, dirX, dirZ, 0.72, spatialHash);
     this.onAllyCollapsed(best.x, best.z, settings);
     return { executed: true, targetX, targetZ, isElite: elite, bossKind };
   }
@@ -2394,13 +2515,11 @@ export class EnemyManager {
 
     if (e.hp <= 0) {
       e.fallYaw = Math.atan2(dirX, dirZ);
-      this.finalizeEnemyDeath(e);
-
-      const deathSlide =
-        !elite && !e.bossKind && (options?.shotgunOrBlast || knockback >= 1.0)
-          ? (1.6 + Math.random() * 0.8) * Math.min(1.6, impactScale)
-          : 0.45 * flinchScale;
-      this.slideBody(e, dirX, dirZ, deathSlide, spatialHash);
+      const deathForce =
+        options?.shotgunOrBlast
+          ? Math.min(1.9, knockback * 0.58)
+          : Math.min(1.25, knockback * 0.85);
+      this.finalizeEnemyDeath(e, false, { dirX, dirZ, force: deathForce, twistSign });
 
       this.onAllyCollapsed(e.x, e.z, settings);
       return {
@@ -2435,44 +2554,49 @@ export class EnemyManager {
     }
 
     const bossKbScale = e.bossKind ? 0.18 : 1.0;
-    if (plateHit) {
-      const pushDist = knockback * (e.archetype === 'heavy' ? 0.22 : 0.48) * flinchScale * bossKbScale;
+    const heavyGrounded = e.archetype === 'heavy' || e.archetype === 'shield';
+    if (heavyGrounded && !empowered && !isFrozen) {
+      // Heavy & Shield absorb regular bullets with weighty shoulder/torso jolt — NO back-kick or slide
+      e.shoulderKick = Math.min(0.65, 0.42 * impactScale);
+      e.flinchTwist = twistSign * (plateBroke ? 0.34 : 0.16);
+      e.flinchHunch = plateBroke ? 0.24 : 0.11;
+      if (plateBroke && !e.bossKind) {
+        e.staggerTimer = Math.max(e.staggerTimer, 0.22);
+        e.fireCooldown = Math.max(e.fireCooldown, 0.18);
+      }
+    } else if (plateHit) {
+      const pushDist = knockback * (heavyGrounded ? 0.12 : 0.42) * flinchScale * bossKbScale;
       if (pushDist > 0.01) {
         this.slideBody(e, dirX, dirZ, pushDist, spatialHash);
       }
-
       if (!e.bossKind) {
         e.staggerTimer = Math.max(
           e.staggerTimer,
-          e.archetype === 'heavy' ? (empowered ? 0.25 : 0.12) : empowered ? 0.65 : 0.24
+          heavyGrounded ? 0.2 : empowered ? 0.55 : 0.22
         );
       }
-      e.shoulderKick = Math.min(1.6, 1.0 * impactScale);
-      e.flinchTwist = twistSign * 0.52 * Math.min(2.0, flinchScale) * (e.bossKind ? 0.45 : 1.0);
-      e.flinchHunch = 0.28 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.45 : 1.0);
-      if (e.archetype === 'heavy') {
-        if (plateBroke && !e.bossKind) {
-          e.fireCooldown = Math.max(e.fireCooldown, 0.14);
-        }
-      } else if (!e.bossKind) {
-        e.fireCooldown = Math.max(e.fireCooldown, 0.3);
+      e.shoulderKick = Math.min(1.4, 0.85 * impactScale);
+      e.flinchTwist = twistSign * 0.45 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.45 : 1.0);
+      e.flinchHunch = 0.24 * Math.min(1.6, flinchScale) * (e.bossKind ? 0.45 : 1.0);
+      if (!heavyGrounded && !e.bossKind) {
+        e.fireCooldown = Math.max(e.fireCooldown, 0.28);
       }
     } else {
       const stumbleSpeed =
-        knockback * (e.archetype === 'heavy' ? 2.6 : 5.2) * flinchScale * bossKbScale;
+        knockback * (heavyGrounded ? 1.2 : 4.2) * flinchScale * bossKbScale;
       e.stumbleVelX = dirX * stumbleSpeed;
       e.stumbleVelZ = dirZ * stumbleSpeed;
       if (!e.bossKind) {
         e.staggerTimer = Math.max(
           e.staggerTimer,
-          e.archetype === 'heavy' ? (empowered ? 0.35 : 0.18) : empowered && elite ? 0.75 : 0.34
+          heavyGrounded ? 0.25 : empowered && elite ? 0.65 : 0.3
         );
       }
-      e.flinchHunch = 0.95 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.35 : 1.0);
-      e.flinchTwist = twistSign * 0.85 * Math.min(2.0, flinchScale) * (e.bossKind ? 0.4 : 1.0);
-      e.shoulderKick = Math.min(1.5, 0.75 * impactScale);
+      e.flinchHunch = 0.78 * Math.min(1.6, flinchScale) * (e.bossKind ? 0.35 : 1.0);
+      e.flinchTwist = twistSign * 0.72 * Math.min(1.8, flinchScale) * (e.bossKind ? 0.4 : 1.0);
+      e.shoulderKick = Math.min(1.3, 0.65 * impactScale);
       if (!e.bossKind) {
-        e.fireCooldown = Math.max(e.fireCooldown, e.archetype === 'heavy' ? 0.14 : 0.4);
+        e.fireCooldown = Math.max(e.fireCooldown, heavyGrounded ? 0.12 : 0.32);
       }
     }
 
@@ -2612,9 +2736,8 @@ export class EnemyManager {
         killCount++;
         if (elite) eliteKillCount++;
         e.fallYaw = Math.atan2(nx, nz);
-        this.finalizeEnemyDeath(e);
+        this.finalizeEnemyDeath(e, false, { dirX: nx, dirZ: nz, force: 1.65 });
         fx.spawnBloodSplatter(e.x, 1.05, e.z, nx, nz, 1.45);
-        this.slideBody(e, nx, nz, elite ? 0.65 : 1.65 + Math.random() * 0.45, spatialHash);
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
         const impactScale = settings.impactForceMul;
@@ -2763,9 +2886,7 @@ export class EnemyManager {
         killCount++;
         if (elite) eliteKillCount++;
         e.fallYaw = Math.atan2(nx, nz);
-        this.finalizeEnemyDeath(e);
-        const pushDist = !elite ? 1.6 + falloff * 0.8 : 0.9 * falloff * coverMul;
-        this.slideBody(e, nx, nz, pushDist, spatialHash);
+        this.finalizeEnemyDeath(e, false, { dirX: nx, dirZ: nz, force: 1.85 * falloff * coverMul });
         this.onAllyCollapsed(e.x, e.z, settings);
       } else {
         if (e.archetype === 'shield' && !e.bossShieldBroken) {
@@ -3580,8 +3701,8 @@ export class EnemyManager {
     if (e.burstLeft > 0) {
       e.fireCooldown = 0.17;
     } else {
-      // Crisp between-burst pause (0.55 - 0.95s)
-      e.fireCooldown = 0.55 + Math.random() * 0.4;
+      // Snappy between-burst pause (0.36 - 0.62s) & shorter duck behind cover
+      e.fireCooldown = 0.36 + Math.random() * 0.26;
       e.aimTelegraphDuration = this.getTelegraphDuration(
         e.archetype,
         e.squadRole,
@@ -3597,8 +3718,8 @@ export class EnemyManager {
         e.aiState = 'cover_duck';
         e.stateTimer =
           e.squadRole === 'suppressor'
-            ? 0.42 + Math.random() * 0.25
-            : 0.5 + Math.random() * 0.35;
+            ? 0.22 + Math.random() * 0.14
+            : 0.28 + Math.random() * 0.2;
       }
     }
   }
@@ -3759,11 +3880,8 @@ export class EnemyManager {
         if (!this.enforceBudelisFinalKneel(ffTarget, fx)) {
           if (ffTarget.hp <= 0) {
             ffTarget.fallYaw = Math.atan2(p.dirX, p.dirZ);
-            this.finalizeEnemyDeath(ffTarget);
+            this.finalizeEnemyDeath(ffTarget, false, { dirX: p.dirX, dirZ: p.dirZ, force: 1.35 });
             const elite = isEliteArchetype(ffTarget.archetype);
-            if (!elite && !ffTarget.bossKind) {
-              this.slideBody(ffTarget, p.dirX, p.dirZ, 1.6 + Math.random() * 0.6, spatialHash);
-            }
             this.onAllyCollapsed(ffTarget.x, ffTarget.z, settings);
             if (onFriendlyFireKill) onFriendlyFireKill(elite);
           } else if (
@@ -4046,9 +4164,8 @@ export class EnemyManager {
 
           if (o.hp <= 0) {
             o.fallYaw = Math.atan2(enx, enz);
-            this.finalizeEnemyDeath(o);
+            this.finalizeEnemyDeath(o, false, { dirX: enx, dirZ: enz, force: 1.6 * falloff });
             const elite = isEliteArchetype(o.archetype);
-            this.slideBody(o, enx, enz, elite ? 0.8 * falloff : 1.6 + falloff * 0.7, spatialHash);
             this.onAllyCollapsed(o.x, o.z, settings);
             if (onFriendlyFireKill) onFriendlyFireKill(elite);
           } else {
@@ -4195,31 +4312,108 @@ export class EnemyManager {
       if (!e.alive) {
         if (e.laserMesh) e.laserMesh.visible = false;
         if (e.bossTelegraphMesh) e.bossTelegraphMesh.visible = false;
-        if (e.collapsing) {
-          e.collapseProgress = Math.min(1, e.collapseProgress + dt / 0.44);
-          const p = e.collapseProgress;
-          const ease = 1 - Math.pow(1 - p, 2.3);
+        if (e.corpseDecomposed) continue;
 
+        if (!e.ragdollSettled) {
+          e.ragdollTimer += dt;
+          // Integrate horizontal slide with cobblestone friction & wall collisions
+          const velSpd = Math.hypot(e.ragdollVelX, e.ragdollVelZ);
+          if (velSpd > 0.04) {
+            spatialHash.resolveCircleMove(
+              e.x,
+              e.z,
+              e.x + e.ragdollVelX * dt,
+              e.z + e.ragdollVelZ * dt,
+              0.42,
+              moveOut
+            );
+            e.x = moveOut.x;
+            e.z = moveOut.z;
+            const fric = Math.max(0, 1 - dt * (e.ragdollHitGround ? 8.5 : 3.2));
+            e.ragdollVelX *= fric;
+            e.ragdollVelZ *= fric;
+          } else {
+            e.ragdollVelX = 0;
+            e.ragdollVelZ = 0;
+          }
+
+          // Vertical drop / buckle under gravity with subtle single bounce on impact
+          e.ragdollPelvisVelY -= 15.5 * dt;
+          e.ragdollPelvisY += e.ragdollPelvisVelY * dt;
+          const groundFloorY = e.ragdollMode === 'crumple' ? -0.44 : -0.52;
+          if (e.ragdollPelvisY <= groundFloorY) {
+            e.ragdollPelvisY = groundFloorY;
+            if (!e.ragdollHitGround) {
+              e.ragdollHitGround = true;
+              fx.spawnSmoke(e.x, 0.12, e.z, (Math.random() - 0.5) * 0.4, 0.28, (Math.random() - 0.5) * 0.4, 0.24, 0x8d877d, 0.48, 1.0);
+              e.ragdollPelvisVelY = Math.min(1.1, Math.abs(e.ragdollPelvisVelY) * 0.22);
+            } else {
+              e.ragdollPelvisVelY = 0;
+            }
+          }
+
+          // Angular torque acceleration & settling into final ground pose
+          const pitchErr = e.ragdollPitchTarget - e.ragdollPitch;
+          e.ragdollPitchVel += (pitchErr * 34 - e.ragdollPitchVel * 7.2) * dt;
+          e.ragdollPitch += e.ragdollPitchVel * dt;
+
+          const rollErr = e.ragdollRollTarget - e.ragdollRoll;
+          e.ragdollRollVel += (rollErr * 30 - e.ragdollRollVel * 7.0) * dt;
+          e.ragdollRoll += e.ragdollRollVel * dt;
+
+          e.fallYaw = wrapAngle(e.fallYaw + e.ragdollYawVel * dt);
+          e.ragdollYawVel *= Math.max(0, 1 - dt * (e.ragdollHitGround ? 9.5 : 3.5));
+
+          const prog = Math.min(1, e.ragdollTimer / 0.52);
+          const ease = 1 - Math.pow(1 - prog, 2.1);
+          const s = e.ragdollLimbSeeds;
+
+          e.root.position.set(e.x, 0, e.z);
           e.root.rotation.y = e.fallYaw;
-          e.bodyPivot.rotation.x = ease * (Math.PI * 0.47);
-          e.bodyPivot.position.y = ease * 0.22;
-          e.torsoGroup.rotation.x = ease * 0.22;
-          e.leftHipPivot.rotation.x = -ease * 0.45;
-          e.leftKneePivot.rotation.x = ease * 0.72;
-          e.rightHipPivot.rotation.x = -ease * 0.22;
-          e.rightKneePivot.rotation.x = ease * 0.48;
-          e.leftArmGroup.rotation.x = -0.55 * ease;
-          e.leftElbowPivot.rotation.x = -0.35 * ease;
-          e.rightArmGroup.rotation.x = -0.45 * ease;
-          e.rightElbowPivot.rotation.x = -0.5 * ease;
+          e.bodyPivot.rotation.set(e.ragdollPitch, 0, e.ragdollRoll);
+          const pivotY = Math.max(0.1, 0.18 + (e.ragdollPelvisY - groundFloorY) * 0.45);
+          e.bodyPivot.position.y = e.ragdollMode === 'crumple' ? pivotY * 0.85 : pivotY;
+
+          if (e.ragdollMode === 'crumple') {
+            // Knees buckle under, torso folds forward/sideways, head droops
+            e.torsoGroup.rotation.set(ease * (0.42 + s[0] * 0.16), s[1] * 0.25 * ease, s[2] * 0.22 * ease);
+            e.headGroup.rotation.set(ease * (0.48 + s[3] * 0.2), s[4] * 0.35 * ease, 0);
+            e.leftHipPivot.rotation.x = -ease * (0.95 + s[0] * 0.25);
+            e.leftKneePivot.rotation.x = ease * (1.65 + s[1] * 0.25);
+            e.rightHipPivot.rotation.x = -ease * (0.85 + s[2] * 0.25);
+            e.rightKneePivot.rotation.x = ease * (1.55 + s[3] * 0.25);
+          } else {
+            // Knockback / side sprawl with asymmetric splayed limbs
+            e.torsoGroup.rotation.set(ease * (0.18 + s[0] * 0.22), s[1] * 0.32 * ease, s[2] * 0.28 * ease);
+            e.headGroup.rotation.set(ease * (0.25 + s[3] * 0.3), s[4] * 0.45 * ease, s[5] * 0.25 * ease);
+            e.leftHipPivot.rotation.x = -ease * (0.35 + s[0] * 0.45);
+            e.leftKneePivot.rotation.x = ease * (0.55 + Math.abs(s[1]) * 0.65);
+            e.rightHipPivot.rotation.x = -ease * (0.25 + s[2] * 0.45);
+            e.rightKneePivot.rotation.x = ease * (0.45 + Math.abs(s[3]) * 0.65);
+          }
+
+          e.leftArmGroup.rotation.set((-0.75 + s[4] * 0.65) * ease, (0.35 + s[0] * 0.45) * ease, s[2] * 0.45 * ease);
+          e.leftElbowPivot.rotation.x = (-0.45 - Math.abs(s[5]) * 0.65) * ease;
+          e.rightArmGroup.rotation.set((-0.55 + s[5] * 0.65) * ease, (-0.35 + s[1] * 0.45) * ease, s[3] * 0.45 * ease);
+          e.rightElbowPivot.rotation.x = (-0.4 - Math.abs(s[4]) * 0.65) * ease;
           e.shadowMesh.scale.setScalar(1 + ease * 0.45);
-          if (p >= 1) {
+
+          if (
+            e.ragdollTimer >= 0.85 ||
+            (e.ragdollHitGround &&
+              velSpd < 0.06 &&
+              Math.abs(e.ragdollPitchVel) < 0.12 &&
+              Math.abs(e.ragdollRollVel) < 0.12)
+          ) {
+            e.ragdollSettled = true;
             e.collapsing = false;
             e.shadowMesh.visible = false;
           }
         }
+
+        // Slow, natural corpse darkening over 15–30 seconds
         if (e.corpseFade < 1) {
-          e.corpseFade = Math.min(1, e.corpseFade + dt / 2.5);
+          e.corpseFade = Math.min(1, e.corpseFade + dt / Math.max(1, e.corpseFadeDuration));
           for (let m = 0; m < e.bodyMats.length; m++) {
             const mat = e.bodyMats[m];
             mat.color.setHex(e.baseColors[m]).lerp(this.corpseColor, e.corpseFade);
@@ -4232,10 +4426,33 @@ export class EnemyManager {
             e.shieldMat.emissive.setHex(0x000000);
           }
         }
-        if (!e.collapsing) {
-          const settleT = Math.max(0, Math.min(1, (e.corpseFade - 0.176) / 0.824));
-          e.bodyPivot.position.y = 0.22 + (0.08 - 0.22) * settleT;
-          e.shadowMesh.visible = false;
+
+        // Every 3 waves, settled corpses gradually crumble into interactive physics dust mounds
+        if (e.ragdollSettled && this.currentWave - e.deathWave >= 3) {
+          e.corpseDecomposeProgress = Math.min(1, e.corpseDecomposeProgress + dt / 1.6);
+          const dp = e.corpseDecomposeProgress;
+          e.bodyPivot.scale.y = Math.max(0.06, 1 - dp * 0.94);
+          e.bodyPivot.position.y = Math.max(0.01, 0.1 * (1 - dp));
+          if (Math.random() < dt * 3.5) {
+            fx.spawnSmoke(
+              e.x + (Math.random() - 0.5) * 0.45,
+              0.12,
+              e.z + (Math.random() - 0.5) * 0.45,
+              (Math.random() - 0.5) * 0.25,
+              0.25,
+              (Math.random() - 0.5) * 0.25,
+              0.2,
+              0x5e5a53,
+              0.55,
+              0.9
+            );
+          }
+          if (dp >= 1) {
+            e.corpseDecomposed = true;
+            e.root.visible = false;
+            const moundScale = e.bossKind ? 1.45 : e.archetype === 'heavy' ? 1.25 : 1.0;
+            fx.spawnDustMound(e.x, e.z, moundScale);
+          }
         }
         continue;
       }
@@ -6058,7 +6275,18 @@ export class EnemyManager {
               }
             }
           } else if (e.aiState === 'seek_cover') {
-            if (e.coverColliderId < 0) {
+            // If Trooper already has a clean shot on-screen within range, engage immediately instead of endlessly hunting boxes
+            if (e.onScreen && hasClearLos && distP >= 5.5 && distP <= 14.5 && !suppressed && !e.reloading) {
+              e.aiState = 'cover_peek';
+              e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
+              e.aimTelegraphTimer = e.aimTelegraphDuration;
+              e.hasAimLock = false;
+              e.aimGlintActive = false;
+              e.heavyAimLocked = false;
+              e.fireCooldown = Math.min(e.fireCooldown, 0.15);
+              e.repositionTimer = 4.8 + Math.random() * 2.6;
+              e.stateTimer = 2.6;
+            } else if (e.coverColliderId < 0) {
               const mode = e.squadRole === 'flanker' ? 'flank' : 'hold';
               const found = this.findCoverSpot(
                 e,
@@ -6070,26 +6298,26 @@ export class EnemyManager {
               );
               if (found && mode === 'flank') {
                 e.aiState = 'flank';
-                e.repositionTimer = 2.5 + Math.random() * 2.0;
-                e.stateTimer = 3.2;
+                e.repositionTimer = 4.5 + Math.random() * 2.5;
+                e.stateTimer = 2.8;
                 this.tryTriggerCallout(e, 'flank');
               } else if (!found) {
-                if (e.onScreen && hasClearLos && distP >= 7.0 && distP <= 14.0) {
+                if (e.onScreen && hasClearLos && distP <= 14.5) {
                   e.aiState = 'cover_peek';
                   e.aimTelegraphDuration = this.getTelegraphDuration(e.archetype, e.squadRole, settings, e.bossKind, e.bossEnraged);
                   e.aimTelegraphTimer = e.aimTelegraphDuration;
                   e.hasAimLock = false;
                   e.aimGlintActive = false;
                   e.heavyAimLocked = false;
-                  e.fireCooldown = Math.min(e.fireCooldown, 0.25);
-                  e.repositionTimer = 2.5 + Math.random() * 2.0;
-                  e.stateTimer = 2.2;
+                  e.fireCooldown = Math.min(e.fireCooldown, 0.15);
+                  e.repositionTimer = 4.8 + Math.random() * 2.6;
+                  e.stateTimer = 2.4;
                 } else {
                   if (!e.hasOpenBoundPoint) {
                     this.pickOpenBoundPoint(e, playerX, playerZ, spatialHash);
                   }
                   e.aiState = 'advance_cover';
-                  e.stateTimer = 2.2;
+                  e.stateTimer = 2.0;
                 }
               }
             }
@@ -6283,7 +6511,7 @@ export class EnemyManager {
                   e.isOpeningShot = true;
                 } else {
                   e.aiState = 'cover_duck';
-                  e.stateTimer = 0.4 + Math.random() * 0.35;
+                  e.stateTimer = 0.2 + Math.random() * 0.15;
                 }
               } else {
                 e.sprinting = true;
