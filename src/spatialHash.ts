@@ -49,12 +49,22 @@ export class SpatialHash {
   private seenCanopyStamp = new Int32Array(128);
   private seenOccluderStamp = new Int32Array(128);
   private readonly grid: WorldGrid;
+  private readonly flowDist: Uint16Array;
+  private readonly flowQueue: Int32Array;
+  private readonly flowBlocked: Uint8Array;
+  private flowBlockedDirty = true;
+  private flowReady = false;
 
   constructor(grid: WorldGrid) {
     this.grid = grid;
+    const total = grid.gridSize * grid.gridSize;
+    this.flowDist = new Uint16Array(total);
+    this.flowQueue = new Int32Array(total);
+    this.flowBlocked = new Uint8Array(total);
     for (const c of grid.colliders) {
       this.insertCollider(c);
     }
+    this.flowBlockedDirty = true;
   }
 
   private key(cx: number, cz: number): number {
@@ -91,12 +101,16 @@ export class SpatialHash {
         list.push(c);
       }
     }
+    if (!c.isCarCabin && !c.nonBlocking) {
+      this.flowBlockedDirty = true;
+    }
   }
 
   disableCollider(id: number): boolean {
     for (let i = 0; i < this.colliders.length; i++) {
       if (this.colliders[i].id === id) {
         this.colliders[i].disabled = true;
+        this.flowBlockedDirty = true;
         return true;
       }
     }
@@ -108,8 +122,154 @@ export class SpatialHash {
       const c = this.colliders[i];
       if (c.kind === kind && c.refIndex === refIndex) {
         c.disabled = true;
+        this.flowBlockedDirty = true;
       }
     }
+  }
+
+  private rebuildFlowBlocked(): void {
+    const N = this.grid.gridSize;
+    const cs = this.grid.cellSize;
+    const hw = this.grid.halfWorld;
+    const surfs = this.grid.surfaces;
+    const blocked = this.flowBlocked;
+    for (let gz = 0; gz < N; gz++) {
+      const wz = (gz + 0.5) * cs - hw;
+      for (let gx = 0; gx < N; gx++) {
+        const idx = gz * N + gx;
+        if (gx < 1 || gx >= N - 1 || gz < 1 || gz >= N - 1 || surfs[idx] === SurfaceType.VOID) {
+          blocked[idx] = 1;
+        } else {
+          const wx = (gx + 0.5) * cs - hw;
+          blocked[idx] = this.isPointBlocked(wx, wz, 0.36) ? 1 : 0;
+        }
+      }
+    }
+    this.flowBlockedDirty = false;
+  }
+
+  updateFlowField(targetX: number, targetZ: number): void {
+    if (this.flowBlockedDirty) {
+      this.rebuildFlowBlocked();
+    }
+    const N = this.grid.gridSize;
+    const cs = this.grid.cellSize;
+    const hw = this.grid.halfWorld;
+    const dist = this.flowDist;
+    const queue = this.flowQueue;
+    const blocked = this.flowBlocked;
+
+    dist.fill(65535);
+
+    let sgx = Math.max(1, Math.min(N - 2, Math.floor((targetX + hw) / cs)));
+    let sgz = Math.max(1, Math.min(N - 2, Math.floor((targetZ + hw) / cs)));
+    let startIdx = sgz * N + sgx;
+
+    // If player stands right against a blocked cell edge, seed nearest open neighbor
+    if (blocked[startIdx]) {
+      let found = false;
+      for (let r = 1; r <= 2 && !found; r++) {
+        for (let dz = -r; dz <= r && !found; dz++) {
+          for (let dx = -r; dx <= r && !found; dx++) {
+            const nx = sgx + dx;
+            const nz = sgz + dz;
+            if (nx >= 1 && nx < N - 1 && nz >= 1 && nz < N - 1) {
+              const ni = nz * N + nx;
+              if (!blocked[ni]) {
+                startIdx = ni;
+                found = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let head = 0;
+    let tail = 0;
+    dist[startIdx] = 0;
+    queue[tail++] = startIdx;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      const cd = dist[cur] + 1;
+      const cx = cur % N;
+      const cz = (cur / N) | 0;
+
+      // 4-connected cardinal expansion (fast & prevents diagonal corner clipping)
+      if (cx > 1) {
+        const ni = cur - 1;
+        if (!blocked[ni] && dist[ni] > cd) {
+          dist[ni] = cd;
+          queue[tail++] = ni;
+        }
+      }
+      if (cx < N - 2) {
+        const ni = cur + 1;
+        if (!blocked[ni] && dist[ni] > cd) {
+          dist[ni] = cd;
+          queue[tail++] = ni;
+        }
+      }
+      if (cz > 1) {
+        const ni = cur - N;
+        if (!blocked[ni] && dist[ni] > cd) {
+          dist[ni] = cd;
+          queue[tail++] = ni;
+        }
+      }
+      if (cz < N - 2) {
+        const ni = cur + N;
+        if (!blocked[ni] && dist[ni] > cd) {
+          dist[ni] = cd;
+          queue[tail++] = ni;
+        }
+      }
+    }
+    this.flowReady = true;
+  }
+
+  sampleFlowDir(x: number, z: number, out: { x: number; z: number }): boolean {
+    if (!this.flowReady) return false;
+    const N = this.grid.gridSize;
+    const cs = this.grid.cellSize;
+    const hw = this.grid.halfWorld;
+    const gx = Math.floor((x + hw) / cs);
+    const gz = Math.floor((z + hw) / cs);
+    if (gx < 1 || gx >= N - 1 || gz < 1 || gz >= N - 1) return false;
+
+    const dist = this.flowDist;
+    const blocked = this.flowBlocked;
+    let bestD = dist[gz * N + gx];
+    let bestDx = 0;
+    let bestDz = 0;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dz === 0) continue;
+        const nx = gx + dx;
+        const nz = gz + dz;
+        if (nx < 1 || nx >= N - 1 || nz < 1 || nz >= N - 1) continue;
+        const ni = nz * N + nx;
+        const nd = dist[ni];
+        if (nd >= 65535) continue;
+        // Prevent diagonal cutting across a blocked corner
+        if (dx !== 0 && dz !== 0) {
+          if (blocked[gz * N + nx] || blocked[nz * N + gx]) continue;
+        }
+        if (nd < bestD) {
+          bestD = nd;
+          bestDx = dx;
+          bestDz = dz;
+        }
+      }
+    }
+
+    if (bestDx === 0 && bestDz === 0) return false;
+    const len = Math.hypot(bestDx, bestDz) || 1;
+    out.x = bestDx / len;
+    out.z = bestDz / len;
+    return true;
   }
 
   insertCanopy(id: number, x: number, z: number, radius: number): void {
@@ -305,7 +465,7 @@ export class SpatialHash {
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < nearby.length; i++) {
         const c = nearby[i];
-        if (c.isCarCabin) continue;
+        if (c.isCarCabin || c.nonBlocking) continue;
         const dx = x - c.x;
         const dz = z - c.z;
         // Transform into collider local space
@@ -464,7 +624,7 @@ export class SpatialHash {
     const rSq = radius * radius;
     for (let i = 0; i < nearby.length; i++) {
       const c = nearby[i];
-      if (c.isCarCabin) continue;
+      if (c.isCarCabin || c.nonBlocking) continue;
       const dx = x - c.x;
       const dz = z - c.z;
       const lx = dx * c.cos + dz * c.sin;

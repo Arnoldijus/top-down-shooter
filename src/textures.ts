@@ -34,12 +34,12 @@ function createAsphaltPatternCanvas(): HTMLCanvasElement {
   for (let y = 0; y < 32; y++) {
     for (let x = 0; x < 32; x++) {
       const r = hash2D(x, y, 101);
-      let lum = 46;
-      if (r < 0.18) lum = 39;
-      else if (r > 0.85) lum = 54;
-      else if (r > 0.65) lum = 50;
-      // Subtle cool overcast slate tint
-      ctx.fillStyle = `rgb(${lum - 2}, ${lum}, ${lum + 4})`;
+      let lum = 68;
+      if (r < 0.18) lum = 60;
+      else if (r > 0.85) lum = 78;
+      else if (r > 0.65) lum = 73;
+      // Warm weathered dark-stone street tint
+      ctx.fillStyle = `rgb(${lum}, ${lum}, ${lum + 2})`;
       ctx.fillRect(x, y, 1, 1);
     }
   }
@@ -64,21 +64,23 @@ function createTilePatternCanvas(): HTMLCanvasElement {
   const [c, ctx] = makeCanvas(32, 32);
   for (let y = 0; y < 32; y++) {
     for (let x = 0; x < 32; x++) {
-      const joint = x % 8 === 0 || y % 8 === 0;
+      const row = y >> 3;
+      const offsetX = (x + (row % 2) * 4) & 31;
+      const joint = offsetX % 8 === 0 || y % 8 === 0;
       const r = hash2D(x, y, 202);
       if (joint) {
-        const moss = r > 0.84;
-        ctx.fillStyle = moss ? 'rgb(42, 49, 40)' : 'rgb(38, 41, 45)';
+        const moss = r > 0.82;
+        ctx.fillStyle = moss ? 'rgb(76, 82, 66)' : 'rgb(84, 80, 74)';
       } else {
-        const slabShift = ((x >> 3) * 3 + (y >> 3) * 5) % 4;
-        let base = 64 + slabShift * 3;
-        if (r < 0.16) base -= 7;
-        else if (r > 0.88) base += 6;
-        // Chipped slab corners
-        if ((x % 8 === 1 || x % 8 === 7) && (y % 8 === 1 || y % 8 === 7) && r < 0.35) {
-          base -= 10;
+        const slabShift = ((offsetX >> 3) * 3 + row * 5) % 4;
+        let base = 108 + slabShift * 4;
+        if (r < 0.18) base -= 7;
+        else if (r > 0.86) base += 7;
+        if ((offsetX % 8 === 1 || offsetX % 8 === 7) && (y % 8 === 1 || y % 8 === 7) && r < 0.32) {
+          base -= 8;
         }
-        ctx.fillStyle = `rgb(${base - 2}, ${base}, ${base + 3})`;
+        // Warm Vilnius sandstone / cobblestone tone so characters & shadows pop
+        ctx.fillStyle = `rgb(${base + 5}, ${base + 1}, ${base - 6})`;
       }
       ctx.fillRect(x, y, 1, 1);
     }
@@ -92,9 +94,9 @@ function createDirtPatternCanvas(): HTMLCanvasElement {
     for (let x = 0; x < 32; x++) {
       const r = hash2D(x, y, 303);
       const clod = hash2D(x >> 1, y >> 1, 309);
-      let cr = 60;
-      let cg = 53;
-      let cb = 42;
+      let cr = 92;
+      let cg = 80;
+      let cb = 64;
       if (clod < 0.3) {
         cr -= 8;
         cg -= 7;
@@ -379,11 +381,13 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
         !isHub && atmo === 'night_rain'
           ? (surf === SurfaceType.ASPHALT || surf === SurfaceType.TILE) &&
             (cellNoise > 0.72 || regionNoise > 0.76)
-            ? 0.64
-            : 0.84
+            ? 0.76
+            : 0.92
           : surf === SurfaceType.ASPHALT && cellNoise > 0.91
-            ? 0.86
+            ? 0.88
             : 1.0;
+      // Subtle organic ground variation (worn sunlit dust patches vs damp stone)
+      const organicPatch = 0.92 + regionNoise * 0.16;
 
       for (let py = 0; py < pxPerCell; py++) {
         const wy = gz * pxPerCell + py;
@@ -410,9 +414,9 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
           }
 
           const srcIdx = (sy * 32 + sx) * 4;
-          let r = srcData[srcIdx] * puddle;
-          let g = srcData[srcIdx + 1] * puddle;
-          let b = srcData[srcIdx + 2] * puddle;
+          let r = srcData[srcIdx] * puddle * organicPatch;
+          let g = srcData[srcIdx + 1] * puddle * organicPatch;
+          let b = srcData[srcIdx + 2] * puddle * organicPatch;
 
           // Curb / shoulder edge shading between different surface zones
           const nearTop = py === 0;
@@ -472,9 +476,9 @@ export function bakeGroundTexture(grid: WorldGrid): THREE.CanvasTexture {
                 }
               }
             } else if (atmo === 'night_rain') {
-              r *= 0.78;
-              g *= 0.85;
-              b *= 0.98;
+              r *= 0.84;
+              g *= 0.91;
+              b *= 1.04;
             } else if (atmo === 'snow') {
               r *= 1.06;
               g *= 1.11;

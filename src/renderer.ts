@@ -177,9 +177,9 @@ export class PixelRenderer {
 
       this.hemiLight.color.setHex(skyHex);
       this.hemiLight.groundColor.setHex(groundHex);
-      this.hemiLight.intensity = 1.05;
+      this.hemiLight.intensity = 1.24;
       this.dirLight.color.setHex(dirHex);
-      this.dirLight.intensity = 0.85;
+      this.dirLight.intensity = 1.02;
       this.dirLight.position.set(18, 36, 14);
     } else {
       switch (atmosphere) {
@@ -194,14 +194,14 @@ export class PixelRenderer {
           this.dirLight.position.set(28, 22, 18);
           break;
         case 'night_rain':
-          bgHex = 0x1a2636;
-          fogDensity = 0.011;
-          this.hemiLight.color.setHex(0x6d8eb5);
-          this.hemiLight.groundColor.setHex(0x2a3644);
-          this.hemiLight.intensity = 1.2;
-          this.dirLight.color.setHex(0xa2c4eb);
-          this.dirLight.intensity = 1.02;
-          this.dirLight.position.set(-14, 30, 16);
+          bgHex = 0x1f2d3e;
+          fogDensity = 0.0095;
+          this.hemiLight.color.setHex(0x88acd4);
+          this.hemiLight.groundColor.setHex(0x3a4858);
+          this.hemiLight.intensity = 1.38;
+          this.dirLight.color.setHex(0xc2dcf8);
+          this.dirLight.intensity = 1.2;
+          this.dirLight.position.set(-18, 28, 16);
           break;
         case 'snow':
           bgHex = 0x8c9aa6;
@@ -224,14 +224,14 @@ export class PixelRenderer {
           this.dirLight.position.set(14, 42, 10);
           break;
         case 'heavy_fog':
-          bgHex = 0x5e666b;
-          fogDensity = 0.0245;
-          this.hemiLight.color.setHex(0x9aa4aa);
-          this.hemiLight.groundColor.setHex(0x4b5154);
-          this.hemiLight.intensity = 1.15;
-          this.dirLight.color.setHex(0xc2cbd0);
-          this.dirLight.intensity = 0.85;
-          this.dirLight.position.set(16, 32, 14);
+          bgHex = 0x6a7276;
+          fogDensity = 0.017;
+          this.hemiLight.color.setHex(0xb8c2c6);
+          this.hemiLight.groundColor.setHex(0x5e625e);
+          this.hemiLight.intensity = 1.38;
+          this.dirLight.color.setHex(0xdfe6ea);
+          this.dirLight.intensity = 1.05;
+          this.dirLight.position.set(22, 30, 16);
           break;
         case 'monochrome':
           bgHex = 0x1e1f21;
@@ -245,14 +245,14 @@ export class PixelRenderer {
           break;
         case 'overcast':
         default:
-          bgHex = 0x242c32;
-          fogDensity = 0.0105;
-          this.hemiLight.color.setHex(0xb2c5d1);
-          this.hemiLight.groundColor.setHex(0x454d44);
-          this.hemiLight.intensity = 1.32;
-          this.dirLight.color.setHex(0xdce6ec);
-          this.dirLight.intensity = 1.12;
-          this.dirLight.position.set(18, 36, 14);
+          bgHex = 0x33393d;
+          fogDensity = 0.0085;
+          this.hemiLight.color.setHex(0xd6dce0);
+          this.hemiLight.groundColor.setHex(0x69645a);
+          this.hemiLight.intensity = 1.48;
+          this.dirLight.color.setHex(0xfff1dc);
+          this.dirLight.intensity = 1.38;
+          this.dirLight.position.set(26, 30, 18);
           break;
       }
     }

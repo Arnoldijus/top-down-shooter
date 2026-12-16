@@ -16,6 +16,7 @@ import {
   GameSettings,
   getLiveEchoById,
   HitMarkerKind,
+  MAX_WEAPON_SCARS,
   normalizeEchoBaseId,
   PlayerSaveData,
   ScarTuningConfig,
@@ -835,7 +836,7 @@ export class PlayerController {
     const prog = this.weaponProg[weaponId];
     const s0 = prog.slots[0];
     const s1 = prog.slots[1];
-    if (!s0 || !s1) return null;
+    if (!s0 || !s1 || prog.scars.length >= MAX_WEAPON_SCARS) return null;
 
     const chosen = Math.random() < 0.5 ? s0 : s1;
     const scar = createScarFromEcho(chosen, this.scarConfig.scarStrengthMul);

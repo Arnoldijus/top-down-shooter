@@ -889,15 +889,14 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     return !overlapsExistingCollider(px, pz, radius, radius, 0.45);
   };
 
+  // Perimeter flank pockets only — keeps central walkways wide and unobstructed
   const scenarioPockets: Array<{ x: number; z: number; yaw: number; subArea: SubAreaId }> = [
-    { x: -10.8 * s, z: -11.2 * s, yaw: 0.22, subArea: 'town_hall' },
-    { x: 10.8 * s, z: -11.2 * s, yaw: -0.22, subArea: 'town_hall' },
-    { x: -11.4 * s, z: 0.4 * s, yaw: 0.16, subArea: 'rotuses_plaza' },
-    { x: 11.4 * s, z: 0.4 * s, yaw: -0.16, subArea: 'rotuses_plaza' },
-    { x: -7.6 * s, z: 11.4 * s, yaw: 0.34, subArea: 'rotuses_plaza' },
-    { x: 7.6 * s, z: 11.4 * s, yaw: -0.34, subArea: 'rotuses_plaza' },
-    { x: 0.0, z: 13.0 * s, yaw: 0.05, subArea: 'rotuses_plaza' },
-    { x: 0.0, z: -9.8 * s, yaw: 0.0, subArea: 'rotuses_plaza' }
+    { x: -14.2 * s, z: -11.8 * s, yaw: 0.18, subArea: 'town_hall' },
+    { x: 14.2 * s, z: -11.8 * s, yaw: -0.18, subArea: 'town_hall' },
+    { x: -14.8 * s, z: 0.8 * s, yaw: 0.14, subArea: 'rotuses_plaza' },
+    { x: 14.8 * s, z: 0.8 * s, yaw: -0.14, subArea: 'rotuses_plaza' },
+    { x: -10.5 * s, z: 12.6 * s, yaw: 0.32, subArea: 'rotuses_plaza' },
+    { x: 10.5 * s, z: 12.6 * s, yaw: -0.32, subArea: 'rotuses_plaza' }
   ];
   for (let i = scenarioPockets.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
@@ -906,12 +905,15 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     scenarioPockets[j] = tmp;
   }
 
-  const scenarioPlan: Array<'roadwork' | 'cafe' | 'evac'> = [
-    'roadwork',
-    'cafe',
-    'evac',
-    rand() < 0.5 ? 'roadwork' : 'cafe'
-  ];
+  // Keep the main plaza open and readable: only 2 distinct focal scenarios on the flanks
+  const scenarioPlan: Array<'roadwork' | 'cafe' | 'evac'> =
+    centerLayout === 'roadwork'
+      ? ['cafe', 'evac']
+      : centerLayout === 'barricaded'
+        ? ['cafe', 'roadwork']
+        : rand() < 0.5
+          ? ['cafe', 'evac']
+          : ['roadwork', 'cafe'];
   const scenarioCenters: Array<{ x: number; z: number }> = [];
   const canPlaceAt = (wx: number, wz: number, halfSpan = 0.45): boolean => {
     const idx = cellAt(wx, wz);
@@ -1079,6 +1081,7 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
   }
 
   // 6c. Tactical Street-Mouth & Perimeter Cover Clusters (skip if colliding with scenario pockets)
+  // Purposeful perimeter & street-mouth tactical cover only (leaves central arena free for fluid kiting)
   const coverClusters: Array<{
     x: number;
     z: number;
@@ -1086,20 +1089,12 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     kind: 'cafe' | 'evac' | 'barrier';
     subArea: SubAreaId;
   }> = [
-    { x: -7.5 * s, z: -15.5 * s, yaw: 0.12, kind: 'barrier', subArea: 'town_hall' },
-    { x: 7.5 * s, z: -15.5 * s, yaw: -0.12, kind: 'barrier', subArea: 'town_hall' },
-    { x: -13.0 * s, z: -18.5 * s, yaw: 0.25, kind: 'cafe', subArea: 'town_hall' },
-    { x: 13.0 * s, z: -18.5 * s, yaw: -0.25, kind: 'cafe', subArea: 'town_hall' },
-    { x: -4.2 * s, z: -8.8 * s, yaw: -0.1, kind: 'evac', subArea: 'rotuses_plaza' },
-    { x: 4.2 * s, z: -8.8 * s, yaw: 0.1, kind: 'evac', subArea: 'rotuses_plaza' },
-    { x: -6.2 * s, z: 14.5 * s, yaw: 0.35, kind: 'evac', subArea: 'rotuses_plaza' },
-    { x: 6.2 * s, z: 14.5 * s, yaw: -0.35, kind: 'evac', subArea: 'rotuses_plaza' },
+    { x: -10.5 * s, z: -17.5 * s, yaw: 0.15, kind: 'barrier', subArea: 'town_hall' },
+    { x: 10.5 * s, z: -17.5 * s, yaw: -0.15, kind: 'barrier', subArea: 'town_hall' },
     { x: -16.5 * s, z: 19.5 * s, yaw: 0.65, kind: 'barrier', subArea: 'vokieciu_street' },
-    { x: -24.0 * s, z: 30.5 * s, yaw: 0.72, kind: 'evac', subArea: 'vokieciu_street' },
     { x: 16.5 * s, z: 19.5 * s, yaw: -0.65, kind: 'barrier', subArea: 'didzioji_street' },
-    { x: 24.0 * s, z: 30.5 * s, yaw: -0.72, kind: 'evac', subArea: 'didzioji_street' },
-    { x: 21.5 * s, z: -3.0 * s, yaw: Math.PI * 0.5, kind: 'barrier', subArea: 'stikliu_alley' },
-    { x: 29.5 * s, z: -5.8 * s, yaw: 0.15, kind: 'evac', subArea: 'stikliu_alley' }
+    { x: 22.5 * s, z: -3.0 * s, yaw: Math.PI * 0.5, kind: 'barrier', subArea: 'stikliu_alley' },
+    { x: 0.0, z: 16.5 * s, yaw: 0.0, kind: 'evac', subArea: 'rotuses_plaza' }
   ];
 
   for (let i = 0; i < coverClusters.length; i++) {

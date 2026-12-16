@@ -282,6 +282,7 @@ export interface EnemyUnit {
   bossSmokeCount: number;
   bossFinalKneel: boolean;
   collisionRadius: number;
+  damageMul: number;
 
   // Flinch / stagger / cryo / finisher / archetype combat state
   staggerTimer: number;
@@ -416,6 +417,7 @@ export interface EnemyUnit {
   bossPauldronMesh: THREE.Mesh | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
   armor: ArmorPlates | null;
   bodyMats: THREE.MeshLambertMaterial[];
   baseColors: number[];
@@ -482,6 +484,9 @@ export class EnemyManager {
   private readonly helmetGeo: THREE.CylinderGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
   private readonly shadowGeo: THREE.CircleGeometry;
+  private readonly enemyRingGeo: THREE.RingGeometry;
+  private readonly enemyRingMat: THREE.MeshBasicMaterial;
+  private readonly flowDirScratch = { x: 0, z: 0 };
   private readonly rusherShoulderGeo: THREE.BoxGeometry;
   private readonly rusherHoodGeo: THREE.CylinderGeometry;
   private readonly heavyPackGeo: THREE.BoxGeometry;
@@ -607,6 +612,16 @@ export class EnemyManager {
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
     this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.56, 12));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
+    this.enemyRingGeo = this.trackGeo(new THREE.RingGeometry(0.52, 0.64, 16));
+    this.enemyRingGeo.rotateX(-Math.PI * 0.5);
+    this.enemyRingMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xe85a44,
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false
+      })
+    );
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
     this.rusherHoodGeo = this.trackGeo(new THREE.CylinderGeometry(0.152, 0.168, 0.21, 8));
@@ -878,6 +893,13 @@ export class EnemyManager {
       shadowMesh.scale.setScalar(1.38);
     }
     root.add(shadowMesh);
+
+    const ringMesh = new THREE.Mesh(this.enemyRingGeo, this.enemyRingMat);
+    ringMesh.position.y = 0.03;
+    if (isBoss) {
+      ringMesh.scale.setScalar(1.42);
+    }
+    root.add(ringMesh);
 
     const bodyPivot = new THREE.Group();
     if (sp.bossKind === 'taranas') {
@@ -1301,7 +1323,10 @@ export class EnemyManager {
 
     this.group.add(root);
 
-    const baseHp =
+    const actLevel = Math.max(1, sp.actIndex ?? 1);
+    const hpActMul = 1 + (actLevel - 1) * 0.24;
+    const damageMul = 1 + (actLevel - 1) * 0.12;
+    const rawBaseHp =
       sp.bossKind === 'taranas'
         ? 780
         : sp.bossKind === 'twin_heavy'
@@ -1323,6 +1348,7 @@ export class EnemyManager {
                         : sp.archetype === 'rusher'
                           ? Math.max(1, Math.round(settings?.rusherHp ?? DEFAULT_SETTINGS.rusherHp))
                           : 58;
+    const baseHp = Math.round(rawBaseHp * hpActMul);
     const baseCourage =
       (isBoss || sp.archetype === 'heavy' || sp.archetype === 'shield'
         ? 1.25
@@ -1396,6 +1422,7 @@ export class EnemyManager {
       bossSmokeCount: 0,
       bossFinalKneel: false,
       collisionRadius,
+      damageMul,
       staggerTimer: 0,
       stumbleVelX: 0,
       stumbleVelZ: 0,
@@ -1513,6 +1540,7 @@ export class EnemyManager {
       bossPauldronMesh,
       iceOverlay,
       shadowMesh,
+      ringMesh,
       armor,
       bodyMats,
       baseColors
@@ -1986,6 +2014,7 @@ export class EnemyManager {
     e.collapseProgress = 0;
     e.corpseFade = 0;
     e.iceOverlay.visible = false;
+    e.ringMesh.visible = false;
     e.muzzleFlashTimer = 0;
     e.muzzleFlashMesh.visible = false;
     e.aimGlintActive = false;
@@ -3304,7 +3333,7 @@ export class EnemyManager {
     const baseProjSpeed =
       override?.speed ?? (e.archetype === 'heavy' ? 21.0 : e.archetype === 'shield' ? 11.5 : 12.5);
     slot.speed = baseProjSpeed * Math.max(0.25, settings.enemyProjectileSpeedMul);
-    slot.damage = override?.damage ?? (e.archetype === 'heavy' ? 15 : 11);
+    slot.damage = Math.round((override?.damage ?? (e.archetype === 'heavy' ? 15 : 11)) * e.damageMul);
     slot.scale = override?.scale ?? (e.archetype === 'heavy' ? 1.3 : 1.0);
     slot.isHeavy = override?.isHeavy ?? (e.archetype === 'heavy');
     slot.suppressedPlayer = false;
@@ -4615,7 +4644,7 @@ export class EnemyManager {
               e.meleeLungeHitDone = true;
               e.shoulderKick = 1.0;
               if (!playerInvulnerable) {
-                onPlayerHit(16, e.meleeLungeDirX, e.meleeLungeDirZ);
+                onPlayerHit(Math.round(16 * e.damageMul), e.meleeLungeDirX, e.meleeLungeDirZ);
               } else if (onPerfectDodge) {
                 onPerfectDodge();
               }
@@ -4677,12 +4706,18 @@ export class EnemyManager {
             let chaseDirX = Math.sin(baseAng + weaveAng);
             let chaseDirZ = Math.cos(baseAng + weaveAng);
 
+            if (distP > 3.8 && spatialHash.sampleFlowDir(e.x, e.z, this.flowDirScratch)) {
+              const flowAng = Math.atan2(this.flowDirScratch.x, this.flowDirScratch.z);
+              chaseDirX = Math.sin(flowAng + weaveAng * 0.65);
+              chaseDirZ = Math.cos(flowAng + weaveAng * 0.65);
+            }
+
             if (distP < 1.35 && e.meleeCooldown > 0) {
               chaseDirX = -dirPZ * e.flankSign * 0.85;
               chaseDirZ = dirPX * e.flankSign * 0.85;
             } else if (e.avoidTimer > 0) {
-              chaseDirX = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
-              chaseDirZ = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+              chaseDirX = chaseDirX * 0.45 - chaseDirZ * e.avoidSign * 0.88;
+              chaseDirZ = chaseDirZ * 0.45 + chaseDirX * e.avoidSign * 0.88;
             }
 
             const rusherSpd = settings.rusherSpeed;
@@ -5021,9 +5056,13 @@ export class EnemyManager {
             e.sprinting = isTaranas && e.bossPhase >= 2;
             let marchX = dirPX;
             let marchZ = dirPZ;
+            if (distP > 4.0 && spatialHash.sampleFlowDir(e.x, e.z, this.flowDirScratch)) {
+              marchX = this.flowDirScratch.x;
+              marchZ = this.flowDirScratch.z;
+            }
             if (e.avoidTimer > 0) {
-              marchX = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
-              marchZ = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+              marchX = marchX * 0.45 - marchZ * e.avoidSign * 0.88;
+              marchZ = marchZ * 0.45 + marchX * e.avoidSign * 0.88;
             }
             targetVx = marchX * shieldSpd;
             targetVz = marchZ * shieldSpd;
@@ -6203,9 +6242,13 @@ export class EnemyManager {
               const spd = speeds.sprint;
               let dx = dirPX;
               let dz = dirPZ;
+              if (distP > 4.5 && spatialHash.sampleFlowDir(e.x, e.z, this.flowDirScratch)) {
+                dx = this.flowDirScratch.x;
+                dz = this.flowDirScratch.z;
+              }
               if (e.avoidTimer > 0) {
-                dx = dirPX * 0.45 - dirPZ * e.avoidSign * 0.88;
-                dz = dirPZ * 0.45 + dirPX * e.avoidSign * 0.88;
+                dx = dx * 0.45 - dz * e.avoidSign * 0.88;
+                dz = dz * 0.45 + dx * e.avoidSign * 0.88;
               }
               targetVx = dx * spd;
               targetVz = dz * spd;

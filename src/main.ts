@@ -25,6 +25,7 @@ import {
   loadPlayerSave,
   loadSavedDefaults,
   LocationId,
+  MAX_WEAPON_SCARS,
   rollWeightedEcho,
   savePlayerSave,
   ScarTuningConfig,
@@ -805,8 +806,17 @@ function renderInventoryUI(): void {
     invSynergyBoxEl.textContent = syn.summary;
   }
 
-  const canEvolve = prog.slots[0] !== null && prog.slots[1] !== null;
+  const inHubForEvolve = currentLocation === 'HUB';
+  const scarsMaxed = prog.scars.length >= MAX_WEAPON_SCARS;
+  const canEvolve = inHubForEvolve && !scarsMaxed && prog.slots[0] !== null && prog.slots[1] !== null;
   btnEvolveWeaponEl.disabled = !canEvolve;
+  if (scarsMaxed) {
+    btnEvolveWeaponEl.textContent = `MAX SCARS REACHED (${MAX_WEAPON_SCARS}/${MAX_WEAPON_SCARS})`;
+  } else if (!inHubForEvolve) {
+    btnEvolveWeaponEl.textContent = 'RETURN TO TOWN HALL TO EVOLVE';
+  } else {
+    btnEvolveWeaponEl.textContent = 'EVOLVE WEAPON (FUSE SCAR)';
+  }
   invZoneFeedbackEl.textContent = invFeedbackMsg;
 
   invScarsCountEl.textContent = String(prog.scars.length);
@@ -1151,6 +1161,7 @@ function spawnUnitBatch(units: WaveUnitSpec[]): void {
       archetype: u.archetype,
       bossKind: u.bossKind,
       isSquadLeader: u.isSquadLeader,
+      actIndex: Math.ceil(currentWave / 4),
       weapon:
         u.archetype === 'heavy' || u.archetype === 'grenadier' || u.isSquadLeader
           ? 'rifle'
@@ -1206,27 +1217,36 @@ function startWave(waveNum: number): void {
   switch (currentWave) {
     // ── ACT 1 (Waves 1–4): Preserved Opening Arc ───────────────────────────────────────
     case 1: {
-      const count = 12;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < 4; i++) {
+        const sA = (i % 2) as 0 | 1;
+        const sB = ((i + 1) % 2) as 0 | 1;
         waveQueue.push({
-          delay: i === 0 ? 0 : 1.5,
-          units: [{ archetype: 'rusher', street: (i % 2) as 0 | 1 }]
+          delay: i === 0 ? 0 : 2.1,
+          units: [
+            { archetype: 'rusher', street: sA },
+            { archetype: 'rusher', street: sB },
+            { archetype: 'rusher', street: 2 }
+          ]
         });
       }
       showWaveBanner('WAVE 1 · THE FIRST SWARM');
       break;
     }
     case 2: {
-      const pairs = 12;
-      for (let i = 0; i < pairs; i++) {
+      for (let i = 0; i < 5; i++) {
         const sA = (i % 3) as 0 | 1 | 2;
         const sB = ((i + 1) % 3) as 0 | 1 | 2;
+        const batch: WaveUnitSpec[] = [
+          { archetype: 'rusher', street: sA },
+          { archetype: 'rusher', street: sB },
+          { archetype: 'rusher', street: ((i + 2) % 3) as 0 | 1 | 2 }
+        ];
+        if (i === 1 || i === 3) {
+          batch.push({ archetype: 'trooper', street: sA });
+        }
         waveQueue.push({
-          delay: i === 0 ? 0 : 1.5,
-          units: [
-            { archetype: 'rusher', street: sA },
-            { archetype: 'rusher', street: sB }
-          ]
+          delay: i === 0 ? 0 : 2.2,
+          units: batch
         });
       }
       showWaveBanner('WAVE 2 · ESCALATED PRESSURE');
@@ -1850,9 +1870,8 @@ function loadLocation(
         enemy.archetype === 'shield' ||
         enemy.archetype === 'heavy' ||
         enemy.archetype === 'grenadier';
-      const chance = isElite
-        ? Math.min(0.95, 0.3 * streakMul)
-        : Math.min(0.6, 0.04 * streakMul);
+      if (!isElite) return;
+      const chance = Math.min(0.28, 0.1 * streakMul);
       if (Math.random() < chance) {
         spawnGroundEchoAt(enemy.x, enemy.z, false);
       }
@@ -1938,6 +1957,10 @@ function loadLocation(
   }
 
   pixelRenderer.snapFocus(player.x, player.z);
+  flowFieldAccum = 0;
+  if (location === 'SQUARE') {
+    builtWorld.spatialHash.updateFlowField(player.x, player.z);
+  }
   if (location === 'SQUARE' && startCombat) {
     startWave(1);
   } else {
@@ -2150,6 +2173,7 @@ let fpsAccum = 0;
 let fpsFrames = 0;
 let currentFps = 60;
 let debugStateAccum = 0.25;
+let flowFieldAccum = 0;
 const finisherLungeOut = { x: 0, z: 0 };
 
 function syncOverlayUi(): void {
@@ -2473,6 +2497,11 @@ invTabRifleEl.addEventListener('click', () => {
 });
 
 btnEvolveWeaponEl.addEventListener('click', () => {
+  if (currentLocation !== 'HUB') {
+    invFeedbackMsg = 'Return to Town Hall (Hub) to fuse Echoes into permanent Scars.';
+    renderInventoryUI();
+    return;
+  }
   const scar = player.evolveWeapon(selectedInventoryWeapon, settings);
   if (scar) {
     persistPlayerProgress();
@@ -4042,6 +4071,13 @@ function tick(now: number): void {
             aimWorld.z,
             settings.cameraLookAhead
           );
+
+          // Refresh BFS Flow Field ~4Hz so enemies smoothly path around obstacles
+          flowFieldAccum -= scaledDt;
+          if (flowFieldAccum <= 0) {
+            flowFieldAccum = 0.25;
+            builtWorld.spatialHash.updateFlowField(player.x, player.z);
+          }
 
           // Update enemies & tactical AI
           enemyMgr.update(

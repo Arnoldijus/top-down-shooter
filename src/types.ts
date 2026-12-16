@@ -45,6 +45,7 @@ export interface ColliderBox {
   refIndex: number;
   isCarCabin?: boolean;
   disabled?: boolean;
+  nonBlocking?: boolean;
 }
 
 export type EnemyAIState =
@@ -159,6 +160,7 @@ export interface EnemySpawn {
   startAlerted?: boolean;
   bossKind?: BossKind;
   isSquadLeader?: boolean;
+  actIndex?: number;
 }
 
 export interface EcologicalAudit {
@@ -561,8 +563,10 @@ export interface ScarTuningConfig {
   overheatCoolRate: number;
 }
 
+export const MAX_WEAPON_SCARS = 5;
+
 export const DEFAULT_SCAR_CONFIG: ScarTuningConfig = {
-  scarStrengthMul: 0.7,
+  scarStrengthMul: 0.30,
   evolutionsPerResonance: 2,
   resonanceDamageBonus: 0.06,
   resonanceReloadBonus: 0.05,

@@ -576,22 +576,23 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const gCtx = glowCanvas.getContext('2d');
     if (gCtx) {
       const grad = gCtx.createRadialGradient(32, 32, 1, 32, 32, 31);
-      grad.addColorStop(0, 'rgba(255, 224, 152, 0.34)');
-      grad.addColorStop(0.45, 'rgba(246, 200, 118, 0.15)');
-      grad.addColorStop(1, 'rgba(246, 200, 118, 0.0)');
+      grad.addColorStop(0, 'rgba(255, 224, 158, 0.22)');
+      grad.addColorStop(0.35, 'rgba(246, 200, 122, 0.10)');
+      grad.addColorStop(0.7, 'rgba(246, 200, 122, 0.03)');
+      grad.addColorStop(1, 'rgba(246, 200, 122, 0.0)');
       gCtx.fillStyle = grad;
       gCtx.fillRect(0, 0, 64, 64);
     }
     lampGlowTex = new THREE.CanvasTexture(glowCanvas);
-    const glowGeo = trackGeo(new THREE.PlaneGeometry(7.2, 7.2));
+    const glowGeo = trackGeo(new THREE.PlaneGeometry(8.8, 8.8));
     glowGeo.rotateX(-Math.PI * 0.5);
     const glowOpacity = isHub
-      ? 0.85
+      ? 0.45
       : grid.atmosphere === 'night_rain'
-        ? 0.95
+        ? 0.52
         : grid.atmosphere === 'heavy_fog'
-          ? 0.86
-          : 0.72;
+          ? 0.42
+          : 0.32;
     const glowScale = !isHub && grid.atmosphere === 'night_rain'
       ? 1.35
       : !isHub && grid.atmosphere === 'heavy_fog'
@@ -1710,7 +1711,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     halfD: number,
     yaw: number,
     heightType: 'low' | 'high',
-    topY: number
+    topY: number,
+    nonBlocking = false
   ): ColliderBox | null => {
     if (!baseColliderTemplate) return null;
     const col: ColliderBox = {
@@ -1727,7 +1729,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       heightType,
       topY,
       isCarCabin: false,
-      disabled: false
+      disabled: false,
+      nonBlocking
     };
     spatialHash.insertCollider(col);
     return col;
@@ -1937,11 +1940,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   let sandbagMeshRef: THREE.InstancedMesh | null = null;
   if (!isHub) {
     const sandbagAnchors: [number, number, number][] = [
-      [-8.6, -7.2, 0.28],
-      [8.6, -7.2, -0.28],
-      [-11.8, 6.2, 1.32],
-      [11.8, 6.2, -1.32],
-      [0.4, 10.2, 0.06]
+      [-11.8, -8.5, 0.32],
+      [11.8, -8.5, -0.32]
     ];
     const validBags: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
     for (let i = 0; i < sandbagAnchors.length; i++) {
@@ -2025,11 +2025,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   let planterFoliageMeshRef: THREE.InstancedMesh | null = null;
   if (!isHub) {
     const planterAnchors: [number, number, number][] = [
-      [-5.6, 4.6, 0.0],
-      [5.6, 4.6, 0.0],
-      [-6.8, -11.4, 1.57],
-      [6.8, -11.4, 1.57],
-      [0.0, -6.2, 0.0]
+      [-12.2, -15.5, 0.0],
+      [12.2, -15.5, 0.0]
     ];
     const validPlanters: { x: number; z: number; yaw: number; col: ColliderBox | null }[] = [];
     for (let i = 0; i < planterAnchors.length; i++) {
@@ -2298,7 +2295,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         0.22,
         0,
         hasPlate ? 'high' : 'low',
-        hasPlate ? 2.35 : 0.88
+        hasPlate ? 2.35 : 0.88,
+        true
       );
       placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.45 });
       validSigns.push({ x: spot.x, z: spot.z, yaw: ayaw, hasPlate, plateColor: pColor, col });
@@ -2775,7 +2773,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < coneSpecs.length; i++) {
         const c = coneSpecs[i];
-        const col = addFixtureCollider(c.x, c.z, 0.18, 0.18, 0, 'low', 0.56);
+        const col = addFixtureCollider(c.x, c.z, 0.18, 0.18, 0, 'low', 0.56, true);
         placedFixtureSpots.push({ x: c.x, z: c.z, r: 0.3 });
         dummy.position.set(c.x, 0, c.z);
         dummy.rotation.set(0, 0, 0);
@@ -2824,7 +2822,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < postSpecs.length; i++) {
         const p = postSpecs[i];
-        const col = addFixtureCollider(p.x, p.z, 0.16, 0.16, 0, 'high', 1.05);
+        const col = addFixtureCollider(p.x, p.z, 0.16, 0.16, 0, 'high', 1.05, true);
         placedFixtureSpots.push({ x: p.x, z: p.z, r: 0.28 });
         dummy.position.set(p.x, 0, p.z);
         dummy.rotation.set(0, 0, 0);
@@ -2919,7 +2917,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < barricadeSpecs.length; i++) {
         const b = barricadeSpecs[i];
-        const col = addFixtureCollider(b.x, b.z, 0.72, 0.22, b.yaw, 'low', 0.88);
+        const col = addFixtureCollider(b.x, b.z, 0.72, 0.22, b.yaw, 'low', 0.88, true);
         placedFixtureSpots.push({ x: b.x, z: b.z, r: 0.8 });
 
         const railIdx = i * 3;
@@ -3173,7 +3171,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         const bs = bottleSpecs[i];
         const isGround = bs.yOffset < 0.2;
         const col = isGround
-          ? addFixtureCollider(bs.x, bs.z, 0.18, 0.18, bs.yaw, 'low', 0.28)
+          ? addFixtureCollider(bs.x, bs.z, 0.18, 0.18, bs.yaw, 'low', 0.28, true)
           : null;
         const cosY = Math.cos(bs.yaw);
         const sinY = Math.sin(bs.yaw);
@@ -3299,7 +3297,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < chairSpecs.length; i++) {
         const ch = chairSpecs[i];
-        const col = addFixtureCollider(ch.x, ch.z, 0.25, 0.25, ch.yaw, 'low', 0.68);
+        const col = addFixtureCollider(ch.x, ch.z, 0.25, 0.25, ch.yaw, 'low', 0.68, true);
         placedFixtureSpots.push({ x: ch.x, z: ch.z, r: 0.34 });
 
         dummy.position.set(ch.x, 0, ch.z);
@@ -3410,7 +3408,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < bagSpecs.length; i++) {
         const bg = bagSpecs[i];
-        const col = addFixtureCollider(bg.x, bg.z, 0.32, 0.32, bg.yaw, 'low', 0.45);
+        const col = addFixtureCollider(bg.x, bg.z, 0.32, 0.32, bg.yaw, 'low', 0.45, true);
         placedFixtureSpots.push({ x: bg.x, z: bg.z, r: 0.42 });
 
         dummy.position.set(bg.x, 0.22, bg.z);
