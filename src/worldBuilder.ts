@@ -453,27 +453,113 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   if (colMesh.instanceColor) colMesh.instanceColor.needsUpdate = true;
   group.add(colMesh);
 
-  // 2c. Central Low Stone Fountain
+  // 2c. Neoclassical Tiered Stone Fountain (progressively destructible upper bowls & spire)
+  interface FountainRuntimeState {
+    x: number;
+    z: number;
+    hp: number;
+    maxHp: number;
+    stage: number;
+    upperGroup: THREE.Group;
+    midGroup: THREE.Group;
+  }
+  const fountainStates: FountainRuntimeState[] = [];
   for (const f of fountainSegs) {
     const r = f.w * 0.5;
-    const basinGeo = trackGeo(new THREE.CylinderGeometry(r, r * 1.04, f.h, 12));
-    const basinMat = trackMat(
-      new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(f.colorHex) })
+    const stoneLightMat = trackMat(
+      new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(0xc8c0b2) })
     );
-    const basinMesh = new THREE.Mesh(basinGeo, basinMat);
-    basinMesh.position.set(f.x, f.h * 0.5, f.z);
-    group.add(basinMesh);
+    const stoneMidMat = trackMat(
+      new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(0xb4aca0) })
+    );
+    const stoneDarkMat = trackMat(
+      new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(0x9a9387) })
+    );
+    const waterMat = trackMat(
+      new THREE.MeshLambertMaterial({
+        color: toneHex(0x4b7d8e),
+        emissive: toneHex(0x142830),
+        emissiveIntensity: 0.45
+      })
+    );
+    const waterFoamMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: toneHex(0xbde2ee),
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false
+      })
+    );
 
-    const waterGeo = trackGeo(new THREE.CylinderGeometry(r * 0.84, r * 0.84, 0.08, 12));
-    const waterMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x3b5866) }));
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    waterMesh.position.set(f.x, f.h - 0.12, f.z);
+    // Wide octagonal stepped plinth
+    const step1 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(r * 1.06, r * 1.1, 0.16, 8)), stoneDarkMat);
+    step1.position.set(f.x, 0.08, f.z);
+    const step2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(r * 0.96, r * 1.0, 0.16, 8)), stoneMidMat);
+    step2.position.set(f.x, 0.24, f.z);
+    group.add(step1, step2);
+
+    // Recessed blue-teal water surface inside the basin
+    const waterMesh = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(r * 0.84, r * 0.84, 0.12, 8)),
+      waterMat
+    );
+    waterMesh.position.set(f.x, 0.52, f.z);
     group.add(waterMesh);
 
-    const pedGeo = trackGeo(new THREE.CylinderGeometry(r * 0.24, r * 0.34, 1.25, 8));
-    const pedMesh = new THREE.Mesh(pedGeo, basinMat);
-    pedMesh.position.set(f.x, 0.62, f.z);
-    group.add(pedMesh);
+    // Hollow octagonal stone coping rim (8 segments around the water)
+    const rimRadius = r * 0.85;
+    const segLen = 2 * rimRadius * Math.tan(Math.PI / 8) + 0.12;
+    const rimGeo = trackGeo(new THREE.BoxGeometry(segLen, 0.46, 0.36));
+    const capGeo = trackGeo(new THREE.BoxGeometry(segLen + 0.06, 0.1, 0.46));
+    for (let s = 0; s < 8; s++) {
+      const ang = (s * Math.PI) / 4 + Math.PI / 8;
+      const rx = f.x + Math.sin(ang) * rimRadius;
+      const rz = f.z + Math.cos(ang) * rimRadius;
+      const wallSeg = new THREE.Mesh(rimGeo, stoneMidMat);
+      wallSeg.position.set(rx, 0.52, rz);
+      wallSeg.rotation.y = ang;
+      const capSeg = new THREE.Mesh(capGeo, stoneLightMat);
+      capSeg.position.set(rx, 0.78, rz);
+      capSeg.rotation.y = ang;
+      group.add(wallSeg, capSeg);
+    }
+
+    // Multi-tiered neoclassical center sculpture pedestal & bowls (destructible in 2 stages)
+    const basePlinth = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.62, 0.78, 0.72, 8)), stoneMidMat);
+    basePlinth.position.set(f.x, 0.68, f.z);
+
+    const midGroup = new THREE.Group();
+    const lowerBowl = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.18, 0.56, 0.34, 10)), stoneLightMat);
+    lowerBowl.position.set(f.x, 1.24, f.z);
+    const lowerWater = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.02, 1.02, 0.06, 10)), waterMat);
+    lowerWater.position.set(f.x, 1.4, f.z);
+    const upperShaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.38, 0.78, 8)), stoneMidMat);
+    upperShaft.position.set(f.x, 1.78, f.z);
+    midGroup.add(lowerBowl, lowerWater, upperShaft);
+
+    const upperGroup = new THREE.Group();
+    const upperBowl = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.72, 0.32, 0.24, 10)), stoneLightMat);
+    upperBowl.position.set(f.x, 2.24, f.z);
+    const finial = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.2, 0.52, 8)), stoneLightMat);
+    finial.position.set(f.x, 2.58, f.z);
+    upperGroup.add(upperBowl, finial);
+
+    // Subtle water splash foam ring around central pedestal
+    const splashGeo = trackGeo(new THREE.RingGeometry(0.85, 1.25, 16));
+    splashGeo.rotateX(-Math.PI * 0.5);
+    const splashMesh = new THREE.Mesh(splashGeo, waterFoamMat);
+    splashMesh.position.set(f.x, 0.59, f.z);
+
+    group.add(basePlinth, midGroup, upperGroup, splashMesh);
+    fountainStates.push({
+      x: f.x,
+      z: f.z,
+      hp: 260,
+      maxHp: 260,
+      stage: 0,
+      upperGroup,
+      midGroup
+    });
   }
 
   // 2d. Wooden/Stone Benches (destructible planks + stone base)
@@ -1070,18 +1156,25 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         carBeamMesh.setMatrixAt(cIdx1, hiddenMat);
       }
 
-      const carMaxHp = 100;
+      const carMaxHp = 420;
+      const isCrashed = Boolean(car.crashed);
+      const startHp = isCrashed ? Math.round(carMaxHp * 0.68) : carMaxHp;
+      if (isCrashed) {
+        carGlassMesh.setColorAt(i, tempColor.setHex(0x0a0d10));
+        tempColor.setHex(toneHex(car.colorHex)).lerp(new THREE.Color(0x1a1c1e), 0.16);
+        carChassisMesh.setColorAt(cIdx0, tempColor);
+      }
 
       carStates.push({
         placement: car,
-        hp: carMaxHp,
+        hp: startHp,
         maxHp: carMaxHp,
         state: 'intact',
         headlightsBroken: !car.headlightsOn,
-        glassBroken: false,
-        partStage75Done: false,
+        glassBroken: isCrashed,
+        partStage75Done: isCrashed,
         partStage45Done: false,
-        smoking: false,
+        smoking: Boolean(car.crashSmoking),
         smokeAccum: 0,
         flameAccum: 0,
         flareSparkAccum: 0,
@@ -1104,11 +1197,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         baseHeadlightMatrices: [hl0, hl1],
         baseBeamMatrices: [bm0, bm1],
         baseWheelMatrices,
-        stage85GlassDone: false,
-        stage70TrimDone: false,
+        stage85GlassDone: isCrashed,
+        stage70TrimDone: isCrashed,
         stage55TireDone: false,
         stage40PanelDone: false,
-        stage25SmokeDone: false
+        stage25SmokeDone: Boolean(car.crashSmoking)
       });
     }
   }
@@ -1800,7 +1893,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     | 'umbrella'
     | 'bottle_cluster'
     | 'trash_bag'
-    | 'roadwork_pit';
+    | 'roadwork_pit'
+    | 'fountain';
 
   interface StructureBinding {
     kind: FixtureKind;
@@ -1852,20 +1946,20 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
     if (bound) continue;
 
-    let isFountain = false;
-    let fColor = 0x9aa0a6;
+    let fountainIdx = -1;
+    let fColor = 0xc2bab0;
     for (let fi = 0; fi < fountainSegs.length; fi++) {
       const f = fountainSegs[fi];
       if (Math.hypot(c.x - f.x, c.z - f.z) < f.w * 0.5 + 0.55) {
-        isFountain = true;
+        fountainIdx = fi;
         fColor = f.colorHex;
         break;
       }
     }
-    if (isFountain) {
+    if (fountainIdx >= 0) {
       structureByColliderId.set(c.id, {
-        kind: 'concrete',
-        index: -1,
+        kind: 'fountain',
+        index: fountainIdx,
         colorHex: toneHex(fColor)
       });
       continue;
@@ -3792,6 +3886,30 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       return out;
     }
 
+    if (binding.kind === 'fountain') {
+      const fs = fountainStates[binding.index];
+      const out = makeDefaultStructHit('fountain', binding.colorHex ?? 0xc2bab0);
+      if (!fs) return out;
+      fs.hp = Math.max(0, fs.hp - damage);
+      if (fs.stage < 1 && fs.hp <= fs.maxHp * 0.68) {
+        fs.stage = 1;
+        fs.upperGroup.visible = false;
+        out.stageChanged = true;
+        out.extraX = fs.x;
+        out.extraY = 2.25;
+        out.extraZ = fs.z;
+      } else if (fs.stage < 2 && fs.hp <= fs.maxHp * 0.30) {
+        fs.stage = 2;
+        fs.midGroup.visible = false;
+        out.stageChanged = true;
+        out.destroyed = true;
+        out.extraX = fs.x;
+        out.extraY = 1.35;
+        out.extraZ = fs.z;
+      }
+      return out;
+    }
+
     if (binding.kind === 'roadwork_pit') {
       return makeDefaultStructHit('roadwork_pit', binding.colorHex ?? 0x5c5244);
     }
@@ -4159,13 +4277,13 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
 
     let ignited = false;
-    if (cs.state === 'intact' && hpFrac <= 0.10) {
+    if (cs.state === 'intact' && hpFrac <= 0.18) {
       cs.state = 'burning';
       cs.smoking = true;
       cs.fireTimer = 0;
-      cs.fireDuration = 1.2;
+      cs.fireDuration = 4.2;
       cs.willExplode = true;
-      cs.explodeDelay = 1.2;
+      cs.explodeDelay = 4.2;
 
       if (!cs.headlightsBroken) {
         cs.headlightsBroken = true;
@@ -4269,23 +4387,26 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         if (cs.willExplode) {
           const flareFrac = Math.min(1, cs.fireTimer / cs.explodeDelay);
           cs.flameAccum += dt;
-          const flameInterval = 0.055 - flareFrac * 0.025;
+          const flameInterval = 0.042 - flareFrac * 0.018;
           if (cs.flameAccum >= flameInterval) {
             cs.flameAccum = 0;
-            const fx = cs.placement.x + (Math.random() - 0.5) * cs.placement.halfL * 1.15;
-            const fz = cs.placement.z + (Math.random() - 0.5) * cs.placement.halfW * 1.15;
-            const fColor = flareFrac > 0.65 ? 0xfff099 : flareFrac > 0.3 ? 0xffc244 : 0xff8a22;
-            callbacks.emitFlame(
-              fx,
-              0.92 + Math.random() * 0.38,
-              fz,
-              (Math.random() - 0.5) * 1.1,
-              1.6 + Math.random() * 1.4,
-              (Math.random() - 0.5) * 1.1,
-              (0.45 + Math.random() * 0.35) * (1 + flareFrac * 0.55),
-              fColor,
-              0.28 + Math.random() * 0.14
-            );
+            const flameCount = flareFrac > 0.45 ? 2 : 1;
+            for (let fl = 0; fl < flameCount; fl++) {
+              const fx = cs.placement.x + (Math.random() - 0.5) * cs.placement.halfL * 1.35;
+              const fz = cs.placement.z + (Math.random() - 0.5) * cs.placement.halfW * 1.35;
+              const fColor = flareFrac > 0.72 ? 0xfff2a8 : flareFrac > 0.35 ? 0xffb838 : 0xff6e1a;
+              callbacks.emitFlame(
+                fx,
+                0.88 + Math.random() * 0.52,
+                fz,
+                (Math.random() - 0.5) * 1.3,
+                2.1 + Math.random() * 2.0,
+                (Math.random() - 0.5) * 1.3,
+                (0.65 + Math.random() * 0.48) * (1 + flareFrac * 0.75),
+                fColor,
+                0.38 + Math.random() * 0.22
+              );
+            }
           }
 
           cs.flareSparkAccum += dt;
@@ -4307,29 +4428,29 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           }
 
           cs.smokeAccum += dt;
-          if (cs.smokeAccum >= 0.095) {
+          if (cs.smokeAccum >= 0.068) {
             cs.smokeAccum = 0;
             callbacks.emitSmoke(
-              hoodX + (Math.random() - 0.5) * 0.55,
-              1.1,
-              hoodZ + (Math.random() - 0.5) * 0.55,
-              (Math.random() - 0.5) * 0.55,
-              1.45 + Math.random() * 0.65,
-              (Math.random() - 0.5) * 0.55,
-              0.52 + Math.random() * 0.28,
-              0x23262a,
-              1.45,
-              1.25
+              hoodX + (Math.random() - 0.5) * 0.75,
+              1.22,
+              hoodZ + (Math.random() - 0.5) * 0.75,
+              (Math.random() - 0.5) * 0.75,
+              1.85 + Math.random() * 0.95,
+              (Math.random() - 0.5) * 0.75,
+              0.72 + Math.random() * 0.42,
+              0x1a1d20,
+              1.95,
+              1.55
             );
           }
 
           callbacks.requestFireLight(
             hoodX,
-            1.55,
+            1.75,
             hoodZ,
-            flareFrac > 0.65 ? 0xffb84a : 0xff7c24,
-            (4.8 + flareFrac * 5.2) * flick,
-            13.5
+            flareFrac > 0.65 ? 0xffc052 : 0xff7a22,
+            (7.5 + flareFrac * 7.5) * flick,
+            18.5
           );
 
           if (cs.fireTimer >= cs.explodeDelay) {

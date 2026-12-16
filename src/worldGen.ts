@@ -60,7 +60,7 @@ const CAR_SPECS: Record<CarArchetype, { halfW: number; halfL: number }> = {
   pickup: { halfW: 1.04, halfL: 2.42 }
 };
 
-const CAR_COLORS = [0x515b63, 0x3b4b5c, 0x734137, 0x9b9a90, 0x4d5746, 0x5d5752];
+const CAR_COLORS = [0x4c5864, 0x324354, 0x7a3d33, 0xa8a498, 0x4c5944, 0x615950, 0x8f7a3e, 0x34383d, 0x6b4744];
 const TREE_FOLIAGE_COLORS = [0x3d4d37, 0x4b5b3e, 0x35463a, 0x5b6141, 0x444e39];
 const TREE_BARK_COLORS = [0x4c4036, 0x54483d, 0x413831, 0x5d5246];
 const GRASS_COLORS = [0x4b5c3e, 0x5a6842, 0x3f4e37, 0x6b6d46];
@@ -565,20 +565,39 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
     'low'
   );
 
-  // Wooden/stone benches around the fountain & plaza perimeter
-  const benchPlacements = [
-    { x: -7.5 * s, z: -4.5 * s, yaw: 0.35 },
-    { x: 7.5 * s, z: -4.5 * s, yaw: -0.35 },
-    { x: -8.0 * s, z: 8.0 * s, yaw: -0.35 },
-    { x: 8.0 * s, z: 8.0 * s, yaw: 0.35 },
-    { x: -13.5 * s, z: -6.0 * s, yaw: Math.PI * 0.5 },
-    { x: 13.5 * s, z: -6.0 * s, yaw: Math.PI * 0.5 }
-  ];
+  // Procedurally varied benches (clean radial, perimeter-only, or chaotic/displaced)
+  const benchStyle = rand();
+  const benchPlacements =
+    benchStyle < 0.34
+      ? [
+          { x: -7.8 * s, z: -4.6 * s, yaw: 0.35 + (rand() - 0.5) * 0.16 },
+          { x: 7.8 * s, z: -4.6 * s, yaw: -0.35 + (rand() - 0.5) * 0.16 },
+          { x: -8.2 * s, z: 8.2 * s, yaw: -0.35 + (rand() - 0.5) * 0.16 },
+          { x: 8.2 * s, z: 8.2 * s, yaw: 0.35 + (rand() - 0.5) * 0.16 },
+          { x: -14.0 * s, z: -6.0 * s, yaw: Math.PI * 0.5 },
+          { x: 14.0 * s, z: -6.0 * s, yaw: Math.PI * 0.5 }
+        ]
+      : benchStyle < 0.68
+        ? [
+            { x: -14.2 * s, z: -10.5 * s, yaw: Math.PI * 0.5 + 0.08 },
+            { x: 14.2 * s, z: -10.5 * s, yaw: Math.PI * 0.5 - 0.08 },
+            { x: -13.8 * s, z: 1.5 * s, yaw: Math.PI * 0.5 - 0.1 },
+            { x: 13.8 * s, z: 1.5 * s, yaw: Math.PI * 0.5 + 0.1 },
+            { x: -5.5 * s, z: 13.5 * s, yaw: 0.14 },
+            { x: 5.5 * s, z: 13.5 * s, yaw: -0.14 }
+          ]
+        : [
+            { x: -9.2 * s, z: -6.4 * s, yaw: 0.68 },
+            { x: 8.6 * s, z: -3.2 * s, yaw: -0.92 },
+            { x: -7.4 * s, z: 9.8 * s, yaw: -0.12 },
+            { x: 10.2 * s, z: 7.4 * s, yaw: 0.78 }
+          ];
   for (const b of benchPlacements) {
+    if (rand() < 0.14) continue;
     addWall(
       {
-        x: b.x,
-        z: b.z,
+        x: b.x + (rand() - 0.5) * 0.7,
+        z: b.z + (rand() - 0.5) * 0.7,
         w: 2.5,
         h: 0.68,
         d: 0.85,
@@ -638,94 +657,36 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
   }
 
   // =========================================================================
-  // 5. PARKED CARS & PROCEDURAL TRAFFIC JAM ALONG OUTER STREET EDGES
+  // 5. PROCEDURAL TRAFFIC ACCIDENTS (PILEUPS) & VARIED STREET/PLAZA CARS
   // =========================================================================
   const carArchetypes: CarArchetype[] = ['sedan', 'hatchback', 'van', 'pickup'];
   const jamStreet = Math.floor(rand() * 3) as 0 | 1 | 2;
-  const candidateCars: Array<{
-    x: number;
-    z: number;
-    yaw: number;
-    subArea: SubAreaId;
-    streetGroup: 0 | 1 | 2;
-    jamOnly?: boolean;
-  }> = [
-    // Along Vokiečių g. (streetGroup 0)
-    { x: -24.5 * s, z: 25.5 * s, yaw: -0.95, subArea: 'vokieciu_street', streetGroup: 0 },
-    { x: -18.0 * s, z: 11.5 * s, yaw: -1.45, subArea: 'vokieciu_street', streetGroup: 0 },
-    { x: -25.8 * s, z: 4.0 * s, yaw: -1.52, subArea: 'vokieciu_street', streetGroup: 0 },
-    { x: -27.2 * s, z: -12.0 * s, yaw: -1.57, subArea: 'vokieciu_street', streetGroup: 0 },
-    { x: -34.5 * s, z: 33.5 * s, yaw: -0.82, subArea: 'vokieciu_street', streetGroup: 0 },
-    { x: -20.8 * s, z: 16.5 * s, yaw: -1.06, subArea: 'vokieciu_street', streetGroup: 0, jamOnly: true },
-    { x: -29.2 * s, z: 28.8 * s, yaw: -0.86, subArea: 'vokieciu_street', streetGroup: 0, jamOnly: true },
-    // Along Didžioji g. (streetGroup 1)
-    { x: 24.5 * s, z: 25.5 * s, yaw: -2.18, subArea: 'didzioji_street', streetGroup: 1 },
-    { x: 18.0 * s, z: 11.5 * s, yaw: -1.68, subArea: 'didzioji_street', streetGroup: 1 },
-    { x: 25.8 * s, z: 4.5 * s, yaw: -1.62, subArea: 'didzioji_street', streetGroup: 1 },
-    { x: 27.2 * s, z: -12.5 * s, yaw: -1.57, subArea: 'didzioji_street', streetGroup: 1 },
-    { x: 34.5 * s, z: 33.5 * s, yaw: -2.32, subArea: 'didzioji_street', streetGroup: 1 },
-    { x: 20.8 * s, z: 16.5 * s, yaw: -2.06, subArea: 'didzioji_street', streetGroup: 1, jamOnly: true },
-    { x: 29.2 * s, z: 28.8 * s, yaw: -2.26, subArea: 'didzioji_street', streetGroup: 1, jamOnly: true },
-    // South plaza curb (streetGroup 2)
-    { x: -5.5 * s, z: 26.2 * s, yaw: 0.08, subArea: 'rotuses_plaza', streetGroup: 2 },
-    { x: 6.2 * s, z: 26.2 * s, yaw: -0.08, subArea: 'rotuses_plaza', streetGroup: 2 },
-    { x: 0.2 * s, z: 26.5 * s, yaw: 0.04, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true },
-    { x: -11.5 * s, z: 24.8 * s, yaw: 0.28, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true },
-    { x: 11.5 * s, z: 24.8 * s, yaw: -0.28, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true }
-  ];
 
-  const selectedCars: typeof candidateCars = [];
-  for (let i = 0; i < candidateCars.length; i++) {
-    const c = candidateCars[i];
-    if (c.jamOnly) {
-      if (c.streetGroup === jamStreet) selectedCars.push(c);
-    } else {
-      const keepChance = c.streetGroup === jamStreet ? 1.0 : 0.72;
-      if (rand() <= keepChance) selectedCars.push(c);
-    }
-  }
-
-  const headlightRatio =
-    atmosphere === 'night_rain' ? 0.45 : atmosphere === 'heavy_fog' ? 0.35 : 0.2;
-  const shuffledIndices = selectedCars.map((_, idx) => idx);
-  for (let i = shuffledIndices.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    const tmp = shuffledIndices[i];
-    shuffledIndices[i] = shuffledIndices[j];
-    shuffledIndices[j] = tmp;
-  }
-  const headlightOnTarget = Math.max(1, Math.round(selectedCars.length * headlightRatio));
-  const headlightOnSet = new Set(shuffledIndices.slice(0, headlightOnTarget));
-
-  const carOffset = Math.floor(rand() * carArchetypes.length);
-  for (let i = 0; i < selectedCars.length; i++) {
-    const cand = selectedCars[i];
-    const arch = carArchetypes[(carOffset + i + Math.floor(rand() * 3)) % carArchetypes.length];
+  const pushCar = (
+    arch: CarArchetype,
+    cx: number,
+    cz: number,
+    yaw: number,
+    subArea: SubAreaId,
+    headlightsOn: boolean,
+    crashed = false,
+    crashSmoking = false
+  ): void => {
     const spec = CAR_SPECS[arch];
-    const jitterX = (rand() - 0.5) * 0.9;
-    const jitterZ = (rand() - 0.5) * 0.9;
-    const cx = cand.x + jitterX;
-    const cz = cand.z + jitterZ;
-    const idx = cellAt(cx, cz);
-    if (idx < 0 || surfaces[idx] !== SurfaceType.ASPHALT) continue;
-    // Keep narrow Stiklių mouth and primary road centers navigable
-    if (distToPolyline(cx, cz, vokieciuPts).dist < 1.7 * s) continue;
-    if (distToPolyline(cx, cz, didziojiPts).dist < 1.7 * s) continue;
-    if (distToPolyline(cx, cz, stikliuPts).dist < 2.2 * s && cx >= 18 * s) continue;
-    if (overlapsExistingCollider(cx, cz, spec.halfL, spec.halfW, 0.45)) continue;
-
     const carId = cars.length;
     cars.push({
       id: carId,
       archetype: arch,
       x: cx,
       z: cz,
-      yaw: cand.yaw + (rand() - 0.5) * 0.22,
+      yaw,
       halfW: spec.halfW,
       halfL: spec.halfL,
       colorHex: CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)],
-      subArea: cand.subArea,
-      headlightsOn: headlightOnSet.has(i)
+      subArea,
+      headlightsOn,
+      crashed,
+      crashSmoking
     });
     const car = cars[carId];
     addCollider(car.x, car.z, car.halfL, car.halfW, car.yaw, 'low', 'car', carId, 0.92, false);
@@ -742,6 +703,196 @@ export function generateWorld(seed: number, arenaSize = 100): WorldGrid {
       arch === 'van' ? 1.85 : 1.48,
       true
     );
+  };
+
+  // 5a. Procedural Car Crash / Pileup Scenes (2-3 per seed, dramatic angled wrecks + skid marks)
+  interface CrashSceneDef {
+    subArea: SubAreaId;
+    cars: Array<{ arch: CarArchetype; x: number; z: number; yaw: number; smoke?: boolean }>;
+  }
+  const crashTemplates: CrashSceneDef[] = [
+    // South plaza curb T-bone collision
+    {
+      subArea: 'rotuses_plaza',
+      cars: [
+        { arch: 'sedan', x: -3.2 * s, z: 23.6 * s, yaw: 0.18, smoke: true },
+        { arch: 'pickup', x: -1.4 * s, z: 26.2 * s, yaw: -1.28 }
+      ]
+    },
+    // Vokiečių g. skidded pileup encroaching on west edge
+    {
+      subArea: 'vokieciu_street',
+      cars: [
+        { arch: 'van', x: -20.5 * s, z: 14.5 * s, yaw: -0.52, smoke: true },
+        { arch: 'hatchback', x: -23.6 * s, z: 16.4 * s, yaw: -1.18 }
+      ]
+    },
+    // Didžioji g. head-on collision
+    {
+      subArea: 'didzioji_street',
+      cars: [
+        { arch: 'sedan', x: 20.6 * s, z: 14.8 * s, yaw: -2.42, smoke: true },
+        { arch: 'hatchback', x: 23.8 * s, z: 16.6 * s, yaw: -1.78 }
+      ]
+    },
+    // East flank skidded van mounted onto plaza edge near Stiklių
+    {
+      subArea: 'stikliu_alley',
+      cars: [
+        { arch: 'van', x: 18.8 * s, z: -7.5 * s, yaw: -2.75, smoke: true },
+        { arch: 'sedan', x: 22.0 * s, z: -9.2 * s, yaw: -1.42 }
+      ]
+    },
+    // West flank emergency swerve onto plaza edge
+    {
+      subArea: 'vokieciu_street',
+      cars: [
+        { arch: 'pickup', x: -18.8 * s, z: -8.2 * s, yaw: 0.42, smoke: true },
+        { arch: 'sedan', x: -22.2 * s, z: -10.0 * s, yaw: -1.48 }
+      ]
+    }
+  ];
+
+  // Shuffle crash templates and place 2 or 3
+  for (let i = crashTemplates.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = crashTemplates[i];
+    crashTemplates[i] = crashTemplates[j];
+    crashTemplates[j] = tmp;
+  }
+  const crashGoal = rand() < 0.55 ? 3 : 2;
+  let crashesPlaced = 0;
+  for (let ci = 0; ci < crashTemplates.length && crashesPlaced < crashGoal; ci++) {
+    const scene = crashTemplates[ci];
+    const jitterX = (rand() - 0.5) * 1.4;
+    const jitterZ = (rand() - 0.5) * 1.4;
+    let sceneOk = true;
+    for (let k = 0; k < scene.cars.length; k++) {
+      const c = scene.cars[k];
+      const tx = c.x + jitterX;
+      const tz = c.z + jitterZ;
+      const idx = cellAt(tx, tz);
+      if (idx < 0 || surfaces[idx] === SurfaceType.VOID) {
+        sceneOk = false;
+        break;
+      }
+      const spec = CAR_SPECS[c.arch];
+      if (overlapsExistingCollider(tx, tz, spec.halfL * 0.85, spec.halfW * 0.85, 0.25)) {
+        sceneOk = false;
+        break;
+      }
+    }
+    if (!sceneOk) continue;
+
+    for (let k = 0; k < scene.cars.length; k++) {
+      const c = scene.cars[k];
+      const tx = c.x + jitterX;
+      const tz = c.z + jitterZ;
+      const yaw = c.yaw + (rand() - 0.5) * 0.18;
+      // Add dark tire skid marks behind crashed car
+      const backX = tx - Math.cos(yaw) * 3.1;
+      const backZ = tz - Math.sin(yaw) * 3.1;
+      roadMarkings.push({
+        kind: 'dash',
+        x: backX,
+        z: backZ,
+        yaw,
+        len: 3.4,
+        wid: 0.24
+      });
+      pushCar(
+        c.arch,
+        tx,
+        tz,
+        yaw,
+        scene.subArea,
+        k === 0 && rand() < 0.55,
+        true,
+        Boolean(c.smoke)
+      );
+    }
+    crashesPlaced++;
+  }
+
+  // 5b. Additional Parked, Abandoned & Angled Street/Curb Vehicles
+  const candidateCars: Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    subArea: SubAreaId;
+    streetGroup: 0 | 1 | 2;
+    jamOnly?: boolean;
+    allowTile?: boolean;
+  }> = [
+    // Along Vokiečių g. (streetGroup 0)
+    { x: -24.5 * s, z: 25.5 * s, yaw: -0.95, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -18.4 * s, z: 9.2 * s, yaw: -1.35, subArea: 'vokieciu_street', streetGroup: 0, allowTile: true },
+    { x: -25.8 * s, z: 3.2 * s, yaw: -1.52, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -26.8 * s, z: -13.5 * s, yaw: -1.57, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -34.5 * s, z: 33.5 * s, yaw: -0.82, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -29.2 * s, z: 28.8 * s, yaw: -0.86, subArea: 'vokieciu_street', streetGroup: 0 },
+    { x: -21.2 * s, z: 20.5 * s, yaw: -1.12, subArea: 'vokieciu_street', streetGroup: 0, jamOnly: true },
+    { x: -22.5 * s, z: -3.2 * s, yaw: -1.72, subArea: 'vokieciu_street', streetGroup: 0, allowTile: true },
+    // Along Didžioji g. (streetGroup 1)
+    { x: 24.5 * s, z: 25.5 * s, yaw: -2.18, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 18.4 * s, z: 9.2 * s, yaw: -1.78, subArea: 'didzioji_street', streetGroup: 1, allowTile: true },
+    { x: 25.8 * s, z: 3.5 * s, yaw: -1.62, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 26.8 * s, z: -13.5 * s, yaw: -1.57, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 34.5 * s, z: 33.5 * s, yaw: -2.32, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 29.2 * s, z: 28.8 * s, yaw: -2.26, subArea: 'didzioji_street', streetGroup: 1 },
+    { x: 21.2 * s, z: 20.5 * s, yaw: -2.02, subArea: 'didzioji_street', streetGroup: 1, jamOnly: true },
+    { x: 22.5 * s, z: 3.8 * s, yaw: -1.42, subArea: 'didzioji_street', streetGroup: 1, allowTile: true },
+    // South plaza curb & Town Hall flank curbs (streetGroup 2)
+    { x: -6.8 * s, z: 25.8 * s, yaw: 0.14, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: 6.8 * s, z: 25.8 * s, yaw: -0.14, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: 0.4 * s, z: 26.2 * s, yaw: 0.06, subArea: 'rotuses_plaza', streetGroup: 2, jamOnly: true },
+    { x: -12.2 * s, z: 24.4 * s, yaw: 0.34, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: 12.2 * s, z: 24.4 * s, yaw: -0.34, subArea: 'rotuses_plaza', streetGroup: 2 },
+    { x: -19.5 * s, z: -19.5 * s, yaw: 0.25, subArea: 'town_hall', streetGroup: 2, allowTile: true },
+    { x: 19.5 * s, z: -19.5 * s, yaw: -0.25, subArea: 'town_hall', streetGroup: 2, allowTile: true }
+  ];
+
+  const selectedCars: typeof candidateCars = [];
+  for (let i = 0; i < candidateCars.length; i++) {
+    const c = candidateCars[i];
+    if (c.jamOnly) {
+      if (c.streetGroup === jamStreet) selectedCars.push(c);
+    } else {
+      const keepChance = c.streetGroup === jamStreet ? 0.96 : 0.78;
+      if (rand() <= keepChance) selectedCars.push(c);
+    }
+  }
+
+  const headlightRatio =
+    atmosphere === 'night_rain' ? 0.48 : atmosphere === 'heavy_fog' ? 0.36 : 0.22;
+  const shuffledIndices = selectedCars.map((_, idx) => idx);
+  for (let i = shuffledIndices.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = shuffledIndices[i];
+    shuffledIndices[i] = shuffledIndices[j];
+    shuffledIndices[j] = tmp;
+  }
+  const headlightOnTarget = Math.max(1, Math.round(selectedCars.length * headlightRatio));
+  const headlightOnSet = new Set(shuffledIndices.slice(0, headlightOnTarget));
+
+  const carOffset = Math.floor(rand() * carArchetypes.length);
+  for (let i = 0; i < selectedCars.length; i++) {
+    const cand = selectedCars[i];
+    const arch = carArchetypes[(carOffset + i + Math.floor(rand() * 3)) % carArchetypes.length];
+    const spec = CAR_SPECS[arch];
+    const jitterX = (rand() - 0.5) * 1.1;
+    const jitterZ = (rand() - 0.5) * 1.1;
+    const cx = cand.x + jitterX;
+    const cz = cand.z + jitterZ;
+    const idx = cellAt(cx, cz);
+    if (idx < 0 || surfaces[idx] === SurfaceType.VOID) continue;
+    if (!cand.allowTile && surfaces[idx] !== SurfaceType.ASPHALT) continue;
+    if (distToPolyline(cx, cz, stikliuPts).dist < 2.2 * s && cx >= 18 * s) continue;
+    if (overlapsExistingCollider(cx, cz, spec.halfL, spec.halfW, 0.55)) continue;
+
+    // Give some abandoned vehicles chaotic swerved angles
+    const swerve = rand() < 0.35 ? (rand() - 0.5) * 0.75 : (rand() - 0.5) * 0.24;
+    pushCar(arch, cx, cz, cand.yaw + swerve, cand.subArea, headlightOnSet.has(i), false, false);
   }
 
   // =========================================================================

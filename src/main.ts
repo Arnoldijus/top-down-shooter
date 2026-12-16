@@ -262,6 +262,10 @@ let hitMarkerKind: HitMarkerKind = 'normal';
 let reticleGoldFlashTimer = 0;
 let hitstopTimer = 0;
 let flowFieldAccum = 0;
+let shockwaveTimer = 0;
+let shockwaveMax = 0.34;
+let shockwaveStrength = 0;
+let shockwaveActiveStyle = false;
 
 const EXECUTION_LUNGE_DURATION = 0.18;
 const EXECUTION_SLOWMO_SCALE = 0.3;
@@ -368,6 +372,17 @@ function triggerHitMarker(kind: HitMarkerKind): void {
 
 function triggerHitstop(duration = 0.03): void {
   hitstopTimer = Math.max(hitstopTimer, duration);
+}
+
+function triggerShockwave(cx: number, cz: number, intensity = 1.0): void {
+  const dist = Math.hypot(player.x - cx, player.z - cz);
+  const proximity = Math.max(0.28, 1 - dist / 24);
+  const power = Math.min(1.35, intensity * proximity);
+  if (power >= shockwaveStrength * (shockwaveTimer / Math.max(0.01, shockwaveMax))) {
+    shockwaveStrength = power;
+    shockwaveMax = 0.34;
+    shockwaveTimer = shockwaveMax;
+  }
 }
 
 const combatFeedback: CombatFeedback = {
@@ -3489,6 +3504,7 @@ function handlePerfectDodge(): void {
 
 function handleFragDetonation(cx: number, cz: number, _radius: number): void {
   sfx.playExplosion();
+  triggerShockwave(cx, cz, 0.85);
   enemyMgr.alertNearby(cx, cz, 26, cx, cz);
   const res = enemyMgr.applyExplosionDamage(
     cx,
@@ -3560,6 +3576,7 @@ function handleFragDetonation(cx: number, cz: number, _radius: number): void {
 
 function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
   sfx.playExplosion();
+  triggerShockwave(cx, cz, 1.35);
   fx.spawnCarExplosion(cx, cz, radius);
   enemyMgr.alertNearby(cx, cz, 28, cx, cz);
 
@@ -3744,6 +3761,24 @@ function tick(now: number): void {
   if (damageVignetteOpacity > 0) {
     damageVignetteOpacity *= Math.exp(-dt * 3.2);
     if (damageVignetteOpacity < 0.005) damageVignetteOpacity = 0;
+  }
+
+  // Smoothly decay explosion concussion shockwave blur & zoom punch
+  if (shockwaveTimer > 0) {
+    shockwaveTimer = Math.max(0, shockwaveTimer - dt);
+    const frac = shockwaveTimer / Math.max(0.01, shockwaveMax);
+    const ease = frac * frac;
+    const blurPx = (ease * 5.2 * shockwaveStrength).toFixed(2);
+    const bright = (1 + ease * 0.24 * shockwaveStrength).toFixed(3);
+    const contrast = (1 + ease * 0.14 * shockwaveStrength).toFixed(3);
+    const scale = (1 + ease * 0.028 * shockwaveStrength).toFixed(4);
+    mount.style.filter = `blur(${blurPx}px) brightness(${bright}) contrast(${contrast})`;
+    mount.style.transform = `scale(${scale})`;
+    shockwaveActiveStyle = true;
+  } else if (shockwaveActiveStyle) {
+    mount.style.filter = '';
+    mount.style.transform = '';
+    shockwaveActiveStyle = false;
   }
 
   if (gameState === 'PLAYING') {

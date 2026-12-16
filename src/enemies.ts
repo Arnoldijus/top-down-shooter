@@ -417,7 +417,6 @@ export interface EnemyUnit {
   bossPauldronMesh: THREE.Mesh | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
-  ringMesh: THREE.Mesh;
   armor: ArmorPlates | null;
   bodyMats: THREE.MeshLambertMaterial[];
   baseColors: number[];
@@ -484,8 +483,6 @@ export class EnemyManager {
   private readonly helmetGeo: THREE.CylinderGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
   private readonly shadowGeo: THREE.CircleGeometry;
-  private readonly enemyRingGeo: THREE.RingGeometry;
-  private readonly enemyRingMat: THREE.MeshBasicMaterial;
   private readonly flowDirScratch = { x: 0, z: 0 };
   private readonly rusherShoulderGeo: THREE.BoxGeometry;
   private readonly rusherHoodGeo: THREE.CylinderGeometry;
@@ -612,16 +609,6 @@ export class EnemyManager {
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
     this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.56, 12));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
-    this.enemyRingGeo = this.trackGeo(new THREE.RingGeometry(0.52, 0.64, 16));
-    this.enemyRingGeo.rotateX(-Math.PI * 0.5);
-    this.enemyRingMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xe85a44,
-        transparent: true,
-        opacity: 0.46,
-        depthWrite: false
-      })
-    );
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
     this.rusherHoodGeo = this.trackGeo(new THREE.CylinderGeometry(0.152, 0.168, 0.21, 8));
@@ -894,13 +881,6 @@ export class EnemyManager {
     }
     root.add(shadowMesh);
 
-    const ringMesh = new THREE.Mesh(this.enemyRingGeo, this.enemyRingMat);
-    ringMesh.position.y = 0.03;
-    if (isBoss) {
-      ringMesh.scale.setScalar(1.42);
-    }
-    root.add(ringMesh);
-
     const bodyPivot = new THREE.Group();
     if (sp.bossKind === 'taranas') {
       bodyPivot.scale.set(1.44, 1.4, 1.44);
@@ -915,7 +895,11 @@ export class EnemyManager {
     } else if (isLeader) {
       bodyPivot.scale.set(1.12, 1.12, 1.12);
     } else if (sp.archetype === 'heavy') {
-      bodyPivot.scale.set(1.26, 1.2, 1.26);
+      bodyPivot.scale.set(1.34, 1.26, 1.34);
+    } else if (sp.archetype === 'rusher') {
+      bodyPivot.scale.set(0.92, 0.96, 0.92);
+    } else if (sp.archetype === 'shield') {
+      bodyPivot.scale.set(1.1, 1.06, 1.1);
     }
     root.add(bodyPivot);
 
@@ -1174,12 +1158,13 @@ export class EnemyManager {
     torsoGroup.add(iceOverlay);
 
     if (sp.archetype === 'rusher') {
-      const accentMat = makeMat(0x7b838a);
-      const shoulderAccent = new THREE.Mesh(this.rusherShoulderGeo, accentMat);
+      const hoodMat = makeMat(0x282b2f);
+      const scarfMat = makeMat(0xa63c2e);
+      const shoulderAccent = new THREE.Mesh(this.rusherShoulderGeo, scarfMat);
       shoulderAccent.position.set(0, 0.53, 0);
       torsoGroup.add(shoulderAccent);
 
-      const hoodMesh = new THREE.Mesh(this.rusherHoodGeo, accentMat);
+      const hoodMesh = new THREE.Mesh(this.rusherHoodGeo, hoodMat);
       hoodMesh.position.set(0, 0.22, -0.01);
       headGroup.add(hoodMesh);
     } else if (sp.archetype === 'heavy') {
@@ -1195,15 +1180,20 @@ export class EnemyManager {
           ? 0xf5a824
           : sp.bossKind === 'twin_grenadier'
             ? 0xd6892f
-            : 0x9e884d;
+            : 0xc29c3e;
       const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(packColor));
       if (sp.bossKind === 'pirotechnikas') {
         packMesh.scale.set(1.5, 1.48, 1.6);
         packMesh.position.set(0, 0.36, -0.28);
       } else {
-        packMesh.position.set(0, 0.34, -0.23);
+        packMesh.scale.set(1.18, 1.15, 1.18);
+        packMesh.position.set(0, 0.35, -0.25);
       }
       torsoGroup.add(packMesh);
+    } else if (sp.archetype === 'trooper') {
+      const helmetMesh = new THREE.Mesh(this.helmetGeo, makeMat(0x3f473c));
+      helmetMesh.position.set(0, 0.24, 0);
+      headGroup.add(helmetMesh);
     }
 
     let leaderBeaconMat: THREE.MeshBasicMaterial | null = null;
@@ -1540,7 +1530,6 @@ export class EnemyManager {
       bossPauldronMesh,
       iceOverlay,
       shadowMesh,
-      ringMesh,
       armor,
       bodyMats,
       baseColors
@@ -2014,7 +2003,6 @@ export class EnemyManager {
     e.collapseProgress = 0;
     e.corpseFade = 0;
     e.iceOverlay.visible = false;
-    e.ringMesh.visible = false;
     e.muzzleFlashTimer = 0;
     e.muzzleFlashMesh.visible = false;
     e.aimGlintActive = false;

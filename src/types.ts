@@ -85,6 +85,8 @@ export interface CarPlacement {
   colorHex: number;
   subArea: SubAreaId;
   headlightsOn: boolean;
+  crashed?: boolean;
+  crashSmoking?: boolean;
 }
 
 export interface TreePlacement {

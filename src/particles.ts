@@ -137,7 +137,8 @@ export type StructureMaterialKind =
   | 'umbrella'
   | 'bottle_cluster'
   | 'trash_bag'
-  | 'roadwork_pit';
+  | 'roadwork_pit'
+  | 'fountain';
 
 export interface StructureHitFxPayload {
   kind: StructureMaterialKind;
@@ -176,7 +177,7 @@ export class FxPoolManager {
   private readonly color = new THREE.Color();
 
   // Persistent Ring Buffers (casings + dropped empty magazines)
-  private readonly casingCap = 260;
+  private readonly casingCap = 360;
   private readonly casings: PhysItem[] = [];
   private casingCursor = 0;
   private readonly casingMesh: THREE.InstancedMesh;
@@ -193,13 +194,13 @@ export class FxPoolManager {
   private readonly shardMesh: THREE.InstancedMesh;
 
   // Ephemeral Impact Chips (sparks, wood chips, foliage leaves, flesh hits)
-  private readonly chipCap = 420;
+  private readonly chipCap = 560;
   private readonly chips: PhysItem[] = [];
   private chipCursor = 0;
   private readonly chipMesh: THREE.InstancedMesh;
 
   // Persistent Tumbling Car Debris & Planks (bumpers, mirrors, panels, planks, charred chunks)
-  private readonly carDebrisCap = 120;
+  private readonly carDebrisCap = 240;
   private readonly carDebris: PhysItem[] = [];
   private carDebrisCursor = 0;
   private readonly carDebrisMesh: THREE.InstancedMesh;
@@ -223,12 +224,12 @@ export class FxPoolManager {
   private readonly flameMesh: THREE.InstancedMesh;
 
   // Pooled Ground Decals: Bullet Impact / Scorch Marks & Blood Pixels
-  private readonly impactDecalCap = 160;
+  private readonly impactDecalCap = 320;
   private readonly impactDecals: GroundDecalItem[] = [];
   private impactDecalCursor = 0;
   private readonly impactDecalMesh: THREE.InstancedMesh;
 
-  private readonly bloodDecalCap = 160;
+  private readonly bloodDecalCap = 260;
   private readonly bloodDecals: GroundDecalItem[] = [];
   private bloodDecalCursor = 0;
   private pendingBloodCount = 0;
@@ -880,7 +881,23 @@ export class FxPoolManager {
       0.85,
       1.05
     );
-    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 6, 0xd8d4cc, 0.78);
+    this.spawnChipBurst(x, y, z, outDirX, outDirZ, 7, 0xd8d4cc, 0.85);
+    // Persistent physical stone/concrete rubble chunk that tumbles and stays on the ground
+    if (Math.random() < 0.58) {
+      const spd = 1.6 + Math.random() * 2.4;
+      this.spawnCarPart(
+        x + outDirX * 0.14,
+        Math.max(0.25, y),
+        z + outDirZ * 0.14,
+        outDirX * spd + (Math.random() - 0.5) * 1.8,
+        1.6 + Math.random() * 1.9,
+        outDirZ * spd + (Math.random() - 0.5) * 1.8,
+        0.10 + Math.random() * 0.10,
+        0.07 + Math.random() * 0.06,
+        0.10 + Math.random() * 0.09,
+        Math.random() < 0.5 ? 0xaba498 : 0x8f897e
+      );
+    }
     this.spawnImpactMark(
       x + outDirX * (0.24 + Math.random() * 0.25) + (Math.random() - 0.5) * 0.22,
       z + outDirZ * (0.24 + Math.random() * 0.25) + (Math.random() - 0.5) * 0.22,
@@ -1351,6 +1368,31 @@ export class FxPoolManager {
         hitZ - dirZ * 0.24 + (Math.random() - 0.5) * 0.22,
         0.18 + Math.random() * 0.1
       );
+    } else if (info.kind === 'fountain') {
+      this.spawnConcreteImpact(hitX, hitY, hitZ, -dirX, -dirZ);
+      // Water splash droplets + mist
+      this.spawnChipBurst(hitX, hitY + 0.12, hitZ, -dirX * 0.6, -dirZ * 0.6, 8, 0xa8d8e8, 1.15);
+      this.spawnSmoke(hitX, hitY + 0.15, hitZ, -dirX * 0.35, 0.55, -dirZ * 0.35, 0.36, 0xcbe4ee, 0.55, 1.15);
+      if (info.stageChanged || info.destroyed) {
+        const chunks = info.destroyed ? 10 : 6;
+        for (let k = 0; k < chunks; k++) {
+          const ang = (k / chunks) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+          const spd = 2.2 + Math.random() * 3.0;
+          this.spawnCarPart(
+            (info.extraX || hitX) + Math.cos(ang) * 0.4,
+            (info.extraY || 1.4) + Math.random() * 0.3,
+            (info.extraZ || hitZ) + Math.sin(ang) * 0.4,
+            Math.cos(ang) * spd,
+            2.6 + Math.random() * 2.4,
+            Math.sin(ang) * spd,
+            0.22 + Math.random() * 0.18,
+            0.12 + Math.random() * 0.10,
+            0.20 + Math.random() * 0.16,
+            k % 2 === 0 ? 0xc2bab0 : 0xa69f94
+          );
+        }
+        this.spawnChipBurst(info.extraX || hitX, info.extraY || 1.3, info.extraZ || hitZ, 0, 1, 18, 0xbbe4f2, 1.45);
+      }
     } else if (info.kind === 'concrete') {
       this.spawnConcreteImpact(hitX, hitY, hitZ, -dirX, -dirZ);
     } else if (info.kind === 'planter') {
@@ -1800,6 +1842,28 @@ export class FxPoolManager {
   }
 
   spawnBlastRing(x: number, z: number, radius: number, colorHex = 0xff8a33, maxLife = 0.52): void {
+    // Volumetric expanding dust & ember shockwave instead of a flat arcade ring
+    const isWarmBlast = colorHex === 0xff8a33 || colorHex === 0xff5a28 || colorHex === 0xff4e24;
+    if (isWarmBlast) {
+      const count = Math.max(10, Math.min(18, Math.round(radius * 2.8)));
+      for (let k = 0; k < count; k++) {
+        const ang = (k / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
+        const speed = radius * (2.2 + Math.random() * 0.9);
+        this.spawnSmoke(
+          x + Math.cos(ang) * 0.45,
+          0.22 + Math.random() * 0.25,
+          z + Math.sin(ang) * 0.45,
+          Math.cos(ang) * speed,
+          0.35 + Math.random() * 0.45,
+          Math.sin(ang) * speed,
+          0.42 + Math.random() * 0.28,
+          k % 3 === 0 ? 0x9e8c78 : 0x45403a,
+          Math.max(0.32, maxLife * 0.85),
+          1.4
+        );
+      }
+      return;
+    }
     for (let i = 0; i < this.frostRings.length; i++) {
       const fr = this.frostRings[i];
       if (fr.active) continue;
@@ -1817,9 +1881,41 @@ export class FxPoolManager {
     }
   }
 
+  applyBlastImpulse(cx: number, cz: number, radius: number, force: number): void {
+    const rSq = radius * radius;
+    const kickPool = (list: PhysItem[], liftMul: number): void => {
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p.active) continue;
+        const dx = p.x - cx;
+        const dz = p.z - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > rSq) continue;
+        const dist = Math.sqrt(dSq);
+        const falloff = Math.max(0.2, 1 - dist / radius);
+        const nx = dist > 0.05 ? dx / dist : Math.cos(i * 1.7);
+        const nz = dist > 0.05 ? dz / dist : Math.sin(i * 1.7);
+        const spd = force * falloff * (0.75 + Math.random() * 0.55);
+        p.settled = false;
+        p.vx += nx * spd + (Math.random() - 0.5) * 1.4;
+        p.vz += nz * spd + (Math.random() - 0.5) * 1.4;
+        p.vy = Math.max(p.vy, (1.8 + force * 0.42 * falloff) * liftMul);
+        p.vrx = (Math.random() - 0.5) * 20;
+        p.vry = (Math.random() - 0.5) * 18;
+        p.vrz = (Math.random() - 0.5) * 20;
+      }
+    };
+    kickPool(this.casings, 0.9);
+    kickPool(this.mags, 0.8);
+    kickPool(this.carDebris, 0.72);
+    kickPool(this.scraps, 1.15);
+  }
+
   spawnCarExplosion(x: number, z: number, radius: number): void {
-    this.triggerPointLight(x, 1.85, z, 0xff9a34, 13.0, 0.34);
-    this.spawnExplosionScorchRing(x, z, radius * 0.72);
+    this.triggerPointLight(x, 2.2, z, 0xffaa44, 18.0, 0.48);
+    this.spawnExplosionScorchRing(x, z, radius * 0.78);
+    this.spawnBlastRing(x, z, radius, 0xff8a33, 0.62);
+    this.applyBlastImpulse(x, z, radius * 1.5, 9.8);
 
     for (let k = 0; k < 20; k++) {
       const ang = (k / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.28;
@@ -1898,7 +1994,11 @@ export class FxPoolManager {
         }
       }
       if (!p.settled) {
-        p.vy -= 18.0 * dt;
+        // Air drag + gravity
+        const airDrag = Math.max(0, 1 - dt * 0.55);
+        p.vx *= airDrag;
+        p.vz *= airDrag;
+        p.vy -= 19.2 * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
@@ -1907,12 +2007,23 @@ export class FxPoolManager {
         p.rz += p.vrz * dt;
         if (p.y <= p.floorY) {
           p.y = p.floorY;
-          if (Math.abs(p.vy) > 0.85) {
+          const horizSpd = Math.hypot(p.vx, p.vz);
+          if (Math.abs(p.vy) > 0.72) {
             p.vy = -p.vy * p.bounce;
-            p.vx *= 0.55;
-            p.vz *= 0.55;
-            p.vrx *= 0.45;
-            p.vrz *= 0.45;
+            p.vx *= 0.72;
+            p.vz *= 0.72;
+            p.vrx *= 0.58;
+            p.vry *= 0.65;
+            p.vrz *= 0.58;
+          } else if (horizSpd > 0.28) {
+            // Slide & skid across cobblestones before coming to rest
+            p.vy = 0;
+            const skid = Math.max(0, 1 - dt * 6.5);
+            p.vx *= skid;
+            p.vz *= skid;
+            p.vrx *= skid;
+            p.vry *= skid;
+            p.vrz *= skid;
           } else {
             p.settled = true;
             p.vx = 0;
@@ -2093,6 +2204,7 @@ export class FxPoolManager {
         // Detonate frag blast + warm ring (zero ice/frost)
         const blastR = 5.2;
         this.spawnBlastRing(g.targetX, g.targetZ, blastR, 0xff8a33, 0.48);
+        this.applyBlastImpulse(g.targetX, g.targetZ, blastR * 1.4, 7.6);
         this.triggerPointLight(g.targetX, 1.4, g.targetZ, 0xff8a33, 11.5, 0.30);
         this.spawnScorchPatch(g.targetX, g.targetZ, 1.5, 1.5, 6);
         this.spawnImpactMark(g.targetX, g.targetZ, 1.25, 0x181a1c);

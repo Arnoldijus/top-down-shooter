@@ -202,32 +202,18 @@ export class PlayerController {
     this.shadowMesh.position.y = 0.025;
     this.root.add(this.shadowMesh);
 
-    const ringGeo = addGeo(new THREE.RingGeometry(0.56, 0.68, 20));
-    ringGeo.rotateX(-Math.PI * 0.5);
-    const ringMat = addMat(
-      new THREE.MeshBasicMaterial({
-        color: 0x86e0f0,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false
-      })
-    );
-    const playerRing = new THREE.Mesh(ringGeo, ringMat);
-    playerRing.position.y = 0.032;
-    this.root.add(playerRing);
-
-    const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x38414b }));
-    const bootMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1d2025 }));
-    const beltMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1b1f23 }));
-    // Lighter muted slate-blue upper-body jacket + shoulder highlight for clear readability on dark tiles/asphalt
-    const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x6f8ba3 }));
-    const jacketDarkMat = addMat(new THREE.MeshLambertMaterial({ color: 0x577087 }));
-    const shoulderMat = addMat(new THREE.MeshLambertMaterial({ color: 0x8da9bf }));
-    const collarMat = addMat(new THREE.MeshLambertMaterial({ color: 0x445668 }));
-    const gloveMat = addMat(new THREE.MeshLambertMaterial({ color: 0x24282d }));
-    const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x564e41 }));
-    const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xd8b69d }));
-    const hairMat = addMat(new THREE.MeshLambertMaterial({ color: 0x3a2d24 }));
+    const pantsMat = addMat(new THREE.MeshLambertMaterial({ color: 0x2d3238 }));
+    const bootMat = addMat(new THREE.MeshLambertMaterial({ color: 0x181b1f }));
+    const beltMat = addMat(new THREE.MeshLambertMaterial({ color: 0x25282c }));
+    // Grounded tactical operator palette: charcoal sleeves, olive-drab plate carrier, tan shoulder accents & helmet
+    const jacketMat = addMat(new THREE.MeshLambertMaterial({ color: 0x4a5548 }));
+    const jacketDarkMat = addMat(new THREE.MeshLambertMaterial({ color: 0x353b40 }));
+    const shoulderMat = addMat(new THREE.MeshLambertMaterial({ color: 0x737d6b }));
+    const collarMat = addMat(new THREE.MeshLambertMaterial({ color: 0x2a2e33 }));
+    const gloveMat = addMat(new THREE.MeshLambertMaterial({ color: 0x1d2024 }));
+    const packMat = addMat(new THREE.MeshLambertMaterial({ color: 0x5c5344 }));
+    const skinMat = addMat(new THREE.MeshLambertMaterial({ color: 0xcda98f }));
+    const hairMat = addMat(new THREE.MeshLambertMaterial({ color: 0x3f473e }));
     const gunMat = addMat(new THREE.MeshLambertMaterial({ color: 0x262b30 }));
     const gunMetalMat = addMat(new THREE.MeshLambertMaterial({ color: 0x384047 }));
     const gunWoodMat = addMat(new THREE.MeshLambertMaterial({ color: 0x4a3829 }));
@@ -311,14 +297,21 @@ export class PlayerController {
     headGeo.scale(0.92, 1.08, 0.98);
     const headMesh = new THREE.Mesh(headGeo, skinMat);
     headMesh.position.set(0, 0.19, 0.01);
-    const hairCap = new THREE.Mesh(
-      addGeo(new THREE.CylinderGeometry(0.132, 0.138, 0.1, 8)),
+    // Ballistic tactical helmet + dark goggles + subtle tan NVG mount (readable silhouette, no monk look)
+    const helmetDome = new THREE.Mesh(
+      addGeo(new THREE.CylinderGeometry(0.145, 0.165, 0.14, 8)),
       hairMat
     );
-    hairCap.position.set(0, 0.26, -0.01);
-    const hairNape = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.22, 0.12, 0.1)), hairMat);
-    hairNape.position.set(0, 0.2, -0.09);
-    this.headGroup.add(neckMesh, headMesh, hairCap, hairNape);
+    helmetDome.position.set(0, 0.255, -0.01);
+    const helmetRim = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.27, 0.06, 0.28)), hairMat);
+    helmetRim.position.set(0, 0.21, -0.02);
+    const gogglesMat = addMat(new THREE.MeshLambertMaterial({ color: 0x222a32 }));
+    const gogglesMesh = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.21, 0.065, 0.08)), gogglesMat);
+    gogglesMesh.position.set(0, 0.205, 0.12);
+    const nvgMountMat = addMat(new THREE.MeshLambertMaterial({ color: 0xb69c6d }));
+    const nvgMount = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.075, 0.055, 0.055)), nvgMountMat);
+    nvgMount.position.set(0, 0.27, 0.135);
+    this.headGroup.add(neckMesh, headMesh, helmetDome, helmetRim, gogglesMesh, nvgMount);
     this.torsoGroup.add(this.headGroup);
 
     // Articulated Arms (Shoulder -> Elbow -> Glove; +X is anatomical LEFT, -X is RIGHT)
@@ -1024,6 +1017,7 @@ export class PlayerController {
       );
     }
     fx.spawnChipBurst(this.x, 0.12, this.z, -this.dashDirX, -this.dashDirZ, 6, 0xbec4c8, 0.75);
+    fx.applyBlastImpulse(this.x, this.z, 2.5, 3.2);
     return true;
   }
 
@@ -1046,6 +1040,7 @@ export class PlayerController {
     const aimDirX = Math.sin(this.torsoYaw);
     const aimDirZ = Math.cos(this.torsoYaw);
     renderer.addDirectionalKick(aimDirX, aimDirZ, 0.26 * settings.cameraKickback);
+    fx.applyBlastImpulse(this.x + aimDirX * 1.1, this.z + aimDirZ * 1.1, 2.9, 4.5);
 
     fx.spawnChipBurst(
       this.x + aimDirX * 1.0,
@@ -1643,6 +1638,7 @@ export class PlayerController {
     this.ammo[this.weapon]--;
     if (this.weapon === 'pistol') sfx.playShotgun(empowered);
     else sfx.playRifle(empowered);
+    sfx.playCasingClink();
     if (this.ammo[this.weapon] <= 0) {
       this.autoReloadTimer = 0.12;
     }
@@ -1849,6 +1845,8 @@ export class PlayerController {
           const kind = worldHit.collider.kind;
           if (kind === 'car') {
             const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 14);
+            if (res.brokeGlass || res.brokeHeadlights) sfx.playGlassShatter();
+            if (res.ignited) sfx.playCarIgnite();
             fx.spawnCarHitEffects(
               worldHit.x,
               hy,
@@ -1882,6 +1880,10 @@ export class PlayerController {
               dirZ,
               spec.damage * mods.damageMul
             );
+            if (hitInfo.destroyed) {
+              if (hitInfo.kind === 'window' || hitInfo.kind === 'bottle_cluster' || hitInfo.kind === 'lamp') sfx.playGlassShatter();
+              else if (hitInfo.kind === 'wood_crate' || hitInfo.kind === 'bench' || hitInfo.kind === 'cafe_table' || hitInfo.kind === 'cafe_chair') sfx.playWoodBreak();
+            }
             fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
           }
         } else {
@@ -2046,6 +2048,8 @@ export class PlayerController {
         const kind = worldHit.collider.kind;
         if (kind === 'car') {
           const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 30);
+          if (res.brokeGlass || res.brokeHeadlights) sfx.playGlassShatter();
+          if (res.ignited) sfx.playCarIgnite();
           fx.spawnCarHitEffects(
             worldHit.x,
             hy,
@@ -2079,6 +2083,10 @@ export class PlayerController {
             dirZ,
             spec.damage * mods.damageMul
           );
+          if (hitInfo.destroyed) {
+            if (hitInfo.kind === 'window' || hitInfo.kind === 'bottle_cluster' || hitInfo.kind === 'lamp') sfx.playGlassShatter();
+            else if (hitInfo.kind === 'wood_crate' || hitInfo.kind === 'bench' || hitInfo.kind === 'cafe_table' || hitInfo.kind === 'cafe_chair') sfx.playWoodBreak();
+          }
           fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
         }
       } else {
@@ -2148,8 +2156,10 @@ export class PlayerController {
       this.recordKills(totalKills);
       feedback?.onKill?.(totalKills, eliteKills > 0);
     }
-    if (totalKills >= 2 || anyArmorBroke) {
-      feedback?.onHitstop?.(0.03);
+    if (totalKills >= 2 || eliteKills > 0 || anyArmorBroke) {
+      feedback?.onHitstop?.(0.032);
+    } else if (totalKills >= 1 && this.weapon === 'pistol') {
+      feedback?.onHitstop?.(0.018);
     }
   }
 
