@@ -459,6 +459,53 @@ export interface HitOutcome {
   isElite: boolean;
 }
 
+interface RusherGeoSet {
+  pelvis: THREE.BufferGeometry;
+  belt: THREE.BufferGeometry;
+  buckle: THREE.BufferGeometry;
+  pouch: THREE.BufferGeometry;
+  thigh: THREE.BufferGeometry;
+  cargoPocket: THREE.BufferGeometry;
+  kneePad: THREE.BufferGeometry;
+  shin: THREE.BufferGeometry;
+  bootAnkle: THREE.BufferGeometry;
+  bootFoot: THREE.BufferGeometry;
+  bootToe: THREE.BufferGeometry;
+  bootSole: THREE.BufferGeometry;
+  waist: THREE.BufferGeometry;
+  chest: THREE.BufferGeometry;
+  collar: THREE.BufferGeometry;
+  zipper: THREE.BufferGeometry;
+  harnessVert: THREE.BufferGeometry;
+  harnessChestBar: THREE.BufferGeometry;
+  harnessBackBar: THREE.BufferGeometry;
+  harnessClip: THREE.BufferGeometry;
+  neck: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  helmetDome: THREE.BufferGeometry;
+  helmetSkirt: THREE.BufferGeometry;
+  helmetStrap: THREE.BufferGeometry;
+  goggleFrame: THREE.BufferGeometry;
+  goggleLens: THREE.BufferGeometry;
+  goggleSide: THREE.BufferGeometry;
+  faceMask: THREE.BufferGeometry;
+  maskJaw: THREE.BufferGeometry;
+  sleeveUpper: THREE.BufferGeometry;
+  sleeveCuff: THREE.BufferGeometry;
+  armRibbon: THREE.BufferGeometry;
+  bareArm: THREE.BufferGeometry;
+  forearmWrap: THREE.BufferGeometry;
+  glove: THREE.BufferGeometry;
+  fingers: THREE.BufferGeometry;
+  macheteGrip: THREE.BufferGeometry;
+  macheteGuard: THREE.BufferGeometry;
+  macheteBlade: THREE.BufferGeometry;
+  macheteTip: THREE.BufferGeometry;
+  knifeGrip: THREE.BufferGeometry;
+  knifeGuard: THREE.BufferGeometry;
+  knifeBlade: THREE.BufferGeometry;
+}
+
 export class EnemyManager {
   readonly group = new THREE.Group();
   readonly enemies: EnemyUnit[] = [];
@@ -466,6 +513,7 @@ export class EnemyManager {
   shotsFiredOffScreen = 0;
 
   private readonly sharedGeos: THREE.BufferGeometry[] = [];
+  private rusherGeos: RusherGeoSet | null = null;
   private readonly sharedMats: THREE.Material[] = [];
 
   private readonly pelvisGeo: THREE.BoxGeometry;
@@ -851,6 +899,92 @@ export class EnemyManager {
     return m;
   }
 
+  private getRusherGeos(): RusherGeoSet {
+    if (this.rusherGeos) return this.rusherGeos;
+    const t = <T extends THREE.BufferGeometry>(g: T): T => this.trackGeo(g);
+
+    const pelvis = t(new THREE.CylinderGeometry(0.22, 0.175, 0.16, 8));
+    pelvis.rotateY(Math.PI / 8);
+    pelvis.scale(1.0, 1.0, 0.68);
+
+    const belt = t(new THREE.CylinderGeometry(0.228, 0.228, 0.064, 8));
+    belt.rotateY(Math.PI / 8);
+    belt.scale(1.02, 1.0, 0.7);
+
+    const waist = t(new THREE.CylinderGeometry(0.225, 0.21, 0.19, 8));
+    waist.rotateY(Math.PI / 8);
+    waist.scale(1.0, 1.0, 0.68);
+
+    const chest = t(new THREE.CylinderGeometry(0.268, 0.232, 0.34, 8));
+    chest.rotateY(Math.PI / 8);
+    chest.scale(1.02, 1.0, 0.68);
+
+    const head = t(new THREE.SphereGeometry(0.158, 8, 6));
+    head.scale(0.94, 1.06, 0.98);
+
+    const helmetDome = t(
+      new THREE.SphereGeometry(0.205, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.56)
+    );
+    helmetDome.scale(0.98, 0.96, 1.04);
+
+    const helmetSkirt = t(new THREE.CylinderGeometry(0.196, 0.214, 0.088, 10));
+    helmetSkirt.scale(0.98, 1.0, 1.04);
+
+    const helmetStrap = t(new THREE.CylinderGeometry(0.207, 0.213, 0.042, 10));
+    helmetStrap.scale(0.99, 1.0, 1.05);
+
+    const bootToe = t(new THREE.CylinderGeometry(0.06, 0.076, 0.08, 6));
+    bootToe.scale(1.02, 0.85, 0.72);
+
+    this.rusherGeos = {
+      pelvis,
+      belt,
+      buckle: t(new THREE.BoxGeometry(0.085, 0.06, 0.04)),
+      pouch: t(new THREE.BoxGeometry(0.095, 0.115, 0.075)),
+      thigh: t(new THREE.CylinderGeometry(0.098, 0.082, 0.35, 6)),
+      cargoPocket: t(new THREE.BoxGeometry(0.04, 0.14, 0.11)),
+      kneePad: t(new THREE.BoxGeometry(0.11, 0.115, 0.055)),
+      shin: t(new THREE.CylinderGeometry(0.082, 0.068, 0.3, 6)),
+      bootAnkle: t(new THREE.CylinderGeometry(0.078, 0.082, 0.14, 6)),
+      bootFoot: t(new THREE.BoxGeometry(0.148, 0.082, 0.24)),
+      bootToe,
+      bootSole: t(new THREE.BoxGeometry(0.16, 0.03, 0.265)),
+      waist,
+      chest,
+      collar: t(new THREE.CylinderGeometry(0.12, 0.145, 0.085, 8)),
+      zipper: t(new THREE.BoxGeometry(0.025, 0.26, 0.02)),
+      harnessVert: t(new THREE.BoxGeometry(0.058, 0.44, 0.34)),
+      harnessChestBar: t(new THREE.BoxGeometry(0.32, 0.055, 0.04)),
+      harnessBackBar: t(new THREE.BoxGeometry(0.30, 0.055, 0.04)),
+      harnessClip: t(new THREE.BoxGeometry(0.065, 0.06, 0.05)),
+      neck: t(new THREE.CylinderGeometry(0.072, 0.084, 0.11, 7)),
+      head,
+      helmetDome,
+      helmetSkirt,
+      helmetStrap,
+      goggleFrame: t(new THREE.BoxGeometry(0.22, 0.086, 0.07)),
+      goggleLens: t(new THREE.BoxGeometry(0.175, 0.056, 0.076)),
+      goggleSide: t(new THREE.BoxGeometry(0.044, 0.075, 0.082)),
+      faceMask: t(new THREE.CylinderGeometry(0.155, 0.115, 0.12, 6)),
+      maskJaw: t(new THREE.BoxGeometry(0.13, 0.095, 0.09)),
+      sleeveUpper: t(new THREE.CylinderGeometry(0.078, 0.07, 0.22, 6)),
+      sleeveCuff: t(new THREE.CylinderGeometry(0.076, 0.076, 0.045, 6)),
+      armRibbon: t(new THREE.BoxGeometry(0.11, 0.032, 0.025)),
+      bareArm: t(new THREE.CylinderGeometry(0.058, 0.052, 0.14, 6)),
+      forearmWrap: t(new THREE.CylinderGeometry(0.064, 0.056, 0.17, 6)),
+      glove: t(new THREE.BoxGeometry(0.092, 0.072, 0.098)),
+      fingers: t(new THREE.BoxGeometry(0.082, 0.045, 0.086)),
+      macheteGrip: t(new THREE.BoxGeometry(0.044, 0.052, 0.18)),
+      macheteGuard: t(new THREE.BoxGeometry(0.075, 0.095, 0.028)),
+      macheteBlade: t(new THREE.BoxGeometry(0.022, 0.095, 0.48)),
+      macheteTip: t(new THREE.BoxGeometry(0.02, 0.075, 0.14)),
+      knifeGrip: t(new THREE.BoxGeometry(0.036, 0.04, 0.13)),
+      knifeGuard: t(new THREE.BoxGeometry(0.06, 0.065, 0.022)),
+      knifeBlade: t(new THREE.BoxGeometry(0.018, 0.052, 0.26))
+    };
+    return this.rusherGeos;
+  }
+
   spawnWaveUnit(
     sp: EnemySpawn,
     targetPlayerX: number,
@@ -913,7 +1047,7 @@ export class EnemyManager {
     } else if (sp.archetype === 'heavy') {
       bodyPivot.scale.set(1.34, 1.26, 1.34);
     } else if (sp.archetype === 'rusher') {
-      bodyPivot.scale.set(0.92, 0.96, 0.92);
+      bodyPivot.scale.set(0.96, 0.98, 0.96);
     } else if (sp.archetype === 'shield') {
       bodyPivot.scale.set(1.1, 1.06, 1.1);
     }
@@ -983,114 +1117,36 @@ export class EnemyManager {
             ? 0x5b646d
             : 0x626c70;
 
-    const legMat = makeMat(pantsColor);
-    const torsoMat = makeMat(jacketColor);
-    const headMat = makeMat(skinColor);
-    const gunMat = makeMat(gunColor);
+    const makeFlatMat = (hex: number) => {
+      const m = new THREE.MeshLambertMaterial({ color: hex, flatShading: true });
+      bodyMats.push(m);
+      baseColors.push(hex);
+      return m;
+    };
 
-    // Pelvis & Articulated Legs (Hip -> Knee -> Boot; +X is LEFT, -X is RIGHT)
     const pelvisGroup = new THREE.Group();
     pelvisGroup.rotation.order = 'YXZ';
     pelvisGroup.position.set(0, 0.74, 0);
     bodyPivot.add(pelvisGroup);
 
-    const pelvisMesh = new THREE.Mesh(this.pelvisGeo, legMat);
-    pelvisMesh.position.set(0, -0.02, 0);
-    const beltMesh = new THREE.Mesh(this.beltGeo, gunMat);
-    beltMesh.position.set(0, 0.055, 0);
-    pelvisGroup.add(pelvisMesh, beltMesh);
-
     const leftHipPivot = new THREE.Group();
-    leftHipPivot.position.set(0.115, -0.04, 0);
-    const leftThigh = new THREE.Mesh(this.thighGeo, legMat);
-    leftThigh.position.set(0, -0.18, 0);
     const leftKneePivot = new THREE.Group();
-    leftKneePivot.position.set(0, -0.35, 0);
-    const leftShin = new THREE.Mesh(this.shinGeo, legMat);
-    leftShin.position.set(0, -0.16, 0);
-    const leftBoot = new THREE.Mesh(this.bootGeo, gunMat);
-    leftBoot.position.set(0, -0.3, 0.045);
-    leftKneePivot.add(leftShin, leftBoot);
-    leftHipPivot.add(leftThigh, leftKneePivot);
-
     const rightHipPivot = new THREE.Group();
-    rightHipPivot.position.set(-0.115, -0.04, 0);
-    const rightThigh = new THREE.Mesh(this.thighGeo, legMat);
-    rightThigh.position.set(0, -0.18, 0);
     const rightKneePivot = new THREE.Group();
-    rightKneePivot.position.set(0, -0.35, 0);
-    const rightShin = new THREE.Mesh(this.shinGeo, legMat);
-    rightShin.position.set(0, -0.16, 0);
-    const rightBoot = new THREE.Mesh(this.bootGeo, gunMat);
-    rightBoot.position.set(0, -0.3, 0.045);
-    rightKneePivot.add(rightShin, rightBoot);
-    rightHipPivot.add(rightThigh, rightKneePivot);
 
-    pelvisGroup.add(leftHipPivot, rightHipPivot);
-
-    // Two-Part Tapered Torso, Collar, Neck & Rounded Low-Poly Head
     const torsoGroup = new THREE.Group();
     torsoGroup.rotation.order = 'YXZ';
     torsoGroup.position.set(0, 0.78, 0);
     bodyPivot.add(torsoGroup);
 
-    const waistMesh = new THREE.Mesh(this.waistGeo, torsoMat);
-    waistMesh.position.set(0, 0.11, 0);
-    const chestMesh = new THREE.Mesh(this.chestGeo, torsoMat);
-    chestMesh.position.set(0, 0.38, 0.01);
-    const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, torsoMat);
-    shoulderYoke.position.set(0, 0.52, 0);
-    const collarMesh = new THREE.Mesh(this.collarGeo, legMat);
-    collarMesh.position.set(0, 0.59, 0);
-    torsoGroup.add(waistMesh, chestMesh, shoulderYoke, collarMesh);
-
+    let chestMesh!: THREE.Mesh;
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.62, 0);
-    const neckMesh = new THREE.Mesh(this.neckGeo, headMat);
-    neckMesh.position.set(0, 0.05, 0);
-    const headMesh = new THREE.Mesh(this.headGeo, headMat);
-    headMesh.position.set(0, 0.19, 0.01);
-    headGroup.add(neckMesh, headMesh);
-    if (!effectiveArmored && sp.archetype !== 'rusher') {
-      const hairCap = new THREE.Mesh(this.hairCapGeo, gunMat);
-      hairCap.position.set(0, 0.255, -0.01);
-      headGroup.add(hairCap);
-    }
-    torsoGroup.add(headGroup);
-
-    // Articulated Arms (Shoulder -> Elbow -> Glove)
     const leftArmGroup = new THREE.Group();
     leftArmGroup.rotation.order = 'YXZ';
-    leftArmGroup.position.set(0.24, 0.51, 0.04);
-    const leftUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
-    leftUpperArm.position.set(0, -0.135, 0);
     const leftElbowPivot = new THREE.Group();
-    leftElbowPivot.position.set(0, -0.27, 0);
-    const leftForearm = new THREE.Mesh(this.forearmGeo, legMat);
-    leftForearm.position.set(0, -0.13, 0);
-    const leftHand = new THREE.Mesh(this.handGeo, gunMat);
-    leftHand.position.set(0, -0.255, 0.01);
-    leftElbowPivot.add(leftForearm, leftHand);
-    leftArmGroup.add(leftUpperArm, leftElbowPivot);
-    torsoGroup.add(leftArmGroup);
-
     const rightArmGroup = new THREE.Group();
-    rightArmGroup.position.set(sp.archetype === 'shield' ? -0.27 : -0.25, 0.51, 0.01);
-    const rightUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
-    rightUpperArm.position.set(0.03, -0.135, 0);
-    rightUpperArm.rotation.z = 0.16;
     const rightElbowPivot = new THREE.Group();
-    rightElbowPivot.position.set(0.07, -0.25, 0);
-    const rightForearm = new THREE.Mesh(this.forearmGeo, legMat);
-    rightForearm.position.set(0.025, -0.13, 0);
-    rightForearm.rotation.z = 0.1;
-    const rightHand = new THREE.Mesh(this.handGeo, gunMat);
-    rightHand.position.set(0.045, -0.25, 0.02);
-    rightElbowPivot.add(rightForearm, rightHand);
-    rightArmGroup.add(rightUpperArm, rightElbowPivot);
-    torsoGroup.add(rightArmGroup);
 
-    // Multi-Part Archetype Weapons attached inside rightElbowPivot
     const gunGroup = new THREE.Group();
     gunGroup.position.set(0.045, -0.14, 0.07);
     gunGroup.rotation.x = Math.PI * 0.5;
@@ -1100,60 +1156,352 @@ export class EnemyManager {
     const ejectAnchor = new THREE.Object3D();
     ejectAnchor.name = 'ejectAnchor';
 
-    if (sp.archetype === 'rusher') {
-      const handleMesh = new THREE.Mesh(this.rusherHandleGeo, gunMat);
-      handleMesh.position.set(0, -0.02, 0.02);
-      const bladeMesh = new THREE.Mesh(this.rusherBladeGeo, gunMat);
-      bladeMesh.position.set(0, 0.02, 0.24);
-      muzzleAnchor.position.set(0, 0.02, 0.42);
-      ejectAnchor.position.set(-0.04, 0.02, 0.04);
-      gunGroup.add(handleMesh, bladeMesh, muzzleAnchor, ejectAnchor);
-    } else if (sp.archetype === 'grenadier') {
-      const stockMesh = new THREE.Mesh(this.launcherStockGeo, gunMat);
-      stockMesh.position.set(0, -0.02, -0.15);
-      const bodyMesh = new THREE.Mesh(this.launcherBodyGeo, gunMat);
-      bodyMesh.position.set(0, 0.01, 0.04);
-      const drumMesh = new THREE.Mesh(this.launcherDrumGeo, gunMat);
-      drumMesh.position.set(0, -0.015, 0.14);
-      const barrelMesh = new THREE.Mesh(this.launcherBarrelGeo, gunMat);
-      barrelMesh.position.set(0, 0.025, 0.32);
-      muzzleAnchor.position.set(0, 0.025, 0.48);
-      ejectAnchor.position.set(-0.05, 0.03, 0.05);
-      gunGroup.add(stockMesh, bodyMesh, drumMesh, barrelMesh, muzzleAnchor, ejectAnchor);
-    } else if (sp.weapon === 'rifle') {
-      const stockMesh = new THREE.Mesh(this.rifleStockGeo, gunMat);
-      stockMesh.position.set(0, -0.015, -0.17);
-      const receiverMesh = new THREE.Mesh(this.rifleReceiverGeo, gunMat);
-      receiverMesh.position.set(0, 0.015, 0.04);
-      const handguardMesh = new THREE.Mesh(this.rifleHandguardGeo, gunMat);
-      handguardMesh.position.set(0, 0.015, 0.25);
-      const barrelMesh = new THREE.Mesh(this.rifleBarrelGeo, gunMat);
-      barrelMesh.position.set(0, 0.026, 0.47);
-      const magMesh = new THREE.Mesh(this.rifleMagGeo, gunMat);
-      magMesh.position.set(0, -0.095, 0.12);
-      magMesh.rotation.x = 0.22;
-      muzzleAnchor.position.set(0, 0.026, 0.65);
-      ejectAnchor.position.set(-0.05, 0.03, 0.06);
-      gunGroup.add(
-        stockMesh,
-        receiverMesh,
-        handguardMesh,
-        barrelMesh,
-        magMesh,
-        muzzleAnchor,
-        ejectAnchor
+    const gunMat = sp.archetype === 'rusher' && !isBoss ? makeFlatMat(0x25282c) : makeMat(gunColor);
+
+    if (sp.archetype === 'rusher' && !isBoss) {
+      // SCULPTED FLAT-SHADED LOW-POLY RUSHER (Matched to turnaround reference)
+      const rg = this.getRusherGeos();
+      const rShirtMat = makeFlatMat(0x8e2c2a);       // Weathered crimson tactical shirt
+      const rShirtDarkMat = makeFlatMat(0x6e201f);   // Collar/cuff shadow crimson
+      const rPantsMat = makeFlatMat(0x323532);       // Dark charcoal-olive cargo pants
+      const rBootMat = makeFlatMat(0x1f2225);        // Dark combat boots & gloves
+      const rHarnessMat = makeFlatMat(0x2c3034);     // Dark slate shoulder harness & belt
+      const rHelmetMat = makeFlatMat(0x454a50);      // Faceted dark charcoal helmet
+      const rStrapMat = makeFlatMat(0x6e5842);       // Brown helmet goggle strap
+      const rPouchMat = makeFlatMat(0x876e4e);       // Khaki-tan belt pouches
+      const rGoggleRedMat = makeFlatMat(0xd42622);   // Crimson-red tactical goggle lenses
+      const rSkinMat = makeFlatMat(0xd19f80);        // Warm low-poly skin
+      const rWrapMat = makeFlatMat(0x3b3835);        // Dark forearm wraps
+      const rBladeMat = makeFlatMat(0x90969c);       // Weathered steel machete & knife blades
+      const rHandleMat = makeFlatMat(0x6e543d);      // Brown wrapped grips
+
+      // 1. Pelvis, Tactical Belt & Tan Utility Pouches
+      const pelvisMesh = new THREE.Mesh(rg.pelvis, rPantsMat);
+      pelvisMesh.position.set(0, -0.02, 0);
+      const beltMesh = new THREE.Mesh(rg.belt, rHarnessMat);
+      beltMesh.position.set(0, 0.065, 0);
+      const buckleMesh = new THREE.Mesh(rg.buckle, rHelmetMat);
+      buckleMesh.position.set(0, 0.065, 0.155);
+
+      const pouchL = new THREE.Mesh(rg.pouch, rPouchMat);
+      pouchL.position.set(0.20, 0.02, -0.02);
+      const pouchR = new THREE.Mesh(rg.pouch, rPouchMat);
+      pouchR.position.set(-0.20, 0.02, -0.02);
+      const pouchBL = new THREE.Mesh(rg.pouch, rPouchMat);
+      pouchBL.position.set(0.11, 0.02, -0.145);
+      const pouchBR = new THREE.Mesh(rg.pouch, rPouchMat);
+      pouchBR.position.set(-0.11, 0.02, -0.145);
+      pelvisGroup.add(pelvisMesh, beltMesh, buckleMesh, pouchL, pouchR, pouchBL, pouchBR);
+
+      // 2. Cargo Pants, Crimson Knee Pads & Combat Boots
+      const buildRusherLeg = (hip: THREE.Group, knee: THREE.Group, sideSign: number) => {
+        hip.position.set(sideSign * 0.12, -0.04, 0);
+        const thigh = new THREE.Mesh(rg.thigh, rPantsMat);
+        thigh.position.set(0, -0.175, 0);
+        const pocket = new THREE.Mesh(rg.cargoPocket, rHarnessMat);
+        pocket.position.set(sideSign * 0.088, -0.16, 0.01);
+
+        knee.position.set(0, -0.35, 0);
+        const shin = new THREE.Mesh(rg.shin, rPantsMat);
+        shin.position.set(0, -0.15, 0);
+        const kneePad = new THREE.Mesh(rg.kneePad, rShirtMat);
+        kneePad.position.set(0, 0.01, 0.075);
+
+        const bootAnkle = new THREE.Mesh(rg.bootAnkle, rBootMat);
+        bootAnkle.position.set(0, -0.245, 0.005);
+        const bootFoot = new THREE.Mesh(rg.bootFoot, rBootMat);
+        bootFoot.position.set(0, -0.292, 0.048);
+        const bootToe = new THREE.Mesh(rg.bootToe, rBootMat);
+        bootToe.position.set(0, -0.295, 0.14);
+        const bootSole = new THREE.Mesh(rg.bootSole, gunMat);
+        bootSole.position.set(0, -0.32, 0.052);
+
+        knee.add(shin, kneePad, bootAnkle, bootFoot, bootToe, bootSole);
+        hip.add(thigh, pocket, knee);
+      };
+      buildRusherLeg(leftHipPivot, leftKneePivot, 1);
+      buildRusherLeg(rightHipPivot, rightKneePivot, -1);
+      pelvisGroup.add(leftHipPivot, rightHipPivot);
+
+      // 3. Crimson Shirt Torso & Dark Tactical H-Harness
+      const waistMesh = new THREE.Mesh(rg.waist, rShirtDarkMat);
+      waistMesh.position.set(0, 0.095, 0);
+
+      chestMesh = new THREE.Mesh(rg.chest, rShirtMat);
+      chestMesh.position.set(0, 0.35, 0.005);
+
+      const zipperMesh = new THREE.Mesh(rg.zipper, rHarnessMat);
+      zipperMesh.position.set(0, 0.04, 0.172);
+      const strapL = new THREE.Mesh(rg.harnessVert, rHarnessMat);
+      strapL.position.set(0.135, 0.01, 0);
+      const strapR = new THREE.Mesh(rg.harnessVert, rHarnessMat);
+      strapR.position.set(-0.135, 0.01, 0);
+      const chestBar = new THREE.Mesh(rg.harnessChestBar, rHarnessMat);
+      chestBar.position.set(0, 0.03, 0.165);
+      const chestClip = new THREE.Mesh(rg.harnessClip, rHelmetMat);
+      chestClip.position.set(0, 0.03, 0.175);
+      const backBarTop = new THREE.Mesh(rg.harnessBackBar, rHarnessMat);
+      backBarTop.position.set(0, 0.07, -0.165);
+      const backBarBot = new THREE.Mesh(rg.harnessBackBar, rHarnessMat);
+      backBarBot.position.set(0, -0.11, -0.16);
+      chestMesh.add(zipperMesh, strapL, strapR, chestBar, chestClip, backBarTop, backBarBot);
+
+      const collarMesh = new THREE.Mesh(rg.collar, rShirtDarkMat);
+      collarMesh.position.set(0, 0.56, 0);
+      torsoGroup.add(waistMesh, chestMesh, collarMesh);
+
+      // 4. Head, Faceted Dark Helmet, Brown Strap, Red Goggles & Half-Face Mask
+      headGroup.position.set(0, 0.60, 0);
+      const neckMesh = new THREE.Mesh(rg.neck, rSkinMat);
+      neckMesh.position.set(0, 0.045, 0);
+      const headMesh = new THREE.Mesh(rg.head, rSkinMat);
+      headMesh.position.set(0, 0.20, 0.01);
+
+      const helmetDome = new THREE.Mesh(rg.helmetDome, rHelmetMat);
+      helmetDome.position.set(0, 0.23, -0.006);
+      const helmetSkirt = new THREE.Mesh(rg.helmetSkirt, rHelmetMat);
+      helmetSkirt.position.set(0, 0.225, -0.012);
+      const helmetStrap = new THREE.Mesh(rg.helmetStrap, rStrapMat);
+      helmetStrap.position.set(0, 0.235, -0.01);
+
+      const goggleFrame = new THREE.Mesh(rg.goggleFrame, rHarnessMat);
+      goggleFrame.position.set(0, 0.215, 0.145);
+      const goggleLens = new THREE.Mesh(rg.goggleLens, rGoggleRedMat);
+      goggleLens.position.set(0, 0.215, 0.15);
+      const gSideL = new THREE.Mesh(rg.goggleSide, rHarnessMat);
+      gSideL.position.set(0.11, 0.215, 0.11);
+      gSideL.rotation.y = 0.45;
+      const gSideR = new THREE.Mesh(rg.goggleSide, rHarnessMat);
+      gSideR.position.set(-0.11, 0.215, 0.11);
+      gSideR.rotation.y = -0.45;
+
+      const faceMask = new THREE.Mesh(rg.faceMask, rHarnessMat);
+      faceMask.position.set(0, 0.125, 0.03);
+      const maskJaw = new THREE.Mesh(rg.maskJaw, rBootMat);
+      maskJaw.position.set(0, 0.125, 0.13);
+
+      headGroup.add(
+        neckMesh,
+        headMesh,
+        helmetDome,
+        helmetSkirt,
+        helmetStrap,
+        goggleFrame,
+        goggleLens,
+        gSideL,
+        gSideR,
+        faceMask,
+        maskJaw
       );
+      torsoGroup.add(headGroup);
+
+      // 5. Rolled Crimson Sleeves, Bare Elbows, Forearm Wraps, Fingerless Gloves & Dual Blades
+      leftArmGroup.position.set(0.24, 0.51, 0.04);
+      const lSleeve = new THREE.Mesh(rg.sleeveUpper, rShirtMat);
+      lSleeve.position.set(0, -0.11, 0);
+      const lCuff = new THREE.Mesh(rg.sleeveCuff, rShirtDarkMat);
+      lCuff.position.set(0, -0.215, 0);
+      const lBare = new THREE.Mesh(rg.bareArm, rSkinMat);
+      lBare.position.set(0, -0.245, 0);
+      leftElbowPivot.position.set(0, -0.27, 0);
+      const lWrap = new THREE.Mesh(rg.forearmWrap, rWrapMat);
+      lWrap.position.set(0, -0.12, 0);
+      const lGlove = new THREE.Mesh(rg.glove, rBootMat);
+      lGlove.position.set(0, -0.23, 0.01);
+      const lFingers = new THREE.Mesh(rg.fingers, rSkinMat);
+      lFingers.position.set(0, -0.27, 0.015);
+
+      // Left-hand reverse-grip tactical combat knife
+      const leftKnifeGroup = new THREE.Group();
+      leftKnifeGroup.position.set(0.01, -0.26, 0.02);
+      leftKnifeGroup.rotation.set(Math.PI * 0.48, 0.15, 0);
+      const lkGrip = new THREE.Mesh(rg.knifeGrip, rHandleMat);
+      const lkGuard = new THREE.Mesh(rg.knifeGuard, rHarnessMat);
+      lkGuard.position.set(0, 0, -0.075);
+      const lkBlade = new THREE.Mesh(rg.knifeBlade, rBladeMat);
+      lkBlade.position.set(0, 0.006, -0.21);
+      leftKnifeGroup.add(lkGrip, lkGuard, lkBlade);
+
+      leftElbowPivot.add(lWrap, lGlove, lFingers, leftKnifeGroup);
+      leftArmGroup.add(lSleeve, lCuff, lBare, leftElbowPivot);
+      torsoGroup.add(leftArmGroup);
+
+      rightArmGroup.position.set(-0.25, 0.51, 0.01);
+      const rSleeve = new THREE.Mesh(rg.sleeveUpper, rShirtMat);
+      rSleeve.position.set(0.025, -0.11, 0);
+      rSleeve.rotation.z = 0.14;
+      const rCuff = new THREE.Mesh(rg.sleeveCuff, rShirtDarkMat);
+      rCuff.position.set(0.04, -0.215, 0);
+      const rRibbon = new THREE.Mesh(rg.armRibbon, rShirtMat);
+      rRibbon.position.set(-0.045, -0.20, -0.02);
+      rRibbon.rotation.z = 0.45;
+      const rBare = new THREE.Mesh(rg.bareArm, rSkinMat);
+      rBare.position.set(0.05, -0.245, 0);
+      rightElbowPivot.position.set(0.07, -0.25, 0);
+      const rWrap = new THREE.Mesh(rg.forearmWrap, rWrapMat);
+      rWrap.position.set(0.025, -0.12, 0);
+      rWrap.rotation.z = 0.08;
+      const rGlove = new THREE.Mesh(rg.glove, rBootMat);
+      rGlove.position.set(0.045, -0.23, 0.02);
+      const rFingers = new THREE.Mesh(rg.fingers, rSkinMat);
+      rFingers.position.set(0.045, -0.27, 0.025);
+      rightElbowPivot.add(rWrap, rGlove, rFingers);
+      rightArmGroup.add(rSleeve, rCuff, rRibbon, rBare, rightElbowPivot);
+      torsoGroup.add(rightArmGroup);
+
+      // Right-hand heavy weathered machete in gunGroup
+      gunGroup.position.set(0.045, -0.24, 0.04);
+      const mGrip = new THREE.Mesh(rg.macheteGrip, rHandleMat);
+      mGrip.position.set(0, -0.01, 0.0);
+      const mGuard = new THREE.Mesh(rg.macheteGuard, rHarnessMat);
+      mGuard.position.set(0, 0.0, 0.10);
+      const mBlade = new THREE.Mesh(rg.macheteBlade, rBladeMat);
+      mBlade.position.set(0, 0.02, 0.35);
+      const mTip = new THREE.Mesh(rg.macheteTip, rStrapMat);
+      mTip.position.set(0, 0.032, 0.59);
+      mTip.rotation.x = -0.22;
+      muzzleAnchor.position.set(0, 0.02, 0.64);
+      ejectAnchor.position.set(-0.04, 0.02, 0.04);
+      gunGroup.add(mGrip, mGuard, mBlade, mTip, muzzleAnchor, ejectAnchor);
     } else {
-      const gripMesh = new THREE.Mesh(this.pistolGripGeo, gunMat);
-      gripMesh.position.set(0, -0.06, -0.03);
-      gripMesh.rotation.x = -0.22;
-      const receiverMesh = new THREE.Mesh(this.pistolReceiverGeo, gunMat);
-      receiverMesh.position.set(0, 0.015, 0.06);
-      const barrelMesh = new THREE.Mesh(this.pistolBarrelGeo, gunMat);
-      barrelMesh.position.set(0, 0.025, 0.22);
-      muzzleAnchor.position.set(0, 0.025, 0.31);
-      ejectAnchor.position.set(-0.042, 0.03, 0.05);
-      gunGroup.add(gripMesh, receiverMesh, barrelMesh, muzzleAnchor, ejectAnchor);
+      const legMat = makeMat(pantsColor);
+      const torsoMat = makeMat(jacketColor);
+      const headMat = makeMat(skinColor);
+
+      const pelvisMesh = new THREE.Mesh(this.pelvisGeo, legMat);
+      pelvisMesh.position.set(0, -0.02, 0);
+      const beltMesh = new THREE.Mesh(this.beltGeo, gunMat);
+      beltMesh.position.set(0, 0.055, 0);
+      pelvisGroup.add(pelvisMesh, beltMesh);
+
+      leftHipPivot.position.set(0.115, -0.04, 0);
+      const leftThigh = new THREE.Mesh(this.thighGeo, legMat);
+      leftThigh.position.set(0, -0.18, 0);
+      leftKneePivot.position.set(0, -0.35, 0);
+      const leftShin = new THREE.Mesh(this.shinGeo, legMat);
+      leftShin.position.set(0, -0.16, 0);
+      const leftBoot = new THREE.Mesh(this.bootGeo, gunMat);
+      leftBoot.position.set(0, -0.3, 0.045);
+      leftKneePivot.add(leftShin, leftBoot);
+      leftHipPivot.add(leftThigh, leftKneePivot);
+
+      rightHipPivot.position.set(-0.115, -0.04, 0);
+      const rightThigh = new THREE.Mesh(this.thighGeo, legMat);
+      rightThigh.position.set(0, -0.18, 0);
+      rightKneePivot.position.set(0, -0.35, 0);
+      const rightShin = new THREE.Mesh(this.shinGeo, legMat);
+      rightShin.position.set(0, -0.16, 0);
+      const rightBoot = new THREE.Mesh(this.bootGeo, gunMat);
+      rightBoot.position.set(0, -0.3, 0.045);
+      rightKneePivot.add(rightShin, rightBoot);
+      rightHipPivot.add(rightThigh, rightKneePivot);
+
+      pelvisGroup.add(leftHipPivot, rightHipPivot);
+
+      const waistMesh = new THREE.Mesh(this.waistGeo, torsoMat);
+      waistMesh.position.set(0, 0.11, 0);
+      chestMesh = new THREE.Mesh(this.chestGeo, torsoMat);
+      chestMesh.position.set(0, 0.38, 0.01);
+      const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, torsoMat);
+      shoulderYoke.position.set(0, 0.52, 0);
+      const collarMesh = new THREE.Mesh(this.collarGeo, legMat);
+      collarMesh.position.set(0, 0.59, 0);
+      torsoGroup.add(waistMesh, chestMesh, shoulderYoke, collarMesh);
+
+      headGroup.position.set(0, 0.62, 0);
+      const neckMesh = new THREE.Mesh(this.neckGeo, headMat);
+      neckMesh.position.set(0, 0.05, 0);
+      const headMesh = new THREE.Mesh(this.headGeo, headMat);
+      headMesh.position.set(0, 0.19, 0.01);
+      headGroup.add(neckMesh, headMesh);
+      if (!effectiveArmored && sp.archetype !== 'rusher') {
+        const hairCap = new THREE.Mesh(this.hairCapGeo, gunMat);
+        hairCap.position.set(0, 0.255, -0.01);
+        headGroup.add(hairCap);
+      }
+      torsoGroup.add(headGroup);
+
+      leftArmGroup.position.set(0.24, 0.51, 0.04);
+      const leftUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
+      leftUpperArm.position.set(0, -0.135, 0);
+      leftElbowPivot.position.set(0, -0.27, 0);
+      const leftForearm = new THREE.Mesh(this.forearmGeo, legMat);
+      leftForearm.position.set(0, -0.13, 0);
+      const leftHand = new THREE.Mesh(this.handGeo, gunMat);
+      leftHand.position.set(0, -0.255, 0.01);
+      leftElbowPivot.add(leftForearm, leftHand);
+      leftArmGroup.add(leftUpperArm, leftElbowPivot);
+      torsoGroup.add(leftArmGroup);
+
+      rightArmGroup.position.set(sp.archetype === 'shield' ? -0.27 : -0.25, 0.51, 0.01);
+      const rightUpperArm = new THREE.Mesh(this.upperArmGeo, torsoMat);
+      rightUpperArm.position.set(0.03, -0.135, 0);
+      rightUpperArm.rotation.z = 0.16;
+      rightElbowPivot.position.set(0.07, -0.25, 0);
+      const rightForearm = new THREE.Mesh(this.forearmGeo, legMat);
+      rightForearm.position.set(0.025, -0.13, 0);
+      rightForearm.rotation.z = 0.1;
+      const rightHand = new THREE.Mesh(this.handGeo, gunMat);
+      rightHand.position.set(0.045, -0.25, 0.02);
+      rightElbowPivot.add(rightForearm, rightHand);
+      rightArmGroup.add(rightUpperArm, rightElbowPivot);
+      torsoGroup.add(rightArmGroup);
+
+      if (sp.archetype === 'rusher') {
+        const handleMesh = new THREE.Mesh(this.rusherHandleGeo, gunMat);
+        handleMesh.position.set(0, -0.02, 0.02);
+        const bladeMesh = new THREE.Mesh(this.rusherBladeGeo, gunMat);
+        bladeMesh.position.set(0, 0.02, 0.24);
+        muzzleAnchor.position.set(0, 0.02, 0.42);
+        ejectAnchor.position.set(-0.04, 0.02, 0.04);
+        gunGroup.add(handleMesh, bladeMesh, muzzleAnchor, ejectAnchor);
+      } else if (sp.archetype === 'grenadier') {
+        const stockMesh = new THREE.Mesh(this.launcherStockGeo, gunMat);
+        stockMesh.position.set(0, -0.02, -0.15);
+        const bodyMesh = new THREE.Mesh(this.launcherBodyGeo, gunMat);
+        bodyMesh.position.set(0, 0.01, 0.04);
+        const drumMesh = new THREE.Mesh(this.launcherDrumGeo, gunMat);
+        drumMesh.position.set(0, -0.015, 0.14);
+        const barrelMesh = new THREE.Mesh(this.launcherBarrelGeo, gunMat);
+        barrelMesh.position.set(0, 0.025, 0.32);
+        muzzleAnchor.position.set(0, 0.025, 0.48);
+        ejectAnchor.position.set(-0.05, 0.03, 0.05);
+        gunGroup.add(stockMesh, bodyMesh, drumMesh, barrelMesh, muzzleAnchor, ejectAnchor);
+      } else if (sp.weapon === 'rifle') {
+        const stockMesh = new THREE.Mesh(this.rifleStockGeo, gunMat);
+        stockMesh.position.set(0, -0.015, -0.17);
+        const receiverMesh = new THREE.Mesh(this.rifleReceiverGeo, gunMat);
+        receiverMesh.position.set(0, 0.015, 0.04);
+        const handguardMesh = new THREE.Mesh(this.rifleHandguardGeo, gunMat);
+        handguardMesh.position.set(0, 0.015, 0.25);
+        const barrelMesh = new THREE.Mesh(this.rifleBarrelGeo, gunMat);
+        barrelMesh.position.set(0, 0.026, 0.47);
+        const magMesh = new THREE.Mesh(this.rifleMagGeo, gunMat);
+        magMesh.position.set(0, -0.095, 0.12);
+        magMesh.rotation.x = 0.22;
+        muzzleAnchor.position.set(0, 0.026, 0.65);
+        ejectAnchor.position.set(-0.05, 0.03, 0.06);
+        gunGroup.add(
+          stockMesh,
+          receiverMesh,
+          handguardMesh,
+          barrelMesh,
+          magMesh,
+          muzzleAnchor,
+          ejectAnchor
+        );
+      } else {
+        const gripMesh = new THREE.Mesh(this.pistolGripGeo, gunMat);
+        gripMesh.position.set(0, -0.06, -0.03);
+        gripMesh.rotation.x = -0.22;
+        const receiverMesh = new THREE.Mesh(this.pistolReceiverGeo, gunMat);
+        receiverMesh.position.set(0, 0.015, 0.06);
+        const barrelMesh = new THREE.Mesh(this.pistolBarrelGeo, gunMat);
+        barrelMesh.position.set(0, 0.025, 0.22);
+        muzzleAnchor.position.set(0, 0.025, 0.31);
+        ejectAnchor.position.set(-0.042, 0.03, 0.05);
+        gunGroup.add(gripMesh, receiverMesh, barrelMesh, muzzleAnchor, ejectAnchor);
+      }
     }
 
     const muzzleFlashMesh = new THREE.Mesh(this.flashGeo, this.flashMat);
@@ -1174,15 +1522,7 @@ export class EnemyManager {
     torsoGroup.add(iceOverlay);
 
     if (sp.archetype === 'rusher') {
-      const hoodMat = makeMat(0x282b2f);
-      const scarfMat = makeMat(0xa63c2e);
-      const shoulderAccent = new THREE.Mesh(this.rusherShoulderGeo, scarfMat);
-      shoulderAccent.position.set(0, 0.53, 0);
-      torsoGroup.add(shoulderAccent);
-
-      const hoodMesh = new THREE.Mesh(this.rusherHoodGeo, hoodMat);
-      hoodMesh.position.set(0, 0.22, -0.01);
-      headGroup.add(hoodMesh);
+      // Sculpted rusher helmet, goggles, mask, harness & dual blades already built above
     } else if (sp.archetype === 'heavy') {
       const packMesh = new THREE.Mesh(
         this.heavyPackGeo,
