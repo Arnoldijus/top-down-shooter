@@ -13,8 +13,7 @@ export interface LoadedCharacter {
   mixer: THREE.AnimationMixer;
   actions: Record<AnimName, THREE.AnimationAction>;
   weaponMount: THREE.Group | null;
-  play: (name: AnimName, fadeDuration?: number) => void;
-  updateLocomotion: (localForward: number, localRight: number) => void;
+  updateLocomotion: (localForward: number, localRight: number, dt: number) => void;
 }
 
 const BASE_PATH = '/models/';
@@ -83,12 +82,15 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
   const scaleFactor = size.y > 0.001 ? 1.75 / size.y : 0.01;
   model.scale.setScalar(scaleFactor);
 
-  // Pastatom kojas ant žemės
+  // Sucentruojam modelį X ir Z ašyse (kad stovėtų tiksliai ant šešėlio) ir pastatom ant žemės
   model.updateMatrixWorld(true);
   const scaledBox = new THREE.Box3().setFromObject(model);
+  const center = new THREE.Vector3();
+  scaledBox.getCenter(center);
+  model.position.x -= center.x;
+  model.position.z -= center.z;
   model.position.y -= scaledBox.min.y;
 
-  // Sukuriam ginklo tvirtinimo tašką dešinėje rankoje (kompensuojam FBX mastelį)
   let weaponMount: THREE.Group | null = null;
   if (rightHandBone) {
     weaponMount = new THREE.Group();
@@ -99,12 +101,20 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
   const mixer = new THREE.AnimationMixer(model);
   const actions = {} as Record<AnimName, THREE.AnimationAction>;
 
-  if (model.animations.length > 0) {
-    const clip = model.animations[0];
-    clip.name = 'idle';
+  const setupAction = (name: AnimName, clip: THREE.AnimationClip, startWeight: number) => {
+    clip.name = name;
     stripRootMotion(clip);
-    actions.idle = mixer.clipAction(clip);
-    actions.idle.setLoop(THREE.LoopRepeat, Infinity);
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.enabled = true;
+    action.setEffectiveTimeScale(1);
+    action.setEffectiveWeight(startWeight);
+    action.play();
+    actions[name] = action;
+  };
+
+  if (model.animations.length > 0) {
+    setupAction('idle', model.animations[0], 1);
   }
 
   const otherAnims: AnimName[] = [
@@ -118,45 +128,64 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
     otherAnims.map(async (name) => {
       const animFbx = await loader.loadAsync(ANIM_FILES[name]);
       if (animFbx.animations.length > 0) {
-        const clip = animFbx.animations[0];
-        clip.name = name;
-        stripRootMotion(clip);
-        const action = mixer.clipAction(clip);
-        action.setLoop(THREE.LoopRepeat, Infinity);
-        actions[name] = action;
+        setupAction(name, animFbx.animations[0], 0);
       }
     })
   );
 
-  let currentAction: THREE.AnimationAction | null = null;
-
-  const play = (name: AnimName, fadeDuration = 0.15) => {
-    const next = actions[name];
-    if (!next || next === currentAction) return;
-
-    next.reset().fadeIn(fadeDuration).play();
-    if (currentAction) {
-      currentAction.fadeOut(fadeDuration);
-    }
-    currentAction = next;
+  // Dabartiniai svoriai sklandžiam maišymui
+  const weights: Record<AnimName, number> = {
+    idle: 1,
+    runForward: 0,
+    runBackward: 0,
+    strafeLeft: 0,
+    strafeRight: 0,
   };
 
-  const updateLocomotion = (localForward: number, localRight: number) => {
-    const threshold = 0.1;
+  const updateLocomotion = (localForward: number, localRight: number, dt: number) => {
+    // Normalizuojam greitį (apie 5.0 yra pilnas bėgimo greitis)
+    const speed = Math.hypot(localForward, localRight);
+    const moveBlend = Math.min(1, speed / 4.5);
 
-    if (Math.abs(localForward) < threshold && Math.abs(localRight) < threshold) {
-      play('idle');
-      return;
-    }
+    let targetIdle = 1 - moveBlend;
+    let targetFwd = 0;
+    let targetBack = 0;
+    let targetLeft = 0;
+    let targetRight = 0;
 
-    if (Math.abs(localForward) >= Math.abs(localRight)) {
-      play(localForward > 0 ? 'runForward' : 'runBackward');
+    if (speed > 0.15) {
+      const nf = localForward / speed;
+      const nr = localRight / speed;
+      const absF = Math.abs(nf);
+      const absR = Math.abs(nr);
+      const sum = absF + absR || 1;
+
+      if (nf > 0) targetFwd = (absF / sum) * moveBlend;
+      else targetBack = (absF / sum) * moveBlend;
+
+      if (nr > 0) targetRight = (absR / sum) * moveBlend;
+      else targetLeft = (absR / sum) * moveBlend;
     } else {
-      play(localRight > 0 ? 'strafeRight' : 'strafeLeft');
+      targetIdle = 1;
+    }
+
+    const targets: Record<AnimName, number> = {
+      idle: targetIdle,
+      runForward: targetFwd,
+      runBackward: targetBack,
+      strafeLeft: targetLeft,
+      strafeRight: targetRight,
+    };
+
+    // Sklandus perėjimas tarp svorių (jokio staigaus peršokimo)
+    const smooth = Math.min(1, dt * 10);
+    for (const key of Object.keys(weights) as AnimName[]) {
+      weights[key] += (targets[key] - weights[key]) * smooth;
+      if (actions[key]) {
+        actions[key].setEffectiveWeight(weights[key]);
+      }
     }
   };
 
-  play('idle', 0);
-
-  return { model, mixer, actions, weaponMount, play, updateLocomotion };
+  return { model, mixer, actions, weaponMount, updateLocomotion };
 }
