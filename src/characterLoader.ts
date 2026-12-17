@@ -26,12 +26,26 @@ const ANIM_FILES: Record<AnimName, string> = {
   strafeRight: `${BASE_PATH}Strafe_right.fbx`,
 };
 
+// Nuima Mixamo root motion (kad animacija neneštų personažo į šoną ir neloopintų atgal)
+function stripRootMotion(clip: THREE.AnimationClip): void {
+  for (const track of clip.tracks) {
+    if (track.name.toLowerCase().includes('hips') && track.name.endsWith('.position')) {
+      const values = track.values;
+      for (let i = 0; i < values.length; i += 3) {
+        values[i] = 0;     // X
+        // values[i + 1] paliekam (Y - natūralus svyravimas)
+        values[i + 2] = 0; // Z
+      }
+    }
+  }
+}
+
 export async function loadCharacter(): Promise<LoadedCharacter> {
   const loader = new FBXLoader();
 
   const model = await loader.loadAsync(ANIM_FILES.idle);
 
-  // Sutvarkom medžiagas ir išjungiam frustumCulled
+  // Sutvarkom medžiagas, kad personažas nebūtų juodas scenos apšvietime
   model.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
@@ -39,31 +53,37 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
 
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      mats.forEach((m) => {
-        if (!m) return;
-        m.transparent = false;
-        m.opacity = 1;
-        m.depthWrite = true;
-        m.side = THREE.DoubleSide;
-        m.needsUpdate = true;
+      const oldMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const newMats = oldMats.map((m: any) => {
+        const hasMap = Boolean(m && m.map);
+        if (hasMap) {
+          m.map.colorSpace = THREE.SRGBColorSpace;
+        }
+        return new THREE.MeshLambertMaterial({
+          map: hasMap ? m.map : null,
+          color: hasMap ? 0xffffff : 0x787e5c,
+          emissive: 0x181c18,
+          flatShading: true,
+          side: THREE.DoubleSide,
+        });
       });
+
+      mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0];
     }
   });
 
-  // Automatiškai pritaikom ūgį iki ~1.75 m (nesvarbu ar Mixamo eksportavo cm, ar m)
+  // Automatiškai pritaikom ūgį iki ~1.75 m
   model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = new THREE.Vector3();
   box.getSize(size);
   if (size.y > 0.001) {
-    const scaleFactor = 1.75 / size.y;
-    model.scale.setScalar(scaleFactor);
+    model.scale.setScalar(1.75 / size.y);
   } else {
     model.scale.setScalar(0.01);
   }
 
-  // Pastatom kojas tiksliai ant žemės (y = 0)
+  // Pastatom kojas ant žemės
   model.updateMatrixWorld(true);
   const scaledBox = new THREE.Box3().setFromObject(model);
   model.position.y -= scaledBox.min.y;
@@ -74,6 +94,7 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
   if (model.animations.length > 0) {
     const clip = model.animations[0];
     clip.name = 'idle';
+    stripRootMotion(clip);
     actions.idle = mixer.clipAction(clip);
     actions.idle.setLoop(THREE.LoopRepeat, Infinity);
   }
@@ -91,6 +112,7 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
       if (animFbx.animations.length > 0) {
         const clip = animFbx.animations[0];
         clip.name = name;
+        stripRootMotion(clip);
         const action = mixer.clipAction(clip);
         action.setLoop(THREE.LoopRepeat, Infinity);
         actions[name] = action;
