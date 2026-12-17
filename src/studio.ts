@@ -1624,9 +1624,7 @@ export function launchEngineStudio(): void {
   });
 
   document.getElementById('st-btn-back')!.addEventListener('click', () => {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('studio');
-    window.location.href = url.toString();
+    window.location.reload();
   });
 
   // Orbit / Pan / Zoom / Click-to-Select Raycast

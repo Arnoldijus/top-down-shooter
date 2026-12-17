@@ -2466,9 +2466,13 @@ btnStudioMenuEl.style.borderColor = '#3a4b63';
 btnStudioMenuEl.style.color = '#f0b85a';
 btnPlayGameEl.insertAdjacentElement('afterend', btnStudioMenuEl);
 btnStudioMenuEl.addEventListener('click', () => {
-  const url = new URL(window.location.href);
-  url.searchParams.set('studio', '1');
-  window.location.href = url.toString();
+  studioLaunched = true;
+  if (builtWorld) builtWorld.dispose();
+  if (enemyMgr) enemyMgr.dispose();
+  if (player) player.dispose();
+  fx.dispose();
+  pixelRenderer.dispose();
+  launchEngineStudio();
 });
 
 btnRetryGameEl.addEventListener('click', () => {
@@ -3761,7 +3765,10 @@ const carUpdateCallbacks: CarUpdateCallbacks = {
   }
 };
 
+let studioLaunched = false;
+
 function tick(now: number): void {
+  if (studioLaunched) return;
   requestAnimationFrame(tick);
 
   const rawDt = (now - lastTime) * 0.001;
