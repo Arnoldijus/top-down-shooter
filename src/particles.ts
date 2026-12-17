@@ -173,7 +173,7 @@ export interface StructureHitFxPayload {
 
 const IMPACT_COLORS = [0x1b1e21, 0x24282c, 0x2b2f33, 0x16181a] as const;
 const SCORCH_COLORS = [0x141618, 0x1b1d20, 0x222528, 0x101214] as const;
-const BLOOD_COLORS = [0x6b1216, 0x82181c, 0x540d11, 0x911e22] as const;
+const BLOOD_COLORS = [0x3d090c, 0x4d0d10, 0x2b0608, 0x5c1115] as const;
 const FLAME_COLORS = [0xff6a18, 0xff9a2a, 0xffdd68] as const;
 const SMOKE_EXPLOSION_COLORS = [0x1e2124, 0x2e3136, 0x463a30] as const;
 const CHARRED_DEBRIS_COLORS = [0x1b1e21, 0x25282c, 0x131517] as const;
@@ -195,7 +195,7 @@ export class FxPoolManager {
   private readonly color = new THREE.Color();
 
   // Persistent Ring Buffers (casings + dropped empty magazines)
-  private readonly casingCap = 360;
+  private readonly casingCap = 600;
   private readonly casings: PhysItem[] = [];
   private casingCursor = 0;
   private readonly casingMesh: THREE.InstancedMesh;
@@ -218,7 +218,7 @@ export class FxPoolManager {
   private readonly chipMesh: THREE.InstancedMesh;
 
   // Persistent Tumbling Car Debris & Planks (bumpers, mirrors, panels, planks, charred chunks)
-  private readonly carDebrisCap = 240;
+  private readonly carDebrisCap = 420;
   private readonly carDebris: PhysItem[] = [];
   private carDebrisCursor = 0;
   private readonly carDebrisMesh: THREE.InstancedMesh;
@@ -242,12 +242,12 @@ export class FxPoolManager {
   private readonly flameMesh: THREE.InstancedMesh;
 
   // Pooled Ground Decals: Bullet Impact / Scorch Marks & Blood Pixels
-  private readonly impactDecalCap = 320;
+  private readonly impactDecalCap = 520;
   private readonly impactDecals: GroundDecalItem[] = [];
   private impactDecalCursor = 0;
   private readonly impactDecalMesh: THREE.InstancedMesh;
 
-  private readonly bloodDecalCap = 520;
+  private readonly bloodDecalCap = 750;
   private readonly bloodDecals: GroundDecalItem[] = [];
   private bloodDecalCursor = 0;
   private pendingBloodCount = 0;
@@ -921,7 +921,7 @@ export class FxPoolManager {
       item.ry = Math.random() * Math.PI * 2;
       item.sx = size * (0.85 + Math.random() * 0.35);
       item.sz = size * (0.85 + Math.random() * 0.35);
-      item.maxLife = 56 + Math.random() * 10;
+      item.maxLife = 180 + Math.random() * 40;
       item.life = item.maxLife;
       this.bloodDecalMesh.setColorAt(idx, this.color.setHex(BLOOD_COLORS[(i + idx) % BLOOD_COLORS.length]));
     }
@@ -2585,7 +2585,7 @@ export class FxPoolManager {
     let opacity = 0.5;
     if (atmosphere === 'night_rain') {
       count = this.weatherCap;
-      opacity = 0.42;
+      opacity = 0.26;
     } else if (atmosphere === 'snow') {
       count = 72;
       opacity = 0.78;
@@ -2613,16 +2613,16 @@ export class FxPoolManager {
       it.phase = Math.random() * Math.PI * 2;
 
       if (atmosphere === 'night_rain') {
-        it.vx = -2.2;
-        it.vy = -17.5 - Math.random() * 4.5;
-        it.vz = 1.6;
-        it.sx = 0.035;
-        it.sy = 0.72;
-        it.sz = 0.035;
-        it.rx = 0.09;
+        it.vx = -2.8;
+        it.vy = -21.0 - Math.random() * 5.0;
+        it.vz = 1.9;
+        it.sx = 0.014;
+        it.sy = 0.95;
+        it.sz = 0.014;
+        it.rx = 0.11;
         it.ry = 0;
-        it.rz = -0.14;
-        this.color.setHex(i % 2 === 0 ? 0x9bc4ee : 0x7eaad8);
+        it.rz = -0.16;
+        this.color.setHex(i % 2 === 0 ? 0xa8c8e8 : 0x7ca2c8);
       } else if (atmosphere === 'snow') {
         it.vx = (Math.random() - 0.35) * 1.1;
         it.vy = -2.2 - Math.random() * 0.9;

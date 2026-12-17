@@ -3594,6 +3594,18 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       return { kind: ps.materialKind, destroyed: false };
     }
     ps.hp -= damage;
+    if (ps.hp > 0 && ps.materialKind === 'wood' && ps.mesh && ps.instanceIndices.length > 0) {
+      const hpFrac = ps.hp / Math.max(1, ps.maxHp);
+      const p = ps.placement;
+      const hScale = hpFrac < 0.35 ? 0.58 : hpFrac < 0.7 ? 0.8 : 1.0;
+      const tilt = hpFrac < 0.35 ? 0.14 : hpFrac < 0.7 ? 0.06 : 0;
+      dummy.position.set(p.x, p.h * hScale * 0.5, p.z);
+      dummy.rotation.set(tilt, -p.yaw, -tilt * 0.6);
+      dummy.scale.set(p.w * (0.9 + 0.1 * hScale), p.h * hScale, p.d * (0.9 + 0.1 * hScale));
+      dummy.updateMatrix();
+      ps.mesh.setMatrixAt(ps.instanceIndices[0], dummy.matrix);
+      ps.mesh.instanceMatrix.needsUpdate = true;
+    }
     if (ps.hp <= 0) {
       ps.destroyed = true;
       if (ps.mesh) {

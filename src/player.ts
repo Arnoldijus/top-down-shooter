@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { loadCharacter, LoadedCharacter } from './characterLoader';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
@@ -313,9 +313,9 @@ export class PlayerController {
   private readonly rifleFlashMat: THREE.MeshBasicMaterial;
   private readonly flashTextures: THREE.CanvasTexture[];
   private readonly packTexture: THREE.CanvasTexture;
-  private fbxCharacter: LoadedCharacter | null = null;
-  private readonly fbxWeaponPivot = new THREE.Group();
-  private readonly tmpHandWorld = new THREE.Vector3();
+  private glbLoaded = false;
+  private readonly glbGeos: THREE.BufferGeometry[] = [];
+  private readonly glbMats: THREE.Material[] = [];
   private readonly fallbackVisuals: THREE.Object3D[] = [];
   private lastFlashVariant = -1;
   private readonly shadowMesh: THREE.Mesh;
@@ -940,27 +940,69 @@ export class PlayerController {
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
-    }
+    this.loadCustomGlbModel();
+  }
 
-  private loadFbxCharacter(): void {
-    loadCharacter()
-      .then((char) => {
+  private loadCustomGlbModel(): void {
+    const loader = new GLTFLoader();
+    loader.load(
+      '/models/player.glb',
+      (gltf) => {
+        const flatMat = new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          flatShading: true
+        });
+        this.glbMats.push(flatMat);
+
+        const parts: Record<string, THREE.Mesh> = {};
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            this.glbGeos.push(obj.geometry);
+            obj.material = flatMat;
+            parts[obj.name] = obj;
+          }
+        });
+
+        const required = [
+          'Pelvis', 'Torso', 'Head',
+          'LeftUpperLeg', 'LeftLowerLeg', 'RightUpperLeg', 'RightLowerLeg',
+          'LeftUpperArm', 'LeftForearm', 'RightUpperArm', 'RightForearm'
+        ];
+        for (const key of required) {
+          if (!parts[key]) return;
+          parts[key].position.set(0, 0, 0);
+        }
+
+        // Hide procedural fallback body primitives (weapons stay visible & switch normally)
         for (let i = 0; i < this.fallbackVisuals.length; i++) {
           this.fallbackVisuals[i].visible = false;
         }
-        this.fbxCharacter = char;
-        this.root.add(char.model);
 
-        this.pistolGroup.position.set(0, 0, 0);
-        this.pistolGroup.rotation.set(0, 0, 0);
-        this.rifleGroup.position.set(0, 0, 0);
-        this.rifleGroup.rotation.set(0, 0, 0);
-        this.fbxWeaponPivot.add(this.pistolGroup, this.rifleGroup);
-        this.root.add(this.fbxWeaponPivot);
-      })
-      .catch((err) => {
-        console.error('Nepavyko užkrauti FBX personažo:', err);
-      });
+        // Mount all 11 articulated GLB parts into existing anatomical pivots
+        this.pelvisGroup.add(parts.Pelvis);
+        this.leftHipPivot.add(parts.LeftUpperLeg);
+        this.leftKneePivot.add(parts.LeftLowerLeg);
+        this.rightHipPivot.add(parts.RightUpperLeg);
+        this.rightKneePivot.add(parts.RightLowerLeg);
+
+        this.torsoGroup.add(parts.Torso);
+        parts.Head.position.set(0, 0.01, 0);
+        this.headGroup.add(parts.Head);
+
+        this.leftShoulderPivot.add(parts.LeftUpperArm);
+        this.leftElbowPivot.add(parts.LeftForearm);
+        this.rightShoulderPivot.add(parts.RightUpperArm);
+        this.rightElbowPivot.add(parts.RightForearm);
+
+        this.glbLoaded = true;
+        this.readActiveWeaponAnchors();
+      },
+      undefined,
+      () => {
+        // Keep procedural fallback silently if /models/player.glb is not yet present
+      }
+    );
   }
 
   resetForNewMap(
@@ -1664,10 +1706,12 @@ export class PlayerController {
   startReload(settings: GameSettings, fx: FxPoolManager): void {
     const maxMag = this.getEffectiveMagSize(this.weapon, settings);
     if (this.reloading || this.ammo[this.weapon] >= maxMag) return;
+    const isTactical = this.ammo[this.weapon] > 0;
     this.reloading = true;
     this.burstRemaining = 0;
     this.burstDelayTimer = 0;
-    this.reloadDuration = this.getEffectiveReloadTime(this.weapon, settings);
+    const baseTime = this.getEffectiveReloadTime(this.weapon, settings);
+    this.reloadDuration = isTactical ? baseTime * 0.72 : baseTime;
     this.reloadTimer = this.reloadDuration;
     this.readActiveWeaponAnchors();
     fx.spawnDroppedMagazine(
@@ -1999,11 +2043,6 @@ export class PlayerController {
     this.moveLeanFwd += (targetLeanFwd - this.moveLeanFwd) * leanAlpha;
     this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;
 
-    if (this.fbxCharacter) {
-      this.fbxCharacter.updateLocomotion(relFwd, -relLeft, dt);
-      this.fbxCharacter.mixer.update(dt);
-    }
-
     // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
     this.applyVisualPose(speed);
 
@@ -2054,24 +2093,27 @@ export class PlayerController {
       }
     }
 
-    // 7. Barrel smoke wisps after shots (spawned directly from muzzleAnchor)
+    // 7. Barrel smoke wisps & rain steam after shots (spawned directly from muzzleAnchor)
     if (this.barrelSmokeTimer > 0) {
       this.barrelSmokeTimer = Math.max(0, this.barrelSmokeTimer - dt);
       this.barrelSmokeAccum += dt;
-      if (this.barrelSmokeAccum >= 0.09) {
+      const isRain = world.grid.atmosphere === 'night_rain';
+      if (this.barrelSmokeAccum >= (isRain ? 0.065 : 0.09)) {
         this.barrelSmokeAccum = 0;
         this.readActiveWeaponAnchors();
+        const windX = isRain ? -0.55 : 0.18;
+        const windZ = isRain ? 0.35 : 0.08;
         fx.spawnSmoke(
           this.tmpMuzzlePos.x,
           this.tmpMuzzlePos.y,
           this.tmpMuzzlePos.z,
-          (Math.random() - 0.5) * 0.28,
-          0.55 + Math.random() * 0.25,
-          (Math.random() - 0.5) * 0.28,
-          0.14,
-          0xb4bec4,
-          0.72,
-          0.8
+          windX + (Math.random() - 0.5) * 0.25,
+          (isRain ? 0.85 : 0.55) + Math.random() * 0.25,
+          windZ + (Math.random() - 0.5) * 0.25,
+          isRain ? 0.19 : 0.15,
+          isRain ? 0xd2dce2 : 0xb4bec4,
+          isRain ? 0.95 : 0.75,
+          1.05
         );
       }
     }
@@ -2682,6 +2724,105 @@ export class PlayerController {
           );
           fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
         }
+
+        // Ricochet off hard surfaces at shallow angles, or penetration through wood/cars/low cover
+        const incDot = Math.abs(dirX * worldHit.nx + dirZ * worldHit.nz);
+        const canPenetrate =
+          worldHit.collider.kind === 'prop' ||
+          worldHit.collider.kind === 'car' ||
+          worldHit.collider.heightType === 'low';
+
+        if (incDot < 0.52 && !canPenetrate) {
+          const dotN = dirX * worldHit.nx + dirZ * worldHit.nz;
+          const refX = dirX - 2 * dotN * worldHit.nx;
+          const refZ = dirZ - 2 * dotN * worldHit.nz;
+          const rLen = Math.hypot(refX, refZ) || 1;
+          const rdx = refX / rLen;
+          const rdz = refZ / rLen;
+          const ricStartX = worldHit.x + worldHit.nx * 0.08;
+          const ricStartZ = worldHit.z + worldHit.nz * 0.08;
+          const ricDist = 9.0;
+
+          fx.spawnChipBurst(ricStartX, hy, ricStartZ, rdx, rdz, 7, 0xffe494, 1.55);
+          const ricWall = spatialHash.raycast2D(ricStartX, ricStartZ, rdx, rdz, ricDist, -1, false, null);
+          const ricMax = ricWall ? ricWall.dist : ricDist;
+          const ricEnemy = enemies.raycastEnemiesHeightAware(ricStartX, ricStartZ, rdx, rdz, ricMax, null);
+
+          if (ricEnemy) {
+            fx.spawnTracer(ricStartX, hy, ricStartZ, ricEnemy.hitX, ricEnemy.hitY, ricEnemy.hitZ, 0xffd27a);
+            const out = enemies.applyHit(
+              ricEnemy.enemy,
+              ricEnemy.hitX,
+              ricEnemy.hitY,
+              ricEnemy.hitZ,
+              rdx,
+              rdz,
+              spec.damage * 0.55 * mods.damageMul,
+              spec.armorDamage * 0.4,
+              spec.knockback * 0.5,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: false }
+            );
+            totalDealtDamage += out.effectiveDamage;
+            if (out.killed) {
+              totalKills++;
+              if (out.isElite) eliteKills++;
+              recordMarker('kill');
+            } else if (out.shielded) {
+              recordMarker('shield');
+            } else {
+              recordMarker('normal');
+            }
+          } else {
+            const exR = ricWall ? ricWall.x : ricStartX + rdx * ricMax;
+            const ezR = ricWall ? ricWall.z : ricStartZ + rdz * ricMax;
+            fx.spawnTracer(ricStartX, hy, ricStartZ, exR, Math.max(0.1, hy - 0.15), ezR, 0xffd27a);
+          }
+        } else if (canPenetrate) {
+          const spreadAng = (Math.random() - 0.5) * 0.14;
+          const cosA = Math.cos(spreadAng);
+          const sinA = Math.sin(spreadAng);
+          const pdx = dirX * cosA - dirZ * sinA;
+          const pdz = dirX * sinA + dirZ * cosA;
+          const penStartX = worldHit.x + dirX * 1.15;
+          const penStartZ = worldHit.z + dirZ * 1.15;
+          const penDist = 8.5;
+
+          const penWall = spatialHash.raycast2D(penStartX, penStartZ, pdx, pdz, penDist, worldHit.collider.id, false, null);
+          const penMax = penWall ? penWall.dist : penDist;
+          const penEnemy = enemies.raycastEnemiesHeightAware(penStartX, penStartZ, pdx, pdz, penMax, null);
+
+          if (penEnemy) {
+            fx.spawnTracer(penStartX, hy, penStartZ, penEnemy.hitX, penEnemy.hitY, penEnemy.hitZ, 0xffcc88);
+            const out = enemies.applyHit(
+              penEnemy.enemy,
+              penEnemy.hitX,
+              penEnemy.hitY,
+              penEnemy.hitZ,
+              pdx,
+              pdz,
+              spec.damage * 0.55 * mods.damageMul,
+              spec.armorDamage * 0.5,
+              spec.knockback * 0.6,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: false }
+            );
+            totalDealtDamage += out.effectiveDamage;
+            if (out.killed) {
+              totalKills++;
+              if (out.isElite) eliteKills++;
+              recordMarker('kill');
+            } else if (out.shielded) {
+              recordMarker('shield');
+            } else {
+              recordMarker('normal');
+            }
+          }
+        }
       } else {
         let gx = landX;
         let gz = landZ;
@@ -2764,28 +2905,12 @@ export class PlayerController {
   syncVisualPose(speed = 0, walkPhaseDelta = 0): void {
     if (walkPhaseDelta !== 0) {
       this.walkPhase += walkPhaseDelta;
-    }this.applyVisualPose(speed);
+    }
+    this.applyVisualPose(speed);
   }
 
   private applyVisualPose(speed: number): void {
     this.root.position.set(this.x, 0, this.z);
-    if (this.fbxCharacter) {
-      this.fbxCharacter.model.rotation.y = this.torsoYaw;
-      this.root.updateMatrixWorld(true);
-
-      if (this.fbxCharacter.weaponMount) {
-        this.fbxCharacter.weaponMount.getWorldPosition(this.tmpHandWorld);
-        this.root.worldToLocal(this.tmpHandWorld);
-        this.fbxWeaponPivot.position.copy(this.tmpHandWorld);
-      } else {
-        this.fbxWeaponPivot.position.set(0, 1.25, 0);
-      }
-
-      const recoilZ = -this.recoilKickArm * (this.weapon === 'rifle' ? 0.1 : 0.14);
-      this.pistolGroup.position.set(0, 0, recoilZ);
-      this.rifleGroup.position.set(0, 0, recoilZ);
-      this.fbxWeaponPivot.rotation.set(0, this.torsoYaw, 0);
-    }
 
     const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
@@ -2905,5 +3030,7 @@ export class PlayerController {
     this.packTexture.dispose();
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
+    for (const g of this.glbGeos) g.dispose();
+    for (const m of this.glbMats) m.dispose();
   }
 }
