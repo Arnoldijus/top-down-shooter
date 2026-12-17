@@ -1991,6 +1991,11 @@ export class PlayerController {
     this.moveLeanFwd += (targetLeanFwd - this.moveLeanFwd) * leanAlpha;
     this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;
 
+    if (this.fbxCharacter) {
+      this.fbxCharacter.updateLocomotion(relFwd, -relLeft);
+      this.fbxCharacter.mixer.update(dt);
+    }
+
     // Apply articulated 3D pose BEFORE reading weapon anchor world matrices
     this.applyVisualPose(speed);
 
@@ -2751,10 +2756,6 @@ export class PlayerController {
   syncVisualPose(speed = 0, walkPhaseDelta = 0): void {
     if (walkPhaseDelta !== 0) {
       this.walkPhase += walkPhaseDelta;
-    }
-    if (this.fbxCharacter) {
-      this.fbxCharacter.updateLocomotion(relFwd, -relLeft);
-      this.fbxCharacter.mixer.update(dt);
     }this.applyVisualPose(speed);
   }
 
