@@ -953,7 +953,6 @@ export class PlayerController {
     this.root.position.set(this.x, this.y, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
-    this.loadCustomGlbModel();
   }
 
   private loadCustomGlbModel(): void {
