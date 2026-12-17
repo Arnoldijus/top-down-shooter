@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadCharacter, LoadedCharacter } from './characterLoader';
 import { EnemyManager, EnemyRayHit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PixelRenderer } from './renderer';
@@ -313,9 +313,7 @@ export class PlayerController {
   private readonly rifleFlashMat: THREE.MeshBasicMaterial;
   private readonly flashTextures: THREE.CanvasTexture[];
   private readonly packTexture: THREE.CanvasTexture;
-  private glbLoaded = false;
-  private readonly glbGeos: THREE.BufferGeometry[] = [];
-  private readonly glbMats: THREE.Material[] = [];
+  private fbxCharacter: LoadedCharacter | null = null;
   private readonly fallbackVisuals: THREE.Object3D[] = [];
   private lastFlashVariant = -1;
   private readonly shadowMesh: THREE.Mesh;
@@ -940,69 +938,21 @@ export class PlayerController {
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
-    this.loadCustomGlbModel();
+    this.loadFbxCharacter();
   }
 
-  private loadCustomGlbModel(): void {
-    const loader = new GLTFLoader();
-    loader.load(
-      '/models/player.glb',
-      (gltf) => {
-        const flatMat = new THREE.MeshLambertMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          flatShading: true
-        });
-        this.glbMats.push(flatMat);
-
-        const parts: Record<string, THREE.Mesh> = {};
-        gltf.scene.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            this.glbGeos.push(obj.geometry);
-            obj.material = flatMat;
-            parts[obj.name] = obj;
-          }
-        });
-
-        const required = [
-          'Pelvis', 'Torso', 'Head',
-          'LeftUpperLeg', 'LeftLowerLeg', 'RightUpperLeg', 'RightLowerLeg',
-          'LeftUpperArm', 'LeftForearm', 'RightUpperArm', 'RightForearm'
-        ];
-        for (const key of required) {
-          if (!parts[key]) return;
-          parts[key].position.set(0, 0, 0);
-        }
-
-        // Hide procedural fallback body primitives (weapons stay visible & switch normally)
+  private loadFbxCharacter(): void {
+    loadCharacter()
+      .then((char) => {
         for (let i = 0; i < this.fallbackVisuals.length; i++) {
           this.fallbackVisuals[i].visible = false;
         }
-
-        // Mount all 11 articulated GLB parts into existing anatomical pivots
-        this.pelvisGroup.add(parts.Pelvis);
-        this.leftHipPivot.add(parts.LeftUpperLeg);
-        this.leftKneePivot.add(parts.LeftLowerLeg);
-        this.rightHipPivot.add(parts.RightUpperLeg);
-        this.rightKneePivot.add(parts.RightLowerLeg);
-
-        this.torsoGroup.add(parts.Torso);
-        parts.Head.position.set(0, 0.01, 0);
-        this.headGroup.add(parts.Head);
-
-        this.leftShoulderPivot.add(parts.LeftUpperArm);
-        this.leftElbowPivot.add(parts.LeftForearm);
-        this.rightShoulderPivot.add(parts.RightUpperArm);
-        this.rightElbowPivot.add(parts.RightForearm);
-
-        this.glbLoaded = true;
-        this.readActiveWeaponAnchors();
-      },
-      undefined,
-      () => {
-        // Keep procedural fallback silently if /models/player.glb is not yet present
-      }
-    );
+        this.fbxCharacter = char;
+        this.root.add(char.model);
+      })
+      .catch((err) => {
+        console.error('Nepavyko užkrauti FBX personažo:', err);
+      });
   }
 
   resetForNewMap(
@@ -2802,11 +2752,17 @@ export class PlayerController {
     if (walkPhaseDelta !== 0) {
       this.walkPhase += walkPhaseDelta;
     }
-    this.applyVisualPose(speed);
+    if (this.fbxCharacter) {
+      this.fbxCharacter.updateLocomotion(relFwd, -relLeft);
+      this.fbxCharacter.mixer.update(dt);
+    }this.applyVisualPose(speed);
   }
 
   private applyVisualPose(speed: number): void {
     this.root.position.set(this.x, 0, this.z);
+    if (this.fbxCharacter) {
+      this.fbxCharacter.model.rotation.y = this.torsoYaw;
+    }
 
     const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);
@@ -2926,7 +2882,5 @@ export class PlayerController {
     this.packTexture.dispose();
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
-    for (const g of this.glbGeos) g.dispose();
-    for (const m of this.glbMats) m.dispose();
   }
 }
