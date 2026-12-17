@@ -314,6 +314,8 @@ export class PlayerController {
   private readonly flashTextures: THREE.CanvasTexture[];
   private readonly packTexture: THREE.CanvasTexture;
   private fbxCharacter: LoadedCharacter | null = null;
+  private readonly fbxWeaponPivot = new THREE.Group();
+  private readonly tmpHandWorld = new THREE.Vector3();
   private readonly fallbackVisuals: THREE.Object3D[] = [];
   private lastFlashVariant = -1;
   private readonly shadowMesh: THREE.Mesh;
@@ -950,13 +952,12 @@ export class PlayerController {
         this.fbxCharacter = char;
         this.root.add(char.model);
 
-        if (char.weaponMount) {
-          this.pistolGroup.position.set(0.02, 0.08, 0.04);
-          this.pistolGroup.rotation.set(-Math.PI * 0.5, 0, 0);
-          this.rifleGroup.position.set(0.02, 0.08, 0.04);
-          this.rifleGroup.rotation.set(-Math.PI * 0.5, 0, 0);
-          char.weaponMount.add(this.pistolGroup, this.rifleGroup);
-        }
+        this.pistolGroup.position.set(0, 0, 0);
+        this.pistolGroup.rotation.set(0, 0, 0);
+        this.rifleGroup.position.set(0, 0, 0);
+        this.rifleGroup.rotation.set(0, 0, 0);
+        this.fbxWeaponPivot.add(this.pistolGroup, this.rifleGroup);
+        this.root.add(this.fbxWeaponPivot);
       })
       .catch((err) => {
         console.error('Nepavyko užkrauti FBX personažo:', err);
