@@ -2456,6 +2456,21 @@ btnPlayGameEl.addEventListener('click', () => {
   startPlayFromMenu();
 });
 
+const btnStudioMenuEl = document.createElement('button');
+btnStudioMenuEl.type = 'button';
+btnStudioMenuEl.className = btnPlayGameEl.className;
+btnStudioMenuEl.textContent = '3D ENGINE STUDIO';
+btnStudioMenuEl.style.marginTop = '10px';
+btnStudioMenuEl.style.background = '#1b2430';
+btnStudioMenuEl.style.borderColor = '#3a4b63';
+btnStudioMenuEl.style.color = '#f0b85a';
+btnPlayGameEl.insertAdjacentElement('afterend', btnStudioMenuEl);
+btnStudioMenuEl.addEventListener('click', () => {
+  const url = new URL(window.location.href);
+  url.searchParams.set('studio', '1');
+  window.location.href = url.toString();
+});
+
 btnRetryGameEl.addEventListener('click', () => {
   returnToTownHall();
 });
