@@ -16,7 +16,6 @@ export interface LoadedCharacter {
   updateLocomotion: (localForward: number, localRight: number) => void;
 }
 
-// Jei failus įkėlei ne į public/models/, pakeisk kelią čia
 const BASE_PATH = '/models/';
 
 const ANIM_FILES: Record<AnimName, string> = {
@@ -30,16 +29,44 @@ const ANIM_FILES: Record<AnimName, string> = {
 export async function loadCharacter(): Promise<LoadedCharacter> {
   const loader = new FBXLoader();
 
-  // 1. Užkraunam bazinį modelį iš idle failo
   const model = await loader.loadAsync(ANIM_FILES.idle);
-  model.scale.setScalar(0.01); // Mixamo standartinis mastelis
 
+  // Sutvarkom medžiagas ir išjungiam frustumCulled
   model.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
-      child.castShadow = true;
-      child.receiveShadow = true;
+      const mesh = child as THREE.Mesh;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mats.forEach((m) => {
+        if (!m) return;
+        m.transparent = false;
+        m.opacity = 1;
+        m.depthWrite = true;
+        m.side = THREE.DoubleSide;
+        m.needsUpdate = true;
+      });
     }
   });
+
+  // Automatiškai pritaikom ūgį iki ~1.75 m (nesvarbu ar Mixamo eksportavo cm, ar m)
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  if (size.y > 0.001) {
+    const scaleFactor = 1.75 / size.y;
+    model.scale.setScalar(scaleFactor);
+  } else {
+    model.scale.setScalar(0.01);
+  }
+
+  // Pastatom kojas tiksliai ant žemės (y = 0)
+  model.updateMatrixWorld(true);
+  const scaledBox = new THREE.Box3().setFromObject(model);
+  model.position.y -= scaledBox.min.y;
 
   const mixer = new THREE.AnimationMixer(model);
   const actions = {} as Record<AnimName, THREE.AnimationAction>;
@@ -51,7 +78,6 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
     actions.idle.setLoop(THREE.LoopRepeat, Infinity);
   }
 
-  // 2. Iš likusių 4 failų ištraukiam tik animacijas
   const otherAnims: AnimName[] = [
     'runForward',
     'runBackward',
@@ -85,7 +111,6 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
     currentAction = next;
   };
 
-  // Patogus perjungimas pagal judėjimą personažo atžvilgiu (-1 iki 1)
   const updateLocomotion = (localForward: number, localRight: number) => {
     const threshold = 0.1;
 
