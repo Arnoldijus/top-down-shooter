@@ -2001,7 +2001,7 @@ export class PlayerController {
     this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;
 
     if (this.fbxCharacter) {
-      this.fbxCharacter.updateLocomotion(relFwd, -relLeft);
+      this.fbxCharacter.updateLocomotion(relFwd, -relLeft, dt);
       this.fbxCharacter.mixer.update(dt);
     }
 
