@@ -2772,6 +2772,20 @@ export class PlayerController {
     this.root.position.set(this.x, 0, this.z);
     if (this.fbxCharacter) {
       this.fbxCharacter.model.rotation.y = this.torsoYaw;
+      this.root.updateMatrixWorld(true);
+
+      if (this.fbxCharacter.weaponMount) {
+        this.fbxCharacter.weaponMount.getWorldPosition(this.tmpHandWorld);
+        this.root.worldToLocal(this.tmpHandWorld);
+        this.fbxWeaponPivot.position.copy(this.tmpHandWorld);
+      } else {
+        this.fbxWeaponPivot.position.set(0, 1.25, 0);
+      }
+
+      const recoilZ = -this.recoilKickArm * (this.weapon === 'rifle' ? 0.1 : 0.14);
+      this.pistolGroup.position.set(0, 0, recoilZ);
+      this.rifleGroup.position.set(0, 0, recoilZ);
+      this.fbxWeaponPivot.rotation.set(0, this.torsoYaw, 0);
     }
 
     const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
