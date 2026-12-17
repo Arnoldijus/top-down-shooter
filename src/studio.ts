@@ -499,10 +499,18 @@ export function launchEngineStudio(): void {
   // THREE.JS VIEWPORT SETUP
   // =========================================================================
   const viewport = document.getElementById('st-viewport')!;
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  const renderer = new THREE.WebGLRenderer({
+    antialias: false,
+    alpha: false,
+    stencil: false,
+    powerPreference: 'default'
+  });
+  renderer.setPixelRatio(1);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   viewport.appendChild(renderer.domElement);
+  renderer.domElement.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+  });
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b1018);
