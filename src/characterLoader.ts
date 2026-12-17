@@ -12,6 +12,7 @@ export interface LoadedCharacter {
   model: THREE.Group;
   mixer: THREE.AnimationMixer;
   actions: Record<AnimName, THREE.AnimationAction>;
+  weaponMount: THREE.Group | null;
   play: (name: AnimName, fadeDuration?: number) => void;
   updateLocomotion: (localForward: number, localRight: number) => void;
 }
@@ -26,15 +27,13 @@ const ANIM_FILES: Record<AnimName, string> = {
   strafeRight: `${BASE_PATH}Strafe_right.fbx`,
 };
 
-// Nuima Mixamo root motion (kad animacija neneštų personažo į šoną ir neloopintų atgal)
 function stripRootMotion(clip: THREE.AnimationClip): void {
   for (const track of clip.tracks) {
     if (track.name.toLowerCase().includes('hips') && track.name.endsWith('.position')) {
       const values = track.values;
       for (let i = 0; i < values.length; i += 3) {
-        values[i] = 0;     // X
-        // values[i + 1] paliekam (Y - natūralus svyravimas)
-        values[i + 2] = 0; // Z
+        values[i] = 0;
+        values[i + 2] = 0;
       }
     }
   }
@@ -42,11 +41,15 @@ function stripRootMotion(clip: THREE.AnimationClip): void {
 
 export async function loadCharacter(): Promise<LoadedCharacter> {
   const loader = new FBXLoader();
-
   const model = await loader.loadAsync(ANIM_FILES.idle);
 
-  // Sutvarkom medžiagas, kad personažas nebūtų juodas scenos apšvietime
+  let rightHandBone: THREE.Object3D | null = null;
+
   model.traverse((child) => {
+    if (child.name && /righthand$/i.test(child.name.replace(/[:_]/g, ''))) {
+      rightHandBone = child;
+    }
+
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
       mesh.castShadow = true;
@@ -77,16 +80,21 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
   const box = new THREE.Box3().setFromObject(model);
   const size = new THREE.Vector3();
   box.getSize(size);
-  if (size.y > 0.001) {
-    model.scale.setScalar(1.75 / size.y);
-  } else {
-    model.scale.setScalar(0.01);
-  }
+  const scaleFactor = size.y > 0.001 ? 1.75 / size.y : 0.01;
+  model.scale.setScalar(scaleFactor);
 
   // Pastatom kojas ant žemės
   model.updateMatrixWorld(true);
   const scaledBox = new THREE.Box3().setFromObject(model);
   model.position.y -= scaledBox.min.y;
+
+  // Sukuriam ginklo tvirtinimo tašką dešinėje rankoje (kompensuojam FBX mastelį)
+  let weaponMount: THREE.Group | null = null;
+  if (rightHandBone) {
+    weaponMount = new THREE.Group();
+    weaponMount.scale.setScalar(1 / scaleFactor);
+    (rightHandBone as THREE.Object3D).add(weaponMount);
+  }
 
   const mixer = new THREE.AnimationMixer(model);
   const actions = {} as Record<AnimName, THREE.AnimationAction>;
@@ -150,5 +158,5 @@ export async function loadCharacter(): Promise<LoadedCharacter> {
 
   play('idle', 0);
 
-  return { model, mixer, actions, play, updateLocomotion };
+  return { model, mixer, actions, weaponMount, play, updateLocomotion };
 }
