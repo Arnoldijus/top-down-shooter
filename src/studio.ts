@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { EnemyManager, EnemyUnit } from './enemies';
+import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
 import { getMaterialTextureSet } from './textures';
 import {
@@ -10,6 +11,8 @@ import {
   EnemySpawn,
   WeaponId
 } from './types';
+
+export const STUDIO_STORAGE_KEY = 'vilnius_studio_overrides_v1';
 
 type AssetId =
   | 'player_shotgun'
@@ -32,6 +35,10 @@ type AssetId =
   | 'prop_sandbag'
   | 'prop_lamp'
   | 'prop_fountain';
+
+type GizmoMode = 'translate' | 'rotate' | 'scale';
+type EaseMode = 'smooth' | 'linear' | 'punch' | 'bounce';
+type PrimKind = 'box' | 'cylinder' | 'sphere' | 'cone' | 'octahedron' | 'torus';
 
 interface JointPose {
   rx: number;
@@ -85,10 +92,53 @@ interface MeshEntry {
   id: number;
   name: string;
   mesh: THREE.Mesh;
+  parentJointName: string;
+  isCustom: boolean;
+  primKind?: PrimKind;
   basePos: THREE.Vector3;
   baseRot: THREE.Euler;
   baseScale: THREE.Vector3;
   baseColor: number;
+  usesLiveTex: boolean;
+}
+
+interface SavedPartOverride {
+  color: number;
+  emissive: number;
+  visible: boolean;
+  scale: [number, number, number];
+  pos: [number, number, number];
+  rot: [number, number, number];
+  usesLiveTex?: boolean;
+}
+
+interface SavedCustomPart {
+  name: string;
+  parentJoint: string;
+  prim: PrimKind;
+  color: number;
+  emissive: number;
+  pos: [number, number, number];
+  rot: [number, number, number];
+  scale: [number, number, number];
+  usesLiveTex?: boolean;
+}
+
+interface SavedStudioAsset {
+  assetId: string;
+  textureDataUrl?: string;
+  parts: Record<string, SavedPartOverride>;
+  customParts: SavedCustomPart[];
+}
+
+interface UndoSnapshot {
+  partName: string;
+  pos: [number, number, number];
+  rot: [number, number, number];
+  scale: [number, number, number];
+  color: number;
+  emissive: number;
+  visible: boolean;
 }
 
 const ASSET_LIST: Array<{ id: AssetId; label: string; group: string }> = [
@@ -114,6 +164,60 @@ const ASSET_LIST: Array<{ id: AssetId; label: string; group: string }> = [
   { id: 'prop_fountain', label: 'Town Hall Fountain', group: 'World Props' }
 ];
 
+const KITBASH_PREFABS: Array<{
+  id: string;
+  label: string;
+  cat: 'gear' | 'weapon' | 'world';
+  prim: PrimKind;
+  scale: [number, number, number];
+  pos: [number, number, number];
+  color: number;
+  jointHint: string;
+}> = [
+  { id: 'kb_pauldron', label: 'Armor Pauldron', cat: 'gear', prim: 'box', scale: [0.22, 0.14, 0.28], pos: [0.34, 0.48, 0], color: 0x5c6652, jointHint: 'torsoGroup' },
+  { id: 'kb_chest', label: 'Heavy Chestplate', cat: 'gear', prim: 'box', scale: [0.42, 0.34, 0.14], pos: [0, 0.34, 0.19], color: 0x4b5346, jointHint: 'torsoGroup' },
+  { id: 'kb_pouch', label: 'Ammo Pouch', cat: 'gear', prim: 'box', scale: [0.11, 0.14, 0.08], pos: [0.16, 0.12, 0.18], color: 0x856244, jointHint: 'pelvisGroup' },
+  { id: 'kb_nvg', label: 'NVG Dual Tubes', cat: 'gear', prim: 'cylinder', scale: [0.05, 0.12, 0.05], pos: [0.06, 0.28, 0.22], color: 0x22262b, jointHint: 'headGroup' },
+  { id: 'kb_gasmask', label: 'Gas Mask Filter', cat: 'gear', prim: 'cylinder', scale: [0.08, 0.1, 0.08], pos: [0, 0.12, 0.19], color: 0x2a2f34, jointHint: 'headGroup' },
+  { id: 'kb_antenna', label: 'Radio Antenna', cat: 'gear', prim: 'cylinder', scale: [0.02, 0.72, 0.02], pos: [0.22, 0.72, -0.18], color: 0x1e2226, jointHint: 'torsoGroup' },
+  { id: 'kb_pack', label: 'Tactical Pack', cat: 'gear', prim: 'box', scale: [0.38, 0.44, 0.22], pos: [0, 0.32, -0.28], color: 0x6b533b, jointHint: 'torsoGroup' },
+  { id: 'kb_kneepad', label: 'Knee Pad', cat: 'gear', prim: 'box', scale: [0.13, 0.13, 0.07], pos: [0, 0, 0.09], color: 0x24282c, jointHint: 'leftKneePivot' },
+  { id: 'kb_silencer', label: 'Suppressor', cat: 'weapon', prim: 'cylinder', scale: [0.04, 0.26, 0.04], pos: [0, 0.03, 0.78], color: 0x1f2327, jointHint: 'rifleGroup' },
+  { id: 'kb_scope', label: 'Red-Dot Optic', cat: 'weapon', prim: 'box', scale: [0.06, 0.07, 0.14], pos: [0, 0.1, 0.06], color: 0x2a3036, jointHint: 'rifleGroup' },
+  { id: 'kb_extmag', label: 'Drum Magazine', cat: 'weapon', prim: 'cylinder', scale: [0.11, 0.09, 0.11], pos: [0, -0.12, 0.14], color: 0x25292e, jointHint: 'rifleGroup' },
+  { id: 'kb_laser', label: 'PEQ Laser Box', cat: 'weapon', prim: 'box', scale: [0.06, 0.04, 0.12], pos: [0.05, 0.04, 0.34], color: 0x3a3f34, jointHint: 'rifleGroup' },
+  { id: 'kb_sandbag', label: 'Sandbag', cat: 'world', prim: 'box', scale: [0.85, 0.24, 0.38], pos: [0, 0.12, 0], color: 0xb39f79, jointHint: 'propRoot' },
+  { id: 'kb_plank', label: 'Wood Plank', cat: 'world', prim: 'box', scale: [1.3, 0.08, 0.24], pos: [0, 0.5, 0], color: 0x8f6b45, jointHint: 'propRoot' },
+  { id: 'kb_beam', label: 'Steel I-Beam', cat: 'world', prim: 'box', scale: [0.18, 2.2, 0.18], pos: [0, 1.1, 0], color: 0x454d54, jointHint: 'propRoot' },
+  { id: 'kb_cone', label: 'Traffic Cone', cat: 'world', prim: 'cone', scale: [0.22, 0.55, 0.22], pos: [0.6, 0.28, 0], color: 0xee6c24, jointHint: 'propRoot' }
+];
+
+const MATERIAL_PRESETS: Array<{
+  id: string;
+  label: string;
+  color: number;
+  emissive?: number;
+  texKind?: string;
+  flat?: boolean;
+}> = [
+  { id: 'mp_olive', label: 'Olive Armor', color: 0x787e5c, texKind: 'armor', flat: true },
+  { id: 'mp_camo', label: 'Woodland Camo', color: 0xffffff, texKind: 'camo', flat: true },
+  { id: 'mp_ucamo', label: 'Urban Camo', color: 0xffffff, texKind: 'urban_camo', flat: true },
+  { id: 'mp_gunmetal', label: 'Scratched Metal', color: 0x434a52, texKind: 'armor', flat: true },
+  { id: 'mp_rust', label: 'Rusted Steel', color: 0xffffff, texKind: 'rust', flat: true },
+  { id: 'mp_wood', label: 'Wood Crate', color: 0xffffff, texKind: 'wood', flat: true },
+  { id: 'mp_concrete', label: 'Wet Concrete', color: 0xffffff, texKind: 'concrete', flat: true },
+  { id: 'mp_brick', label: 'Old Town Brick', color: 0xffffff, texKind: 'brick', flat: true },
+  { id: 'mp_leather', label: 'Dark Leather', color: 0x2c2420, flat: true },
+  { id: 'mp_canvas', label: 'Weathered Pack', color: 0xffffff, texKind: 'canvas', flat: true },
+  { id: 'mp_caution', label: 'Caution Stripes', color: 0xffffff, texKind: 'caution', flat: true },
+  { id: 'mp_carbon', label: 'Carbon Fiber', color: 0xffffff, texKind: 'carbon', flat: true },
+  { id: 'mp_blood', label: 'Dark Wet Blood', color: 0xffffff, texKind: 'blood', flat: true },
+  { id: 'mp_visor', label: 'Glowing Visor', color: 0x34a8d4, emissive: 0x1e6c8a, flat: true },
+  { id: 'mp_redopt', label: 'Red Optics', color: 0xd92622, emissive: 0x8a1412, flat: true },
+  { id: 'mp_warmglow', label: 'Lantern Glow', color: 0xffe09c, emissive: 0xd49b38, flat: false }
+];
+
 const TACTICAL_SWATCHES = [
   '#787e5c', '#474c3f', '#a0a682', '#323638', '#856244', '#212427',
   '#8e2c2a', '#d9aa8a', '#646e57', '#a19476', '#464e55', '#d42622',
@@ -128,14 +232,33 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function applyEase(u: number, mode: EaseMode): number {
+  if (mode === 'linear') return u;
+  if (mode === 'punch') return 1 - Math.pow(1 - u, 4);
+  if (mode === 'bounce') {
+    if (u < 0.7) return (u / 0.7) * 1.08;
+    return 1.08 - ((u - 0.7) / 0.3) * 0.08;
+  }
+  return u * u * (3 - 2 * u);
+}
+
 function hash2D(x: number, y: number, seed: number): number {
   let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
   h = ((h ^ (h >> 13)) * 1274126177) | 0;
   return ((h ^ (h >> 16)) >>> 0) / 4294967295;
 }
 
+function createPrimitiveGeometry(prim: PrimKind): THREE.BufferGeometry {
+  if (prim === 'cylinder') return new THREE.CylinderGeometry(0.5, 0.5, 1, 8);
+  if (prim === 'sphere') return new THREE.SphereGeometry(0.5, 8, 6);
+  if (prim === 'cone') return new THREE.ConeGeometry(0.5, 1, 8);
+  if (prim === 'octahedron') return new THREE.OctahedronGeometry(0.5, 0);
+  if (prim === 'torus') return new THREE.TorusGeometry(0.4, 0.14, 6, 12);
+  return new THREE.BoxGeometry(1, 1, 1);
+}
+
 export function launchEngineStudio(): void {
-  document.title = 'Vilnius Tactical Engine Studio';
+  document.title = 'Vilnius Tactical Engine Studio v2';
   document.body.innerHTML = '';
   document.body.style.margin = '0';
   document.body.style.padding = '0';
@@ -148,43 +271,51 @@ export function launchEngineStudio(): void {
   const styleEl = document.createElement('style');
   styleEl.textContent = `
     * { box-sizing: border-box; }
-    .st-app { display: grid; grid-template-columns: 240px 1fr 340px; grid-template-rows: 42px 1fr; width: 100vw; height: 100vh; }
-    .st-top { grid-column: 1 / -1; background: #141922; border-bottom: 1px solid #263040; display: flex; align-items: center; gap: 10px; padding: 0 14px; }
-    .st-brand { font-weight: 700; letter-spacing: 0.06em; color: #f0b85a; font-size: 13px; margin-right: 8px; }
-    .st-left { background: #11161f; border-right: 1px solid #232d3c; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .st-app { display: grid; grid-template-columns: 245px 1fr 355px; grid-template-rows: 44px 1fr; width: 100vw; height: 100vh; }
+    .st-top { grid-column: 1 / -1; background: #141922; border-bottom: 1px solid #263040; display: flex; align-items: center; gap: 7px; padding: 0 10px; overflow-x: auto; }
+    .st-brand { font-weight: 800; letter-spacing: 0.05em; color: #f0b85a; font-size: 12px; white-space: nowrap; margin-right: 4px; }
+    .st-left { background: #11161f; border-right: 1px solid #232d3c; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
     .st-view { position: relative; background: #0a0e14; overflow: hidden; }
     .st-right { background: #11161f; border-left: 1px solid #232d3c; display: flex; flex-direction: column; overflow: hidden; }
     .st-tabs { display: flex; border-bottom: 1px solid #232d3c; background: #151b26; }
-    .st-tab { flex: 1; padding: 9px 4px; text-align: center; cursor: pointer; font-weight: 600; font-size: 11px; color: #8c9bb0; border-bottom: 2px solid transparent; user-select: none; }
+    .st-tab { flex: 1; padding: 8px 2px; text-align: center; cursor: pointer; font-weight: 600; font-size: 10px; color: #8c9bb0; border-bottom: 2px solid transparent; user-select: none; }
     .st-tab.active { color: #f4c167; border-bottom-color: #f4c167; background: #1b2331; }
-    .st-panel { flex: 1; overflow-y: auto; padding: 12px; display: none; flex-direction: column; gap: 10px; }
+    .st-panel { flex: 1; overflow-y: auto; padding: 10px; display: none; flex-direction: column; gap: 8px; }
     .st-panel.active { display: flex; }
-    .st-sec { background: #171e2a; border: 1px solid #263142; border-radius: 6px; padding: 9px; display: flex; flex-direction: column; gap: 7px; }
-    .st-sec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #9db0c9; display: flex; justify-content: space-between; align-items: center; }
-    .st-btn { background: #222d3f; color: #e6edf5; border: 1px solid #35455e; border-radius: 4px; padding: 5px 9px; cursor: pointer; font-size: 11px; font-weight: 600; }
+    .st-sec { background: #171e2a; border: 1px solid #263142; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .st-sec-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #9db0c9; display: flex; justify-content: space-between; align-items: center; }
+    .st-btn { background: #222d3f; color: #e6edf5; border: 1px solid #35455e; border-radius: 4px; padding: 4px 8px; cursor: pointer; font-size: 11px; font-weight: 600; white-space: nowrap; }
     .st-btn:hover { background: #2c3b52; }
     .st-btn.primary { background: #d69330; color: #111; border-color: #e6a947; }
     .st-btn.primary:hover { background: #e8a740; }
+    .st-btn.green { background: #256343; color: #e9fff2; border-color: #388e60; }
+    .st-btn.green:hover { background: #2f7d55; }
     .st-btn.danger { background: #592428; border-color: #84363c; }
     .st-btn.sm { padding: 3px 6px; font-size: 10px; }
-    .st-row { display: flex; align-items: center; gap: 6px; }
-    .st-row > label { flex: 0 0 78px; color: #9eb0c7; font-size: 11px; }
-    .st-row > input[type="range"] { flex: 1; accent-color: #e5a33e; }
-    .st-row > span.val { flex: 0 0 38px; text-align: right; font-family: monospace; font-size: 11px; color: #d6e2f0; }
+    .st-btn.active { background: #3b5578; border-color: #7ab3ff; color: #fff; }
+    .st-row { display: flex; align-items: center; gap: 5px; }
+    .st-row > label { flex: 0 0 72px; color: #9eb0c7; font-size: 11px; }
+    .st-row > input[type="range"] { flex: 1; accent-color: #e5a33e; min-width: 60px; }
+    .st-row > span.val { flex: 0 0 38px; text-align: right; font-family: monospace; font-size: 10px; color: #d6e2f0; }
     .st-select, .st-input { background: #0e131b; color: #e2eaf4; border: 1px solid #2d3b50; border-radius: 4px; padding: 4px 6px; font-size: 11px; width: 100%; }
-    .st-tree { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-    .st-item { padding: 4px 7px; border-radius: 4px; cursor: pointer; font-size: 11px; color: #b9c8db; display: flex; justify-content: space-between; }
+    .st-tree { max-height: 175px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+    .st-item { padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 11px; color: #b9c8db; display: flex; justify-content: space-between; }
     .st-item:hover { background: #1e2838; }
     .st-item.active { background: #2b3c54; color: #ffcf75; font-weight: 600; }
-    .st-hud-bottom { position: absolute; left: 10px; bottom: 10px; background: rgba(12,16,23,0.82); border: 1px solid #283548; border-radius: 5px; padding: 6px 10px; font-size: 11px; color: #9db0c7; pointer-events: none; }
-    .st-canvas-wrap { display: flex; justify-content: center; background: #0a0d12; padding: 8px; border-radius: 5px; border: 1px solid #293548; }
-    #st-paint-canvas { width: 224px; height: 224px; image-rendering: pixelated; cursor: crosshair; border: 1px solid #44556f; }
-    .st-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
-    .st-swatch { width: 100%; height: 20px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; }
+    .st-hud-top { position: absolute; left: 10px; top: 10px; display: flex; gap: 5px; flex-wrap: wrap; z-index: 5; }
+    .st-hud-bottom { position: absolute; left: 10px; bottom: 10px; background: rgba(12,16,23,0.85); border: 1px solid #283548; border-radius: 5px; padding: 5px 9px; font-size: 10px; color: #9db0c7; pointer-events: none; }
+    .st-toast { position: absolute; right: 12px; bottom: 12px; background: rgba(24,38,54,0.94); border: 1px solid #f0b85a; color: #ffe3ad; border-radius: 5px; padding: 6px 11px; font-size: 11px; font-weight: 600; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+    .st-toast.show { opacity: 1; }
+    .st-canvas-wrap { display: flex; justify-content: center; background: #0a0d12; padding: 6px; border-radius: 5px; border: 1px solid #293548; }
+    #st-paint-canvas { width: 208px; height: 208px; image-rendering: pixelated; cursor: crosshair; border: 1px solid #44556f; }
+    .st-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; }
+    .st-swatch { width: 100%; height: 18px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; }
+    .st-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+    .st-grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
     .st-kf-list { display: flex; flex-wrap: wrap; gap: 4px; }
-    .st-kf-chip { background: #222e42; border: 1px solid #3c4f6e; padding: 3px 6px; border-radius: 4px; font-size: 10px; cursor: pointer; display: flex; align-items: center; gap: 4px; }
+    .st-kf-chip { background: #222e42; border: 1px solid #3c4f6e; padding: 3px 6px; border-radius: 4px; font-size: 10px; cursor: pointer; }
     .st-kf-chip.active { background: #d69330; color: #111; border-color: #f4c167; font-weight: 700; }
-    .st-card { background: #121822; border: 1px solid #2b384d; border-radius: 5px; padding: 7px; display: flex; flex-direction: column; gap: 4px; }
+    .st-card { background: #121822; border: 1px solid #2b384d; border-radius: 5px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
     .st-modal-bg { position: fixed; inset: 0; background: rgba(6,9,14,0.82); display: none; align-items: center; justify-content: center; z-index: 9999; }
     .st-modal-bg.open { display: flex; }
     .st-modal { width: min(820px, 92vw); max-height: 86vh; background: #131924; border: 1px solid #354763; border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; }
@@ -197,86 +328,176 @@ export function launchEngineStudio(): void {
   app.className = 'st-app';
   app.innerHTML = `
     <div class="st-top">
-      <span class="st-brand">VILNIUS 3D ENGINE STUDIO</span>
-      <select id="st-asset-select" class="st-select" style="width:200px"></select>
-      <select id="st-atmo-select" class="st-select" style="width:130px">
-        <option value="overcast">Overcast</option>
+      <span class="st-brand">VILNIUS STUDIO v2</span>
+      <select id="st-asset-select" class="st-select" style="width:180px"></select>
+      <select id="st-atmo-select" class="st-select" style="width:112px">
         <option value="night_rain" selected>Night Rain</option>
+        <option value="overcast">Overcast</option>
         <option value="autumn">Autumn</option>
         <option value="snow">Snow</option>
         <option value="heatwave">Heatwave</option>
         <option value="heavy_fog">Heavy Fog</option>
       </select>
-      <button id="st-btn-wire" class="st-btn">Wireframe</button>
-      <button id="st-btn-reset-cam" class="st-btn">Reset Cam</button>
+      <button id="st-btn-undo" class="st-btn sm" title="Ctrl+Z">Undo</button>
+      <button id="st-btn-redo" class="st-btn sm" title="Ctrl+Y">Redo</button>
+      <button id="st-btn-snap" class="st-btn sm active" title="Toggle Grid Snap (G)">Snap: 0.05</button>
+      <button id="st-btn-sym" class="st-btn sm" title="Mirror X (X)">Symmetry X</button>
+      <button id="st-btn-spin" class="st-btn sm">Turntable</button>
+      <button id="st-btn-wire" class="st-btn sm">Wire</button>
       <div style="flex:1"></div>
-      <button id="st-btn-export" class="st-btn primary">Copy TypeScript Code</button>
-      <button id="st-btn-back" class="st-btn">Back to Game</button>
+      <button id="st-btn-save-test" class="st-btn green">Save &amp; Test in Game</button>
+      <button id="st-btn-export" class="st-btn primary">Copy TS Code</button>
+      <button id="st-btn-back" class="st-btn">Game</button>
     </div>
 
     <div class="st-left">
       <div class="st-sec">
-        <div class="st-sec-title"><span>Asset Hierarchy</span><span id="st-mesh-count">0</span></div>
+        <div class="st-sec-title"><span>Parts / Meshes</span><span id="st-mesh-count">0</span></div>
+        <input id="st-mesh-search" class="st-input" placeholder="Filter parts...">
         <div id="st-mesh-tree" class="st-tree"></div>
+        <div class="st-grid3">
+          <button id="st-btn-dup" class="st-btn sm" title="Ctrl+D">Duplicate</button>
+          <button id="st-btn-mir" class="st-btn sm" title="Mirror Clone X">Mirror X</button>
+          <button id="st-btn-del" class="st-btn sm danger" title="Del">Delete</button>
+        </div>
       </div>
+
       <div class="st-sec">
-        <div class="st-sec-title"><span>Rig Joints / Pivots</span><span id="st-joint-count">0</span></div>
-        <div id="st-joint-tree" class="st-tree"></div>
+        <div class="st-sec-title"><span>Rig Joints (Attach Target)</span><span id="st-joint-count">0</span></div>
+        <div id="st-joint-tree" class="st-tree" style="max-height:140px"></div>
       </div>
+
       <div class="st-sec">
-        <div class="st-sec-title"><span>Quick Procedural Gen</span></div>
-        <button id="st-btn-proc-model" class="st-btn">Randomize Model & Palette</button>
-        <button id="st-btn-reset-model" class="st-btn danger">Reset Current Asset</button>
+        <div class="st-sec-title"><span>Add Primitives</span></div>
+        <div class="st-grid3">
+          <button class="st-btn sm" data-add-prim="box">+ Box</button>
+          <button class="st-btn sm" data-add-prim="cylinder">+ Cyl</button>
+          <button class="st-btn sm" data-add-prim="sphere">+ Sph</button>
+          <button class="st-btn sm" data-add-prim="cone">+ Cone</button>
+          <button class="st-btn sm" data-add-prim="octahedron">+ Octa</button>
+          <button class="st-btn sm" data-add-prim="torus">+ Ring</button>
+        </div>
+      </div>
+
+      <div class="st-sec">
+        <div class="st-sec-title"><span>Quick Actions</span></div>
+        <div class="st-grid2">
+          <button id="st-btn-proc-model" class="st-btn sm">Random Palette</button>
+          <button id="st-btn-clear-save" class="st-btn sm danger">Clear Saved</button>
+        </div>
+        <button id="st-btn-reset-model" class="st-btn sm danger">Reset Asset</button>
       </div>
     </div>
 
     <div class="st-view" id="st-viewport">
-      <div class="st-hud-bottom">LMB: Orbit · RMB: Pan · Wheel: Zoom · Click mesh to select & paint</div>
+      <div class="st-hud-top">
+        <button id="st-gz-w" class="st-btn sm active" title="Shortcut: W">W: Move</button>
+        <button id="st-gz-e" class="st-btn sm" title="Shortcut: E">E: Rotate</button>
+        <button id="st-gz-r" class="st-btn sm" title="Shortcut: R">R: Scale</button>
+        <span style="width:6px"></span>
+        <button class="st-btn sm" data-cam="game" title="Exact In-Game Top-Down Angle">Game Cam</button>
+        <button class="st-btn sm" data-cam="front">Front</button>
+        <button class="st-btn sm" data-cam="side">Side</button>
+        <button class="st-btn sm" data-cam="back">Back</button>
+        <button class="st-btn sm" data-cam="head">Head/Gun</button>
+      </div>
+      <div class="st-hud-bottom">Drag Gizmo Arrows to Edit · W/E/R Mode · Ctrl+D Dup · Ctrl+Z Undo · LMB Orbit · RMB Pan · Wheel Zoom</div>
+      <div id="st-toast" class="st-toast">Saved!</div>
     </div>
 
     <div class="st-right">
       <div class="st-tabs">
         <div class="st-tab active" data-tab="model">Model</div>
+        <div class="st-tab" data-tab="kit">Kitbash</div>
+        <div class="st-tab" data-tab="tex">Mat/Tex</div>
         <div class="st-tab" data-tab="anim">Anim</div>
-        <div class="st-tab" data-tab="tex">Texture</div>
-        <div class="st-tab" data-tab="perks">Perks</div>
-        <div class="st-tab" data-tab="ai">Behavior</div>
+        <div class="st-tab" data-tab="fx">FX</div>
+        <div class="st-tab" data-tab="logic">AI/Perk</div>
       </div>
 
       <!-- TAB 1: MODEL & TRANSFORM -->
       <div class="st-panel active" data-panel="model">
         <div class="st-sec">
           <div class="st-sec-title"><span>Selected Part</span><span id="st-sel-name">None</span></div>
-          <div class="st-row"><label>Color</label><input id="st-m-color" type="color" value="#787e5c"><label style="flex:0 0 55px">Emissive</label><input id="st-m-emissive" type="color" value="#000000"></div>
-          <div class="st-row"><label>Visible</label><input id="st-m-vis" type="checkbox" checked><label style="flex:0 0 65px">FlatShade</label><input id="st-m-flat" type="checkbox" checked></div>
+          <div class="st-row"><label>Color</label><input id="st-m-color" type="color" value="#787e5c"><label style="flex:0 0 52px">Emissive</label><input id="st-m-emissive" type="color" value="#000000"></div>
+          <div class="st-row">
+            <label>Visible</label><input id="st-m-vis" type="checkbox" checked>
+            <label style="flex:0 0 55px">FlatShade</label><input id="st-m-flat" type="checkbox" checked>
+          </div>
+          <div class="st-grid2">
+            <button id="st-mat-copy" class="st-btn sm">Copy Material</button>
+            <button id="st-mat-paste" class="st-btn sm">Paste Material</button>
+          </div>
         </div>
         <div class="st-sec">
-          <div class="st-sec-title"><span>Scale (Size)</span></div>
-          <div class="st-row"><label>Scale X</label><input id="st-m-sx" type="range" min="0.1" max="3" step="0.05" value="1"><span class="val" id="st-v-sx">1.00</span></div>
-          <div class="st-row"><label>Scale Y</label><input id="st-m-sy" type="range" min="0.1" max="3" step="0.05" value="1"><span class="val" id="st-v-sy">1.00</span></div>
-          <div class="st-row"><label>Scale Z</label><input id="st-m-sz" type="range" min="0.1" max="3" step="0.05" value="1"><span class="val" id="st-v-sz">1.00</span></div>
+          <div class="st-sec-title"><span>Scale (R)</span></div>
+          <div class="st-row"><label>Scale X</label><input id="st-m-sx" type="range" min="0.05" max="3" step="0.05" value="1"><span class="val" id="st-v-sx">1.00</span></div>
+          <div class="st-row"><label>Scale Y</label><input id="st-m-sy" type="range" min="0.05" max="3" step="0.05" value="1"><span class="val" id="st-v-sy">1.00</span></div>
+          <div class="st-row"><label>Scale Z</label><input id="st-m-sz" type="range" min="0.05" max="3" step="0.05" value="1"><span class="val" id="st-v-sz">1.00</span></div>
         </div>
         <div class="st-sec">
-          <div class="st-sec-title"><span>Offset Position</span></div>
-          <div class="st-row"><label>Pos X</label><input id="st-m-px" type="range" min="-1" max="1" step="0.02" value="0"><span class="val" id="st-v-px">0.00</span></div>
-          <div class="st-row"><label>Pos Y</label><input id="st-m-py" type="range" min="-1" max="1" step="0.02" value="0"><span class="val" id="st-v-py">0.00</span></div>
-          <div class="st-row"><label>Pos Z</label><input id="st-m-pz" type="range" min="-1" max="1" step="0.02" value="0"><span class="val" id="st-v-pz">0.00</span></div>
+          <div class="st-sec-title"><span>Position (W)</span></div>
+          <div class="st-row"><label>Pos X</label><input id="st-m-px" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="st-v-px">0.00</span></div>
+          <div class="st-row"><label>Pos Y</label><input id="st-m-py" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="st-v-py">0.00</span></div>
+          <div class="st-row"><label>Pos Z</label><input id="st-m-pz" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="st-v-pz">0.00</span></div>
         </div>
         <div class="st-sec">
-          <div class="st-sec-title"><span>Rotation (rad)</span></div>
+          <div class="st-sec-title"><span>Rotation (E)</span></div>
           <div class="st-row"><label>Rot X</label><input id="st-m-rx" type="range" min="-3.14" max="3.14" step="0.05" value="0"><span class="val" id="st-v-rx">0.00</span></div>
           <div class="st-row"><label>Rot Y</label><input id="st-m-ry" type="range" min="-3.14" max="3.14" step="0.05" value="0"><span class="val" id="st-v-ry">0.00</span></div>
           <div class="st-row"><label>Rot Z</label><input id="st-m-rz" type="range" min="-3.14" max="3.14" step="0.05" value="0"><span class="val" id="st-v-rz">0.00</span></div>
         </div>
       </div>
 
-      <!-- TAB 2: ANIMATION -->
+      <!-- TAB 2: KITBASH LIBRARY -->
+      <div class="st-panel" data-panel="kit">
+        <div class="st-sec">
+          <div class="st-sec-title"><span>Tactical Gear (Auto-Attaches to Rig)</span></div>
+          <div id="st-kb-gear" class="st-grid2"></div>
+        </div>
+        <div class="st-sec">
+          <div class="st-sec-title"><span>Weapon Attachments</span></div>
+          <div id="st-kb-weapon" class="st-grid2"></div>
+        </div>
+        <div class="st-sec">
+          <div class="st-sec-title"><span>World / Cover Structures</span></div>
+          <div id="st-kb-world" class="st-grid2"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: MATERIALS & LIVE TEXTURE PAINTER -->
+      <div class="st-panel" data-panel="tex">
+        <div class="st-sec">
+          <div class="st-sec-title"><span>1-Click Realistic Material Presets</span></div>
+          <div id="st-mat-presets" class="st-grid2"></div>
+        </div>
+        <div class="st-sec">
+          <div class="st-sec-title"><span>Live 32x32 Pixel Painter</span><button id="st-tex-weather" class="st-btn sm">+ Dirt &amp; Scratches</button></div>
+          <div class="st-canvas-wrap">
+            <canvas id="st-paint-canvas" width="32" height="32"></canvas>
+          </div>
+          <div class="st-row">
+            <input id="st-p-color" type="color" value="#787e5c" style="width:32px;height:22px;">
+            <label style="flex:0 0 32px">Size</label>
+            <input id="st-p-bsize" type="range" min="1" max="5" step="1" value="1">
+            <label style="flex:0 0 42px">MirX</label>
+            <input id="st-p-mirror" type="checkbox" checked>
+            <button id="st-tex-fill" class="st-btn sm">Fill</button>
+          </div>
+          <div id="st-swatches" class="st-swatches"></div>
+          <div class="st-grid2">
+            <button id="st-tex-apply" class="st-btn primary">Apply to Selected</button>
+            <button id="st-tex-apply-all" class="st-btn">Apply to All</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: ANIMATION -->
       <div class="st-panel" data-panel="anim">
         <div class="st-sec">
-          <div class="st-sec-title"><span>Mode</span></div>
-          <div class="st-row">
-            <button id="st-mode-kf" class="st-btn primary" style="flex:1">Keyframe Timeline</button>
-            <button id="st-mode-proc" class="st-btn" style="flex:1">Procedural Sliders</button>
+          <div class="st-grid2">
+            <button id="st-mode-kf" class="st-btn primary">Keyframe Timeline</button>
+            <button id="st-mode-proc" class="st-btn">Live Proc Sliders</button>
           </div>
         </div>
 
@@ -288,17 +509,27 @@ export function launchEngineStudio(): void {
               <input id="st-kf-scrub" type="range" min="0" max="1.2" step="0.02" value="0">
             </div>
             <div class="st-row">
-              <label>Duration</label><input id="st-kf-dur" type="range" min="0.4" max="3.0" step="0.1" value="1.2"><span class="val" id="st-v-dur">1.2s</span>
+              <label>Duration</label><input id="st-kf-dur" type="range" min="0.3" max="3.0" step="0.1" value="1.2"><span class="val" id="st-v-dur">1.2s</span>
             </div>
             <div class="st-row">
-              <button id="st-kf-add" class="st-btn" style="flex:1">+ Keyframe Here</button>
-              <button id="st-kf-del" class="st-btn danger">Delete</button>
+              <label>Easing</label>
+              <select id="st-kf-ease" class="st-select">
+                <option value="smooth">Smooth (Ease In-Out)</option>
+                <option value="punch">Snap / Punch (Fast Start)</option>
+                <option value="bounce">Heavy Bounce</option>
+                <option value="linear">Linear</option>
+              </select>
+            </div>
+            <div class="st-grid3">
+              <button id="st-kf-add" class="st-btn sm">+ Keyframe</button>
+              <button id="st-kf-mirror" class="st-btn sm">Mirror L/R</button>
+              <button id="st-kf-del" class="st-btn sm danger">Delete</button>
             </div>
             <div id="st-kf-list" class="st-kf-list"></div>
           </div>
 
           <div class="st-sec">
-            <div class="st-sec-title"><span>Manual Joint Pose</span><span id="st-joint-sel-name">None</span></div>
+            <div class="st-sec-title"><span>Selected Joint</span><span id="st-joint-sel-name">None</span></div>
             <div class="st-row"><label>Rot X</label><input id="st-j-rx" type="range" min="-2.5" max="2.5" step="0.04" value="0"><span class="val" id="st-v-jrx">0.00</span></div>
             <div class="st-row"><label>Rot Y</label><input id="st-j-ry" type="range" min="-2.5" max="2.5" step="0.04" value="0"><span class="val" id="st-v-jry">0.00</span></div>
             <div class="st-row"><label>Rot Z</label><input id="st-j-rz" type="range" min="-2.5" max="2.5" step="0.04" value="0"><span class="val" id="st-v-jrz">0.00</span></div>
@@ -307,22 +538,28 @@ export function launchEngineStudio(): void {
           </div>
 
           <div class="st-sec">
-            <div class="st-sec-title"><span>Procedural Clip Generator</span></div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+            <div class="st-sec-title"><span>12 One-Click Procedural Clips</span></div>
+            <div class="st-grid3">
               <button class="st-btn sm" data-gen-anim="idle">Combat Idle</button>
               <button class="st-btn sm" data-gen-anim="run">Tactical Run</button>
+              <button class="st-btn sm" data-gen-anim="sprint">Sprint Lean</button>
+              <button class="st-btn sm" data-gen-anim="crouch">Crouch Walk</button>
               <button class="st-btn sm" data-gen-anim="recoil">Heavy Recoil</button>
+              <button class="st-btn sm" data-gen-anim="pump">Shotgun Pump</button>
               <button class="st-btn sm" data-gen-anim="reload">Reload</button>
+              <button class="st-btn sm" data-gen-anim="vault">Cover Vault</button>
+              <button class="st-btn sm" data-gen-anim="slash">Melee Slash</button>
               <button class="st-btn sm" data-gen-anim="stagger">Hit Stagger</button>
-              <button class="st-btn sm" data-gen-anim="random">Random Motion</button>
+              <button class="st-btn sm" data-gen-anim="limp">Leg Limp</button>
+              <button class="st-btn sm" data-gen-anim="crumple">Death Fall</button>
             </div>
           </div>
         </div>
 
         <div id="st-anim-proc-box" style="display:none;flex-direction:column;gap:8px;">
           <div class="st-sec">
-            <div class="st-sec-title"><span>Live Procedural Engine Sliders</span></div>
-            <div class="st-row"><label>Speed</label><input id="st-p-spd" type="range" min="0" max="12" step="0.2" value="4.5"><span class="val" id="st-v-pspd">4.5</span></div>
+            <div class="st-sec-title"><span>Live Engine Procedural Sliders</span></div>
+            <div class="st-row"><label>Speed</label><input id="st-p-spd" type="range" min="0" max="12" step="0.2" value="4.5"><span class="val" id="st-v-pspd">4.50</span></div>
             <div class="st-row"><label>Stride Amp</label><input id="st-p-amp" type="range" min="0" max="1.2" step="0.05" value="0.56"><span class="val" id="st-v-pamp">0.56</span></div>
             <div class="st-row"><label>Crouch</label><input id="st-p-crouch" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="st-v-pcrouch">0.00</span></div>
             <div class="st-row"><label>Lean Fwd</label><input id="st-p-lean" type="range" min="-0.5" max="0.7" step="0.03" value="0.12"><span class="val" id="st-v-plean">0.12</span></div>
@@ -332,141 +569,86 @@ export function launchEngineStudio(): void {
         </div>
       </div>
 
-      <!-- TAB 3: TEXTURE PAINTER -->
-      <div class="st-panel" data-panel="tex">
+      <!-- TAB 5: LIVE FX & PARTICLES SANDBOX -->
+      <div class="st-panel" data-panel="fx">
         <div class="st-sec">
-          <div class="st-sec-title"><span>Live 32x32 Pixel Painter</span></div>
-          <div class="st-canvas-wrap">
-            <canvas id="st-paint-canvas" width="32" height="32"></canvas>
+          <div class="st-sec-title"><span>Live Particle &amp; Combat FX Sandbox</span><label style="font-size:10px;display:flex;align-items:center;gap:4px;"><input id="st-fx-loop" type="checkbox"> Auto-Loop</label></div>
+          <div class="st-grid2">
+            <button class="st-btn sm" data-fx="muzzle">Muzzle + Casings</button>
+            <button class="st-btn sm" data-fx="steam">Barrel Rain Steam</button>
+            <button class="st-btn sm" data-fx="ricochet">Ricochet Sparks</button>
+            <button class="st-btn sm" data-fx="concrete">Concrete Impact</button>
+            <button class="st-btn sm" data-fx="wood">Wood Splinters</button>
+            <button class="st-btn sm" data-fx="glass">Glass Shatter</button>
+            <button class="st-btn sm" data-fx="blood">Dark Blood Hit</button>
+            <button class="st-btn sm" data-fx="fire">Fire &amp; Smoke</button>
+            <button class="st-btn sm" data-fx="explosion">Frag Explosion</button>
+            <button class="st-btn sm" data-fx="shockwave">Shockwave Ring</button>
           </div>
-          <div class="st-row">
-            <input id="st-p-color" type="color" value="#787e5c" style="width:36px;height:24px;">
-            <label style="flex:0 0 36px">Brush</label>
-            <input id="st-p-bsize" type="range" min="1" max="4" step="1" value="1">
-            <label style="flex:0 0 46px">MirrorX</label>
-            <input id="st-p-mirror" type="checkbox">
-          </div>
-          <div id="st-swatches" class="st-swatches"></div>
-          <div class="st-row">
-            <button id="st-tex-apply" class="st-btn primary" style="flex:1">Apply to Selected Part</button>
-            <button id="st-tex-apply-all" class="st-btn">All Parts</button>
-          </div>
+          <button id="st-fx-clear" class="st-btn sm danger">Clear Floor Debris / Decals</button>
         </div>
         <div class="st-sec">
-          <div class="st-sec-title"><span>Procedural Texture Generator</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
-            <button class="st-btn sm" data-gen-tex="camo">Tactical Camo</button>
-            <button class="st-btn sm" data-gen-tex="armor">Scratched Armor</button>
-            <button class="st-btn sm" data-gen-tex="wood">Wood Crate</button>
-            <button class="st-btn sm" data-gen-tex="concrete">Wet Concrete</button>
-            <button class="st-btn sm" data-gen-tex="rust">Rusted Metal</button>
-            <button class="st-btn sm" data-gen-tex="blood">Dark Blood</button>
-          </div>
+          <div class="st-sec-title"><span>Studio Lighting &amp; Weather</span></div>
+          <div class="st-row"><label>Key Light</label><input id="st-l-dir" type="range" min="0" max="3" step="0.1" value="1.1"><span class="val" id="st-v-ldir">1.1</span></div>
+          <div class="st-row"><label>Ambient</label><input id="st-l-hemi" type="range" min="0" max="2.5" step="0.1" value="0.7"><span class="val" id="st-v-lhemi">0.7</span></div>
+          <div class="st-row"><label>Rim Glow</label><input id="st-l-rim" type="range" min="0" max="5" step="0.2" value="2.0"><span class="val" id="st-v-lrim">2.0</span></div>
+          <div class="st-row"><label>Rim Color</label><input id="st-l-rimcol" type="color" value="#ffb454"></div>
         </div>
       </div>
 
-      <!-- TAB 4: PERKS & PHYSICS MODIFIERS -->
-      <div class="st-panel" data-panel="perks">
+      <!-- TAB 6: PERKS & BEHAVIOR AI -->
+      <div class="st-panel" data-panel="logic">
         <div class="st-sec">
-          <div class="st-sec-title"><span>Create Perk / Ability / Physics</span><button id="st-perk-gen" class="st-btn sm primary">Procedural Gen</button></div>
+          <div class="st-sec-title"><span>Perks &amp; Physics Modifiers</span><button id="st-perk-gen" class="st-btn sm primary">Random Gen</button></div>
           <div class="st-row"><label>Name</label><input id="st-pk-name" class="st-input" value="Heavy Breacher"></div>
-          <div class="st-row">
-            <label>Target</label>
+          <div class="st-grid2">
             <select id="st-pk-target" class="st-select"><option value="player">Player</option><option value="enemy">Enemy</option></select>
-          </div>
-          <div class="st-row">
-            <label>Trigger</label>
             <select id="st-pk-trig" class="st-select">
-              <option value="always">Always Passive</option>
-              <option value="on_hit">On Bullet Hit</option>
-              <option value="on_kill">On Kill</option>
-              <option value="on_dash">On Dash / Vault</option>
-              <option value="on_reload">On Tactical Reload</option>
-              <option value="low_hp">When HP &lt; 35%</option>
+              <option value="always">Passive</option><option value="on_hit">On Hit</option>
+              <option value="on_kill">On Kill</option><option value="on_dash">On Dash</option>
+              <option value="on_reload">On Reload</option><option value="low_hp">HP &lt; 35%</option>
             </select>
           </div>
-          <div class="st-row"><label>Damage x</label><input id="st-pk-dmg" type="range" min="0.4" max="3" step="0.05" value="1.25"><span class="val" id="st-v-pkdmg">1.25</span></div>
-          <div class="st-row"><label>Knockback x</label><input id="st-pk-kb" type="range" min="0.2" max="4" step="0.1" value="1.6"><span class="val" id="st-v-pkkb">1.60</span></div>
-          <div class="st-row"><label>Spread x</label><input id="st-pk-spr" type="range" min="0.2" max="2" step="0.05" value="0.85"><span class="val" id="st-v-pkspr">0.85</span></div>
-          <div class="st-row"><label>Reload x</label><input id="st-pk-rel" type="range" min="0.3" max="2" step="0.05" value="0.8"><span class="val" id="st-v-pkrel">0.80</span></div>
-          <div class="st-row"><label>Move Spd x</label><input id="st-pk-spd" type="range" min="0.5" max="2" step="0.05" value="1.15"><span class="val" id="st-v-pkspd">1.15</span></div>
-          <div class="st-row"><label>Ragdoll x</label><input id="st-pk-rag" type="range" min="0.5" max="3.5" step="0.1" value="1.8"><span class="val" id="st-v-pkrag">1.80</span></div>
+          <div class="st-row"><label>DMG x</label><input id="st-pk-dmg" type="range" min="0.4" max="3" step="0.05" value="1.25"><span class="val" id="st-v-pkdmg">1.25</span></div>
+          <div class="st-row"><label>Knockback x</label><input id="st-pk-kb" type="range" min="0.2" max="4" step="0.1" value="1.6"><span class="val" id="st-v-pkkb">1.6</span></div>
+          <div class="st-row"><label>Ragdoll x</label><input id="st-pk-rag" type="range" min="0.5" max="3.5" step="0.1" value="1.8"><span class="val" id="st-v-pkrag">1.8</span></div>
           <div class="st-row"><label>Penetration</label><input id="st-pk-pen" type="range" min="0" max="4" step="1" value="1"><span class="val" id="st-v-pkpen">1</span></div>
           <div class="st-row"><label>Ricochet %</label><input id="st-pk-ric" type="range" min="0" max="100" step="5" value="25"><span class="val" id="st-v-pkric">25%</span></div>
-          <button id="st-perk-add" class="st-btn primary">+ Add Modifier</button>
+          <button id="st-perk-add" class="st-btn sm primary">+ Add Perk</button>
+          <div id="st-perk-list" style="display:flex;flex-direction:column;gap:4px;"></div>
         </div>
-        <div id="st-perk-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-      </div>
 
-      <!-- TAB 5: BEHAVIOR / AI MAPPER -->
-      <div class="st-panel" data-panel="ai">
         <div class="st-sec">
-          <div class="st-sec-title"><span>Behavior / AI Rule Mapper</span><button id="st-ai-gen" class="st-btn sm primary">Procedural AI</button></div>
-          <div class="st-row">
-            <label>Actor</label>
-            <select id="st-ai-target" class="st-select"><option value="enemy">Enemy AI</option><option value="player">Player Reactive</option></select>
-          </div>
-          <div class="st-row">
-            <label>IF</label>
+          <div class="st-sec-title"><span>Behavior / AI Rule Mapper</span><button id="st-ai-gen" class="st-btn sm primary">Gen Squad AI</button></div>
+          <div class="st-grid2">
+            <select id="st-ai-target" class="st-select"><option value="enemy">Enemy AI</option><option value="player">Player</option></select>
             <select id="st-ai-cond" class="st-select">
-              <option value="player_reloading">Player is reloading</option>
-              <option value="hp_below_35">Self HP &lt; 35%</option>
-              <option value="distance_lt_5m">Distance &lt; 5m</option>
-              <option value="distance_gt_14m">Distance &gt; 14m</option>
-              <option value="grenade_nearby">Grenade landed nearby</option>
-              <option value="under_suppression">Under heavy gunfire</option>
-              <option value="ally_killed">Nearby ally killed</option>
-              <option value="on_high_ground">Target on high ground</option>
-              <option value="shield_overheated">Shield overheated</option>
+              <option value="player_reloading">IF Player Reloading</option>
+              <option value="hp_below_35">IF HP &lt; 35%</option>
+              <option value="grenade_nearby">IF Grenade Near</option>
+              <option value="under_suppression">IF Suppressed</option>
+              <option value="distance_lt_5m">IF Dist &lt; 5m</option>
+              <option value="on_high_ground">IF High Ground</option>
             </select>
           </div>
-          <div class="st-row">
-            <label>AND</label>
-            <select id="st-ai-sub" class="st-select">
-              <option value="always">(No extra condition)</option>
-              <option value="has_cover_near">Cover within 6m</option>
-              <option value="has_los">Has Line of Sight</option>
-              <option value="outnumbered">Allies &lt;= 2</option>
-              <option value="ammo_low">Ammo &lt; 30%</option>
-            </select>
-          </div>
-          <div class="st-row">
-            <label>DO</label>
+          <div class="st-grid2">
             <select id="st-ai-act" class="st-select">
-              <option value="rush_flank">Sprint &amp; Flank Side</option>
-              <option value="retreat_cover">Retreat Behind Cover</option>
-              <option value="suppress_fire">Suppressive Burst Fire</option>
-              <option value="throw_grenade">Throw Frag / Flush Cover</option>
-              <option value="dive_evade">Dive / Dash Away</option>
-              <option value="brace_kneel">Kneel &amp; Tighten Aim</option>
-              <option value="vault_push">Vault Low Cover &amp; Push</option>
+              <option value="rush_flank">DO Flank Side</option>
+              <option value="retreat_cover">DO Retreat Cover</option>
+              <option value="dive_evade">DO Dive Away</option>
+              <option value="suppress_fire">DO Suppress Fire</option>
+              <option value="vault_push">DO Vault &amp; Push</option>
             </select>
-          </div>
-          <div class="st-row">
-            <label>DO NOT</label>
             <select id="st-ai-not" class="st-select">
-              <option value="none">(No restriction)</option>
-              <option value="do_not_advance">Do not advance in open</option>
-              <option value="do_not_shoot_offscreen">Do not shoot off-screen</option>
-              <option value="do_not_leave_cover">Do not leave cover</option>
-              <option value="do_not_reload_exposed">Do not reload while exposed</option>
-              <option value="do_not_melee">Do not melee lunge</option>
+              <option value="none">NO Restriction</option>
+              <option value="do_not_advance">NOT Advance Open</option>
+              <option value="do_not_leave_cover">NOT Leave Cover</option>
+              <option value="do_not_reload_exposed">NOT Reload Open</option>
             </select>
           </div>
-          <div class="st-row">
-            <label>Physics/FX</label>
-            <select id="st-ai-fx" class="st-select">
-              <option value="none">Default Physics</option>
-              <option value="sprint_lean">Heavy Forward Sprint Lean</option>
-              <option value="stumble_back">Knockback / Stumble Check</option>
-              <option value="smoke_screen">Deploy Smoke Puff</option>
-              <option value="speed_boost">Move Speed +30%</option>
-              <option value="callout_shout">Shout Lithuanian Callout</option>
-            </select>
-          </div>
-          <button id="st-ai-add" class="st-btn primary">+ Add Behavior Rule</button>
+          <button id="st-ai-add" class="st-btn sm primary">+ Add AI Rule</button>
+          <div id="st-ai-list" style="display:flex;flex-direction:column;gap:4px;"></div>
         </div>
-        <div id="st-ai-list" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
     </div>
 
@@ -475,13 +657,12 @@ export function launchEngineStudio(): void {
         <div class="st-modal-head">
           <div class="st-row">
             <strong style="color:#f0b85a">Export TypeScript Code</strong>
-            <select id="st-exp-kind" class="st-select" style="width:180px">
+            <select id="st-exp-kind" class="st-select" style="width:170px">
               <option value="all">All (Complete Bundle)</option>
-              <option value="model">Model Overrides TS</option>
+              <option value="model">Model + Kitbash TS</option>
               <option value="anim">Animation Clip TS</option>
-              <option value="tex">Procedural Texture TS</option>
-              <option value="perks">Perks &amp; Physics TS</option>
-              <option value="ai">Behavior / AI Rules TS</option>
+              <option value="tex">Painted Texture TS</option>
+              <option value="perks">Perks &amp; AI Rules TS</option>
             </select>
           </div>
           <div class="st-row">
@@ -495,8 +676,17 @@ export function launchEngineStudio(): void {
   `;
   document.body.appendChild(app);
 
+  const toastEl = document.getElementById('st-toast')!;
+  let toastTimer = 0;
+  const showToast = (msg: string) => {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), 1800);
+  };
+
   // =========================================================================
-  // THREE.JS VIEWPORT SETUP
+  // CHROMEBOOK-SAFE THREE.JS VIEWPORT + LIVE FX POOL
   // =========================================================================
   const viewport = document.getElementById('st-viewport')!;
   const renderer = new THREE.WebGLRenderer({
@@ -508,41 +698,72 @@ export function launchEngineStudio(): void {
   renderer.setPixelRatio(1);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   viewport.appendChild(renderer.domElement);
-  renderer.domElement.addEventListener('webglcontextlost', (e) => {
-    e.preventDefault();
-  });
+  renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b1018);
+  scene.background = new THREE.Color(0x080e16);
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
-  const hemiLight = new THREE.HemisphereLight(0x8bb0d8, 0x1a222c, 0.9);
-  const dirLight = new THREE.DirectionalLight(0xfff0dc, 1.2);
+  const hemiLight = new THREE.HemisphereLight(0x4c6c94, 0x161e28, 0.7);
+  const dirLight = new THREE.DirectionalLight(0xa6c8ed, 1.1);
   dirLight.position.set(5, 9, 6);
-  const rimLight = new THREE.PointLight(0xffb454, 1.6, 18);
+  const rimLight = new THREE.PointLight(0xffb454, 2.0, 18);
   rimLight.position.set(-4, 3.5, -4);
   scene.add(hemiLight, dirLight, rimLight);
 
   const gridHelper = new THREE.GridHelper(12, 24, 0x3a4a62, 0x1c2533);
   scene.add(gridHelper);
   const floorDisk = new THREE.Mesh(
-    new THREE.CircleGeometry(3.2, 32),
-    new THREE.MeshPhongMaterial({ color: 0x181f28, specular: 0x3b4d63, shininess: 35 })
+    new THREE.CircleGeometry(3.4, 32),
+    new THREE.MeshPhongMaterial({ color: 0x151c24, specular: 0x455c75, shininess: 40 })
   );
   floorDisk.rotation.x = -Math.PI * 0.5;
   floorDisk.position.y = -0.005;
   scene.add(floorDisk);
 
-  // Orbit Camera Controls (custom lightweight, zero extra imports)
+  const studioFx = new FxPoolManager();
+  scene.add(studioFx.group);
+
+  // =========================================================================
+  // CUSTOM 3D GIZMO (ZERO EXTERNAL DEPENDENCIES, WORKS ON ALL THREE.JS VERSIONS)
+  // =========================================================================
+  const gizmoGroup = new THREE.Group();
+  gizmoGroup.visible = false;
+  gizmoGroup.renderOrder = 999;
+  scene.add(gizmoGroup);
+
+  const gizmoHandles: THREE.Mesh[] = [];
+  const makeAxisHandle = (axis: 'x' | 'y' | 'z', color: number) => {
+    const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.92 });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.65, 6), mat);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 8), mat);
+    tip.position.y = 0.38;
+    const holder = new THREE.Group();
+    shaft.position.y = 0.325;
+    shaft.userData.gizmoAxis = axis;
+    tip.userData.gizmoAxis = axis;
+    shaft.renderOrder = 999;
+    tip.renderOrder = 999;
+    holder.add(shaft, tip);
+    if (axis === 'x') holder.rotation.z = -Math.PI * 0.5;
+    else if (axis === 'z') holder.rotation.x = Math.PI * 0.5;
+    gizmoHandles.push(shaft, tip);
+    gizmoGroup.add(holder);
+  };
+  makeAxisHandle('x', 0xff4b4b);
+  makeAxisHandle('y', 0x4be86b);
+  makeAxisHandle('z', 0x4b9eff);
+
+  const selectionBox = new THREE.BoxHelper(new THREE.Object3D(), 0xf4c167);
+  selectionBox.visible = false;
+  scene.add(selectionBox);
+
+  // Orbit Camera
   let camTheta = 0.55;
   let camPhi = 1.15;
-  let camDist = 4.2;
+  let camDist = 3.9;
   const camTarget = new THREE.Vector3(0, 1.0, 0);
-  let dragMode: 'none' | 'orbit' | 'pan' = 'none';
-  let lastMx = 0;
-  let lastMy = 0;
-  let pointerDownX = 0;
-  let pointerDownY = 0;
+  let turntableOn = false;
 
   const updateCamera = () => {
     const sinPhi = Math.sin(camPhi);
@@ -568,7 +789,7 @@ export function launchEngineStudio(): void {
   updateCamera();
 
   // =========================================================================
-  // STATE
+  // CORE STUDIO STATE
   // =========================================================================
   const assetRoot = new THREE.Group();
   scene.add(assetRoot);
@@ -579,18 +800,29 @@ export function launchEngineStudio(): void {
   let joints: JointEntry[] = [];
   let selectedMesh: MeshEntry | null = null;
   let selectedJoint: JointEntry | null = null;
+  let gizmoMode: GizmoMode = 'translate';
+  let snapStep = 0.05;
+  let symmetryX = false;
   let wireframeOn = false;
+  let copiedMat: { color: number; emissive: number; usesLiveTex: boolean } | null = null;
+  let undoStack: UndoSnapshot[] = [];
+  let redoStack: UndoSnapshot[] = [];
 
-  // Animation state
+  // Animation
   let animMode: 'keyframe' | 'procedural' = 'keyframe';
   let animPlaying = false;
   let animTime = 0;
   let animDuration = 1.2;
+  let easeMode: EaseMode = 'smooth';
   let keyframes: KeyframeEntry[] = [];
   let procTime = 0;
   const procParams = { speed: 4.5, amp: 0.56, crouch: 0, lean: 0.12, recoil: 0, bob: 0.044 };
 
-  // Perks & AI Rules
+  // FX loop
+  let lastFxKind = 'muzzle';
+  let fxLoopAccum = 0;
+
+  // Perks & AI
   const perks: PerkDef[] = [];
   const behaviorRules: BehaviorRule[] = [];
 
@@ -616,11 +848,13 @@ export function launchEngineStudio(): void {
         if (kind === 'camo') {
           col = r2 < 0.28 ? '#3a4234' : r2 < 0.58 ? '#5c6649' : r2 < 0.82 ? '#787e5c' : '#2b2f28';
           if (r > 0.88) col = '#8c9272';
+        } else if (kind === 'urban_camo') {
+          col = r2 < 0.3 ? '#2c3238' : r2 < 0.62 ? '#4d565e' : r2 < 0.84 ? '#757e86' : '#1b1f24';
         } else if (kind === 'armor') {
-          const lum = 70 + Math.floor(r * 26);
-          col = `rgb(${lum},${lum + 6},${lum + 8})`;
-          if ((y === 1 || y === 30 || x === 1 || x === 30) && r > 0.25) col = '#2a3036';
-          if (r > 0.94) col = '#b8c4cc';
+          const lum = 72 + Math.floor(r * 24);
+          col = `rgb(${lum},${lum + 5},${lum + 7})`;
+          if ((y <= 1 || y >= 30 || x <= 1 || x >= 30) && r > 0.2) col = '#2a3036';
+          if (r > 0.94) col = '#c2cdd4';
         } else if (kind === 'wood') {
           const plank = Math.floor(y / 8);
           const lum = 108 + (plank % 2) * 14 + Math.floor(r * 18);
@@ -629,12 +863,24 @@ export function launchEngineStudio(): void {
           const lum = 88 + Math.floor(r * 34);
           col = `rgb(${lum},${lum + 2},${lum + 5})`;
           if (r2 < 0.14) col = '#3c434a';
+        } else if (kind === 'brick') {
+          const row = Math.floor(y / 6);
+          const shift = (row % 2) * 5;
+          const mortar = y % 6 === 0 || (x + shift) % 10 === 0;
+          col = mortar ? '#5c5852' : r > 0.5 ? '#7c4338' : '#6c382e';
+        } else if (kind === 'canvas') {
+          const lum = 112 + Math.floor(r * 24);
+          col = `rgb(${lum},${Math.floor(lum * 0.78)},${Math.floor(lum * 0.56)})`;
+        } else if (kind === 'caution') {
+          col = ((x + y) % 8 < 4) ? '#d6a424' : '#1c1f24';
+        } else if (kind === 'carbon') {
+          col = ((x + y) % 2 === 0) ? '#22262b' : '#32373e';
         } else if (kind === 'rust') {
           col = r2 < 0.35 ? '#6e3a24' : r2 < 0.7 ? '#4a4e52' : '#8c4c2a';
           if (r > 0.88) col = '#2c2f33';
         } else if (kind === 'blood') {
           const dist = Math.hypot(x - 16, y - 16) + r * 6;
-          col = dist < 11 ? '#2b0608' : dist < 16 ? '#4a0c10' : '#63686d';
+          col = dist < 11 ? '#2b0608' : dist < 16 ? '#4a0c10' : '#52575c';
         }
         paintCtx.fillStyle = col;
         paintCtx.fillRect(x, y, 1, 1);
@@ -644,22 +890,77 @@ export function launchEngineStudio(): void {
   };
   paintProceduralTexture('camo');
 
+  const ensureUniqueMat = (m: THREE.Mesh): THREE.MeshLambertMaterial => {
+    const cur = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshLambertMaterial;
+    if (!m.userData.studioClonedMat) {
+      const cloned = cur.clone();
+      m.material = cloned;
+      m.userData.studioClonedMat = true;
+      return cloned;
+    }
+    return cur;
+  };
+
+  const makeSnapshot = (entry: MeshEntry): UndoSnapshot => {
+    const mat = (Array.isArray(entry.mesh.material) ? entry.mesh.material[0] : entry.mesh.material) as THREE.MeshLambertMaterial;
+    return {
+      partName: entry.name,
+      pos: [entry.mesh.position.x, entry.mesh.position.y, entry.mesh.position.z],
+      rot: [entry.mesh.rotation.x, entry.mesh.rotation.y, entry.mesh.rotation.z],
+      scale: [entry.mesh.scale.x, entry.mesh.scale.y, entry.mesh.scale.z],
+      color: mat?.color ? mat.color.getHex() : 0xffffff,
+      emissive: mat?.emissive ? mat.emissive.getHex() : 0x000000,
+      visible: entry.mesh.visible
+    };
+  };
+
+  const pushUndo = (entry: MeshEntry | null) => {
+    if (!entry) return;
+    undoStack.push(makeSnapshot(entry));
+    if (undoStack.length > 40) undoStack.shift();
+    redoStack = [];
+  };
+
+  const applySnapshot = (snap: UndoSnapshot) => {
+    const found = meshes.find((m) => m.name === snap.partName);
+    if (!found) return;
+    found.mesh.position.set(...snap.pos);
+    found.mesh.rotation.set(...snap.rot);
+    found.mesh.scale.set(...snap.scale);
+    found.mesh.visible = snap.visible;
+    const mat = ensureUniqueMat(found.mesh);
+    if (mat.color) mat.color.setHex(snap.color);
+    if (mat.emissive) mat.emissive.setHex(snap.emissive);
+    selectMesh(found);
+  };
+
+  const doUndo = () => {
+    const snap = undoStack.pop();
+    if (!snap) return;
+    const cur = meshes.find((m) => m.name === snap.partName);
+    if (cur) redoStack.push(makeSnapshot(cur));
+    applySnapshot(snap);
+    showToast('Undo');
+  };
+
+  const doRedo = () => {
+    const snap = redoStack.pop();
+    if (!snap) return;
+    const cur = meshes.find((m) => m.name === snap.partName);
+    if (cur) undoStack.push(makeSnapshot(cur));
+    applySnapshot(snap);
+    showToast('Redo');
+  };
+
   // =========================================================================
-  // ASSET BUILDER (REAL ENGINE MODELS)
+  // ASSET BUILDER + LOAD SAVED OVERRIDES
   // =========================================================================
   const buildPropGroup = (kind: AssetId): THREE.Group => {
     const g = new THREE.Group();
     const texSet = getMaterialTextureSet();
     const addBox = (
-      name: string,
-      w: number,
-      h: number,
-      d: number,
-      x: number,
-      y: number,
-      z: number,
-      color: number,
-      map?: THREE.Texture
+      name: string, w: number, h: number, d: number,
+      x: number, y: number, z: number, color: number, map?: THREE.Texture
     ) => {
       const m = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, d),
@@ -679,9 +980,7 @@ export function launchEngineStudio(): void {
       const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10);
       wheelGeo.rotateX(Math.PI * 0.5);
       const wMat = new THREE.MeshLambertMaterial({ color: 0x1d2023 });
-      [
-        [1.15, 0.32, 0.84], [1.15, 0.32, -0.84], [-1.15, 0.32, 0.84], [-1.15, 0.32, -0.84]
-      ].forEach(([wx, wy, wz], idx) => {
+      [[1.15, 0.32, 0.84], [1.15, 0.32, -0.84], [-1.15, 0.32, 0.84], [-1.15, 0.32, -0.84]].forEach(([wx, wy, wz], idx) => {
         const w = new THREE.Mesh(wheelGeo, wMat);
         w.name = `Wheel_${idx}`;
         w.position.set(wx, wy, wz);
@@ -702,10 +1001,7 @@ export function launchEngineStudio(): void {
       addBox('RowMid', 1.88, 0.32, 0.6, 0, 0.49, 0, 0xa8946f, texSet.concrete);
       addBox('RowTop', 1.56, 0.28, 0.52, 0, 0.78, 0, 0xbca882, texSet.concrete);
     } else if (kind === 'prop_lamp') {
-      const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.08, 0.13, 4.2, 6),
-        new THREE.MeshLambertMaterial({ color: 0x2a3036 })
-      );
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.13, 4.2, 6), new THREE.MeshLambertMaterial({ color: 0x2a3036 }));
       pole.name = 'LampPole';
       pole.position.set(0, 2.1, 0);
       g.add(pole);
@@ -730,19 +1026,62 @@ export function launchEngineStudio(): void {
     return g;
   };
 
+  const registerCustomMesh = (
+    name: string,
+    prim: PrimKind,
+    parentJoint: JointEntry,
+    pos: [number, number, number],
+    rot: [number, number, number],
+    scale: [number, number, number],
+    colorHex: number,
+    emissiveHex = 0x000000,
+    usesLiveTex = false
+  ): MeshEntry => {
+    const geo = createPrimitiveGeometry(prim);
+    const mat = new THREE.MeshLambertMaterial({
+      color: usesLiveTex ? 0xffffff : colorHex,
+      emissive: emissiveHex,
+      map: usesLiveTex ? liveTexture : null,
+      flatShading: true
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    mesh.position.set(...pos);
+    mesh.rotation.set(...rot);
+    mesh.scale.set(...scale);
+    mesh.userData.studioClonedMat = true;
+    parentJoint.obj.add(mesh);
+
+    const entry: MeshEntry = {
+      id: meshes.length,
+      name,
+      mesh,
+      parentJointName: parentJoint.name,
+      isCustom: true,
+      primKind: prim,
+      basePos: new THREE.Vector3(0, 0, 0),
+      baseRot: new THREE.Euler(0, 0, 0),
+      baseScale: new THREE.Vector3(1, 1, 1),
+      baseColor: colorHex,
+      usesLiveTex
+    };
+    meshes.push(entry);
+    return entry;
+  };
+
   const loadAsset = (id: AssetId) => {
     currentAssetId = id;
     if (activeDisposable) {
       activeDisposable();
       activeDisposable = null;
     }
-    while (assetRoot.children.length > 0) {
-      assetRoot.remove(assetRoot.children[0]);
-    }
+    while (assetRoot.children.length > 0) assetRoot.remove(assetRoot.children[0]);
     meshes = [];
     joints = [];
     selectedMesh = null;
     selectedJoint = null;
+    undoStack = [];
+    redoStack = [];
     keyframes = [];
     animTime = 0;
 
@@ -751,7 +1090,6 @@ export function launchEngineStudio(): void {
       if (id === 'player_rifle') player.switchWeapon('rifle');
       assetRoot.add(player.root);
       activeDisposable = () => player.dispose();
-
       const pAny = player as unknown as Record<string, THREE.Object3D>;
       const jointKeys = [
         'pelvisGroup', 'torsoGroup', 'headGroup',
@@ -762,23 +1100,17 @@ export function launchEngineStudio(): void {
       for (const k of jointKeys) {
         const obj = pAny[k];
         if (obj && obj.isObject3D) {
-          joints.push({
-            name: k,
-            obj,
-            baseRot: obj.rotation.clone(),
-            basePos: obj.position.clone()
-          });
+          joints.push({ name: k, obj, baseRot: obj.rotation.clone(), basePos: obj.position.clone() });
         }
       }
       camTarget.set(0, 1.0, 0);
-      camDist = 3.8;
+      camDist = 3.6;
     } else if (id.startsWith('enemy_') || id.startsWith('boss_')) {
       let archetype: EnemyArchetype = 'trooper';
       let weapon: WeaponId = 'rifle';
       let armored = false;
       let bossKind: BossKind | undefined;
       let isSquadLeader = false;
-
       if (id === 'enemy_rusher') { archetype = 'rusher'; weapon = 'pistol'; }
       else if (id === 'enemy_shield') { archetype = 'shield'; weapon = 'pistol'; }
       else if (id === 'enemy_heavy') { archetype = 'heavy'; weapon = 'rifle'; armored = true; }
@@ -791,24 +1123,13 @@ export function launchEngineStudio(): void {
       else if (id === 'boss_budelis') { archetype = 'heavy'; weapon = 'rifle'; armored = true; bossKind = 'budelis'; }
 
       const spawn: EnemySpawn = {
-        x: 0,
-        z: 0,
-        yaw: 0,
-        armored,
-        archetype,
-        weapon,
-        subArea: 'plaza',
-        coverX: 0,
-        coverZ: 0,
-        hasCover: false,
-        bossKind,
-        isSquadLeader
+        x: 0, z: 0, yaw: 0, armored, archetype, weapon, subArea: 'plaza',
+        coverX: 0, coverZ: 0, hasCover: false, bossKind, isSquadLeader
       };
       const em = new EnemyManager([spawn]);
       const unit: EnemyUnit | undefined = em.enemies[0];
       assetRoot.add(em.group);
       activeDisposable = () => em.dispose();
-
       if (unit) {
         const uAny = unit as unknown as Record<string, THREE.Object3D | null>;
         const jointKeys = [
@@ -820,12 +1141,7 @@ export function launchEngineStudio(): void {
         for (const k of jointKeys) {
           const obj = uAny[k];
           if (obj && obj.isObject3D) {
-            joints.push({
-              name: k,
-              obj,
-              baseRot: obj.rotation.clone(),
-              basePos: obj.position.clone()
-            });
+            joints.push({ name: k, obj, baseRot: obj.rotation.clone(), basePos: obj.position.clone() });
           }
         }
       }
@@ -834,17 +1150,11 @@ export function launchEngineStudio(): void {
     } else {
       const prop = buildPropGroup(id);
       assetRoot.add(prop);
-      joints.push({
-        name: 'propRoot',
-        obj: prop,
-        baseRot: prop.rotation.clone(),
-        basePos: prop.position.clone()
-      });
+      joints.push({ name: 'propRoot', obj: prop, baseRot: prop.rotation.clone(), basePos: prop.position.clone() });
       camTarget.set(0, 1.1, 0);
-      camDist = id === 'prop_lamp' || id === 'prop_fountain' ? 6.8 : 5.2;
+      camDist = id === 'prop_lamp' || id === 'prop_fountain' ? 6.8 : 5.0;
     }
 
-    // Collect all visible meshes for selection & painting
     let mIdx = 0;
     assetRoot.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -859,10 +1169,13 @@ export function launchEngineStudio(): void {
           id: mIdx,
           name: mesh.name || `Part_${mIdx}`,
           mesh,
+          parentJointName: joints[0]?.name || 'root',
+          isCustom: false,
           basePos: mesh.position.clone(),
           baseRot: mesh.rotation.clone(),
           baseScale: mesh.scale.clone(),
-          baseColor: colorHex
+          baseColor: colorHex,
+          usesLiveTex: false
         });
         mIdx++;
       }
@@ -870,14 +1183,75 @@ export function launchEngineStudio(): void {
 
     if (meshes.length > 0) selectMesh(meshes[0]);
     if (joints.length > 0) selectJoint(joints[0]);
-
     generateProceduralClip('idle');
     renderTrees();
     updateCamera();
   };
 
   // =========================================================================
-  // UI BINDINGS & SELECTION
+  // SAVE & TEST IN GAME (LOCALSTORAGE)
+  // =========================================================================
+  const saveCurrentToLocalStorage = () => {
+    const parts: Record<string, SavedPartOverride> = {};
+    const customParts: SavedCustomPart[] = [];
+    for (const m of meshes) {
+      const mat = (Array.isArray(m.mesh.material) ? m.mesh.material[0] : m.mesh.material) as THREE.MeshLambertMaterial;
+      const col = mat?.color ? mat.color.getHex() : 0xffffff;
+      const emi = mat?.emissive ? mat.emissive.getHex() : 0x000000;
+      if (m.isCustom) {
+        customParts.push({
+          name: m.name,
+          parentJoint: m.parentJointName,
+          prim: m.primKind ?? 'box',
+          color: col,
+          emissive: emi,
+          pos: [m.mesh.position.x, m.mesh.position.y, m.mesh.position.z],
+          rot: [m.mesh.rotation.x, m.mesh.rotation.y, m.mesh.rotation.z],
+          scale: [m.mesh.scale.x, m.mesh.scale.y, m.mesh.scale.z],
+          usesLiveTex: m.usesLiveTex
+        });
+      } else {
+        parts[m.name] = {
+          color: col,
+          emissive: emi,
+          visible: m.mesh.visible,
+          scale: [m.mesh.scale.x, m.mesh.scale.y, m.mesh.scale.z],
+          pos: [m.mesh.position.x, m.mesh.position.y, m.mesh.position.z],
+          rot: [m.mesh.rotation.x, m.mesh.rotation.y, m.mesh.rotation.z],
+          usesLiveTex: m.usesLiveTex
+        };
+      }
+    }
+    const payload: SavedStudioAsset = {
+      assetId: currentAssetId,
+      textureDataUrl: paintCanvas.toDataURL('image/png'),
+      parts,
+      customParts
+    };
+    let store: Record<string, SavedStudioAsset> = {};
+    try {
+      const raw = localStorage.getItem(STUDIO_STORAGE_KEY);
+      if (raw) store = JSON.parse(raw);
+    } catch { /* ignore */ }
+    const key = currentAssetId.startsWith('player_') ? 'player' : currentAssetId;
+    store[key] = payload;
+    localStorage.setItem(STUDIO_STORAGE_KEY, JSON.stringify(store));
+  };
+
+  document.getElementById('st-btn-save-test')!.addEventListener('click', () => {
+    saveCurrentToLocalStorage();
+    showToast('Saved! Launching Game...');
+    setTimeout(() => window.location.reload(), 350);
+  });
+
+  document.getElementById('st-btn-clear-save')!.addEventListener('click', () => {
+    localStorage.removeItem(STUDIO_STORAGE_KEY);
+    showToast('Cleared Saved Overrides');
+    loadAsset(currentAssetId);
+  });
+
+  // =========================================================================
+  // UI TREES, SELECTION, GIZMO SYNC
   // =========================================================================
   const assetSelect = document.getElementById('st-asset-select') as HTMLSelectElement;
   for (const a of ASSET_LIST) {
@@ -890,16 +1264,20 @@ export function launchEngineStudio(): void {
 
   const meshTreeEl = document.getElementById('st-mesh-tree')!;
   const jointTreeEl = document.getElementById('st-joint-tree')!;
+  const meshSearchEl = document.getElementById('st-mesh-search') as HTMLInputElement;
+  meshSearchEl.addEventListener('input', () => renderTrees());
 
   const renderTrees = () => {
+    const q = meshSearchEl.value.trim().toLowerCase();
     document.getElementById('st-mesh-count')!.textContent = String(meshes.length);
     document.getElementById('st-joint-count')!.textContent = String(joints.length);
 
     meshTreeEl.innerHTML = '';
     for (const m of meshes) {
+      if (q && !m.name.toLowerCase().includes(q)) continue;
       const div = document.createElement('div');
       div.className = 'st-item' + (selectedMesh === m ? ' active' : '');
-      div.textContent = m.name;
+      div.innerHTML = `<span>${m.name}</span><span style="opacity:0.55;font-size:9px">${m.isCustom ? 'NEW' : ''}</span>`;
       div.onclick = () => selectMesh(m);
       meshTreeEl.appendChild(div);
     }
@@ -914,19 +1292,29 @@ export function launchEngineStudio(): void {
     }
   };
 
+  const syncGizmoToSelection = () => {
+    if (!selectedMesh) {
+      gizmoGroup.visible = false;
+      selectionBox.visible = false;
+      return;
+    }
+    const wp = new THREE.Vector3();
+    selectedMesh.mesh.getWorldPosition(wp);
+    gizmoGroup.position.copy(wp);
+    gizmoGroup.visible = true;
+    selectionBox.setFromObject(selectedMesh.mesh);
+    selectionBox.visible = true;
+  };
+
   const syncModelInputs = () => {
     if (!selectedMesh) return;
     const m = selectedMesh.mesh;
     document.getElementById('st-sel-name')!.textContent = selectedMesh.name;
     const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshLambertMaterial;
-    if (mat && mat.color) {
-      (document.getElementById('st-m-color') as HTMLInputElement).value = '#' + mat.color.getHexString();
-    }
-    if (mat && mat.emissive) {
-      (document.getElementById('st-m-emissive') as HTMLInputElement).value = '#' + mat.emissive.getHexString();
-    }
+    if (mat?.color) (document.getElementById('st-m-color') as HTMLInputElement).value = '#' + mat.color.getHexString();
+    if (mat?.emissive) (document.getElementById('st-m-emissive') as HTMLInputElement).value = '#' + mat.emissive.getHexString();
     (document.getElementById('st-m-vis') as HTMLInputElement).checked = m.visible;
-    (document.getElementById('st-m-flat') as HTMLInputElement).checked = Boolean(mat && mat.flatShading);
+    (document.getElementById('st-m-flat') as HTMLInputElement).checked = Boolean(mat?.flatShading);
 
     const setS = (id: string, vid: string, val: number) => {
       (document.getElementById(id) as HTMLInputElement).value = val.toFixed(2);
@@ -935,12 +1323,13 @@ export function launchEngineStudio(): void {
     setS('st-m-sx', 'st-v-sx', m.scale.x);
     setS('st-m-sy', 'st-v-sy', m.scale.y);
     setS('st-m-sz', 'st-v-sz', m.scale.z);
-    setS('st-m-px', 'st-v-px', m.position.x - selectedMesh.basePos.x);
-    setS('st-m-py', 'st-v-py', m.position.y - selectedMesh.basePos.y);
-    setS('st-m-pz', 'st-v-pz', m.position.z - selectedMesh.basePos.z);
-    setS('st-m-rx', 'st-v-rx', m.rotation.x - selectedMesh.baseRot.x);
-    setS('st-m-ry', 'st-v-ry', m.rotation.y - selectedMesh.baseRot.y);
-    setS('st-m-rz', 'st-v-rz', m.rotation.z - selectedMesh.baseRot.z);
+    setS('st-m-px', 'st-v-px', m.position.x);
+    setS('st-m-py', 'st-v-py', m.position.y);
+    setS('st-m-pz', 'st-v-pz', m.position.z);
+    setS('st-m-rx', 'st-v-rx', m.rotation.x);
+    setS('st-m-ry', 'st-v-ry', m.rotation.y);
+    setS('st-m-rz', 'st-v-rz', m.rotation.z);
+    syncGizmoToSelection();
   };
 
   const selectMesh = (entry: MeshEntry) => {
@@ -970,40 +1359,171 @@ export function launchEngineStudio(): void {
     renderTrees();
   };
 
-  // Model transform & color listeners
+  // Duplicate / Mirror / Delete
+  const duplicateSelected = (mirrorX = false) => {
+    if (!selectedMesh) return;
+    const parentJoint = joints.find((j) => j.name === selectedMesh!.parentJointName) || selectedJoint || joints[0];
+    if (!parentJoint) return;
+    const m = selectedMesh.mesh;
+    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshLambertMaterial;
+    const col = mat?.color ? mat.color.getHex() : 0x787e5c;
+    const emi = mat?.emissive ? mat.emissive.getHex() : 0x000000;
+    const pos: [number, number, number] = mirrorX
+      ? [-m.position.x, m.position.y, m.position.z]
+      : [m.position.x + 0.15, m.position.y, m.position.z];
+    const rot: [number, number, number] = mirrorX
+      ? [m.rotation.x, -m.rotation.y, -m.rotation.z]
+      : [m.rotation.x, m.rotation.y, m.rotation.z];
+    const created = registerCustomMesh(
+      `${selectedMesh.name}_${mirrorX ? 'Mir' : 'Copy'}_${meshes.length}`,
+      selectedMesh.primKind ?? 'box',
+      parentJoint,
+      pos,
+      rot,
+      [m.scale.x, m.scale.y, m.scale.z],
+      col,
+      emi,
+      selectedMesh.usesLiveTex
+    );
+    selectMesh(created);
+    showToast(mirrorX ? 'Mirrored X!' : 'Duplicated!');
+  };
+
+  const deleteSelected = () => {
+    if (!selectedMesh) return;
+    pushUndo(selectedMesh);
+    if (selectedMesh.isCustom) {
+      selectedMesh.mesh.parent?.remove(selectedMesh.mesh);
+      meshes = meshes.filter((x) => x !== selectedMesh);
+      selectedMesh = meshes[0] ?? null;
+      renderTrees();
+      syncModelInputs();
+      showToast('Deleted Custom Part');
+    } else {
+      selectedMesh.mesh.visible = false;
+      syncModelInputs();
+      showToast('Hidden Base Part (Ctrl+Z to restore)');
+    }
+  };
+
+  document.getElementById('st-btn-dup')!.addEventListener('click', () => duplicateSelected(false));
+  document.getElementById('st-btn-mir')!.addEventListener('click', () => duplicateSelected(true));
+  document.getElementById('st-btn-del')!.addEventListener('click', deleteSelected);
+  document.getElementById('st-btn-undo')!.addEventListener('click', doUndo);
+  document.getElementById('st-btn-redo')!.addEventListener('click', doRedo);
+
+  // Add Primitives & Kitbash Prefabs
+  document.querySelectorAll<HTMLButtonElement>('[data-add-prim]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const prim = btn.dataset.addPrim as PrimKind;
+      const pj = selectedJoint || joints[0];
+      if (!pj) return;
+      const entry = registerCustomMesh(
+        `${prim}_${meshes.length}`,
+        prim,
+        pj,
+        [0, 0.35, 0.25],
+        [0, 0, 0],
+        [0.25, 0.25, 0.25],
+        0x787e5c
+      );
+      selectMesh(entry);
+      showToast(`Added ${prim} to ${pj.name}`);
+    });
+  });
+
+  const kbGearEl = document.getElementById('st-kb-gear')!;
+  const kbWeaponEl = document.getElementById('st-kb-weapon')!;
+  const kbWorldEl = document.getElementById('st-kb-world')!;
+  for (const kb of KITBASH_PREFABS) {
+    const btn = document.createElement('button');
+    btn.className = 'st-btn sm';
+    btn.textContent = `+ ${kb.label}`;
+    btn.onclick = () => {
+      const pj = joints.find((j) => j.name === kb.jointHint) || selectedJoint || joints[0];
+      if (!pj) return;
+      const entry = registerCustomMesh(
+        `${kb.id}_${meshes.length}`,
+        kb.prim,
+        pj,
+        kb.pos,
+        [0, 0, 0],
+        kb.scale,
+        kb.color
+      );
+      if (symmetryX && Math.abs(kb.pos[0]) > 0.02) {
+        registerCustomMesh(
+          `${kb.id}_Mir_${meshes.length}`,
+          kb.prim,
+          pj,
+          [-kb.pos[0], kb.pos[1], kb.pos[2]],
+          [0, 0, 0],
+          kb.scale,
+          kb.color
+        );
+      }
+      selectMesh(entry);
+      showToast(`Attached ${kb.label} -> ${pj.name}`);
+    };
+    if (kb.cat === 'gear') kbGearEl.appendChild(btn);
+    else if (kb.cat === 'weapon') kbWeaponEl.appendChild(btn);
+    else kbWorldEl.appendChild(btn);
+  }
+
+  // 1-Click Material Presets
+  const matPresetsEl = document.getElementById('st-mat-presets')!;
+  for (const mp of MATERIAL_PRESETS) {
+    const btn = document.createElement('button');
+    btn.className = 'st-btn sm';
+    btn.textContent = mp.label;
+    btn.onclick = () => {
+      if (!selectedMesh) return;
+      pushUndo(selectedMesh);
+      const mat = ensureUniqueMat(selectedMesh.mesh);
+      if (mp.texKind) {
+        paintProceduralTexture(mp.texKind);
+        mat.map = liveTexture;
+        selectedMesh.usesLiveTex = true;
+      } else {
+        mat.map = null;
+        selectedMesh.usesLiveTex = false;
+      }
+      mat.color.setHex(mp.color);
+      if (mat.emissive) mat.emissive.setHex(mp.emissive ?? 0x000000);
+      mat.flatShading = mp.flat ?? true;
+      mat.needsUpdate = true;
+      syncModelInputs();
+      showToast(`Applied ${mp.label}`);
+    };
+    matPresetsEl.appendChild(btn);
+  }
+
+  // Model sliders & Copy/Paste Material
   const bindModelSlider = (id: string, vid: string, fn: (v: number) => void) => {
     const el = document.getElementById(id) as HTMLInputElement;
+    el.addEventListener('pointerdown', () => pushUndo(selectedMesh));
     el.addEventListener('input', () => {
       const v = parseFloat(el.value);
       document.getElementById(vid)!.textContent = v.toFixed(2);
-      if (selectedMesh) fn(v);
+      if (selectedMesh) {
+        fn(v);
+        syncGizmoToSelection();
+      }
     });
   };
   bindModelSlider('st-m-sx', 'st-v-sx', (v) => { selectedMesh!.mesh.scale.x = v; });
   bindModelSlider('st-m-sy', 'st-v-sy', (v) => { selectedMesh!.mesh.scale.y = v; });
   bindModelSlider('st-m-sz', 'st-v-sz', (v) => { selectedMesh!.mesh.scale.z = v; });
-  bindModelSlider('st-m-px', 'st-v-px', (v) => { selectedMesh!.mesh.position.x = selectedMesh!.basePos.x + v; });
-  bindModelSlider('st-m-py', 'st-v-py', (v) => { selectedMesh!.mesh.position.y = selectedMesh!.basePos.y + v; });
-  bindModelSlider('st-m-pz', 'st-v-pz', (v) => { selectedMesh!.mesh.position.z = selectedMesh!.basePos.z + v; });
-  bindModelSlider('st-m-rx', 'st-v-rx', (v) => { selectedMesh!.mesh.rotation.x = selectedMesh!.baseRot.x + v; });
-  bindModelSlider('st-m-ry', 'st-v-ry', (v) => { selectedMesh!.mesh.rotation.y = selectedMesh!.baseRot.y + v; });
-  bindModelSlider('st-m-rz', 'st-v-rz', (v) => { selectedMesh!.mesh.rotation.z = selectedMesh!.baseRot.z + v; });
-
-  const ensureUniqueMat = (m: THREE.Mesh): THREE.MeshLambertMaterial => {
-    const cur = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshLambertMaterial;
-    if (!m.userData.studioClonedMat) {
-      const cloned = cur.clone();
-      m.material = cloned;
-      m.userData.studioClonedMat = true;
-      return cloned;
-    }
-    return cur;
-  };
+  bindModelSlider('st-m-px', 'st-v-px', (v) => { selectedMesh!.mesh.position.x = v; });
+  bindModelSlider('st-m-py', 'st-v-py', (v) => { selectedMesh!.mesh.position.y = v; });
+  bindModelSlider('st-m-pz', 'st-v-pz', (v) => { selectedMesh!.mesh.position.z = v; });
+  bindModelSlider('st-m-rx', 'st-v-rx', (v) => { selectedMesh!.mesh.rotation.x = v; });
+  bindModelSlider('st-m-ry', 'st-v-ry', (v) => { selectedMesh!.mesh.rotation.y = v; });
+  bindModelSlider('st-m-rz', 'st-v-rz', (v) => { selectedMesh!.mesh.rotation.z = v; });
 
   (document.getElementById('st-m-color') as HTMLInputElement).addEventListener('input', (ev) => {
     if (!selectedMesh) return;
-    const mat = ensureUniqueMat(selectedMesh.mesh);
-    mat.color.set((ev.target as HTMLInputElement).value);
+    ensureUniqueMat(selectedMesh.mesh).color.set((ev.target as HTMLInputElement).value);
   });
   (document.getElementById('st-m-emissive') as HTMLInputElement).addEventListener('input', (ev) => {
     if (!selectedMesh) return;
@@ -1021,7 +1541,78 @@ export function launchEngineStudio(): void {
     mat.needsUpdate = true;
   });
 
-  // Procedural Model Randomizer
+  document.getElementById('st-mat-copy')!.addEventListener('click', () => {
+    if (!selectedMesh) return;
+    const mat = (Array.isArray(selectedMesh.mesh.material) ? selectedMesh.mesh.material[0] : selectedMesh.mesh.material) as THREE.MeshLambertMaterial;
+    copiedMat = {
+      color: mat?.color ? mat.color.getHex() : 0xffffff,
+      emissive: mat?.emissive ? mat.emissive.getHex() : 0x000000,
+      usesLiveTex: selectedMesh.usesLiveTex
+    };
+    showToast('Material Copied');
+  });
+  document.getElementById('st-mat-paste')!.addEventListener('click', () => {
+    if (!selectedMesh || !copiedMat) return;
+    pushUndo(selectedMesh);
+    const mat = ensureUniqueMat(selectedMesh.mesh);
+    mat.color.setHex(copiedMat.color);
+    if (mat.emissive) mat.emissive.setHex(copiedMat.emissive);
+    mat.map = copiedMat.usesLiveTex ? liveTexture : null;
+    selectedMesh.usesLiveTex = copiedMat.usesLiveTex;
+    mat.needsUpdate = true;
+    syncModelInputs();
+    showToast('Material Pasted');
+  });
+
+  // Top bar toggles
+  const setGizmoMode = (mode: GizmoMode) => {
+    gizmoMode = mode;
+    document.getElementById('st-gz-w')!.classList.toggle('active', mode === 'translate');
+    document.getElementById('st-gz-e')!.classList.toggle('active', mode === 'rotate');
+    document.getElementById('st-gz-r')!.classList.toggle('active', mode === 'scale');
+  };
+  document.getElementById('st-gz-w')!.addEventListener('click', () => setGizmoMode('translate'));
+  document.getElementById('st-gz-e')!.addEventListener('click', () => setGizmoMode('rotate'));
+  document.getElementById('st-gz-r')!.addEventListener('click', () => setGizmoMode('scale'));
+
+  const snapBtn = document.getElementById('st-btn-snap')!;
+  snapBtn.addEventListener('click', () => {
+    snapStep = snapStep === 0.05 ? 0.1 : snapStep === 0.1 ? 0 : 0.05;
+    snapBtn.textContent = snapStep > 0 ? `Snap: ${snapStep}` : 'Snap: OFF';
+    snapBtn.classList.toggle('active', snapStep > 0);
+  });
+
+  const symBtn = document.getElementById('st-btn-sym')!;
+  symBtn.addEventListener('click', () => {
+    symmetryX = !symmetryX;
+    symBtn.classList.toggle('active', symmetryX);
+  });
+
+  const spinBtn = document.getElementById('st-btn-spin')!;
+  spinBtn.addEventListener('click', () => {
+    turntableOn = !turntableOn;
+    spinBtn.classList.toggle('active', turntableOn);
+  });
+
+  document.getElementById('st-btn-wire')!.addEventListener('click', (ev) => {
+    wireframeOn = !wireframeOn;
+    (ev.target as HTMLElement).classList.toggle('active', wireframeOn);
+    for (const m of meshes) ensureUniqueMat(m.mesh).wireframe = wireframeOn;
+  });
+
+  // Camera Presets (including Exact In-Game Top-Down Camera!)
+  document.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = btn.dataset.cam!;
+      if (c === 'game') { camTheta = 0; camPhi = 0.7; camDist = 9.5; camTarget.set(0, 0.8, 0); }
+      else if (c === 'front') { camTheta = 0; camPhi = 1.35; camDist = 3.5; camTarget.set(0, 1.0, 0); }
+      else if (c === 'side') { camTheta = Math.PI * 0.5; camPhi = 1.35; camDist = 3.5; camTarget.set(0, 1.0, 0); }
+      else if (c === 'back') { camTheta = Math.PI; camPhi = 1.35; camDist = 3.5; camTarget.set(0, 1.0, 0); }
+      else if (c === 'head') { camTheta = 0.45; camPhi = 1.25; camDist = 1.85; camTarget.set(0, 1.45, 0.1); }
+      updateCamera();
+    });
+  });
+
   document.getElementById('st-btn-proc-model')!.addEventListener('click', () => {
     const palettes = [
       [0x4f5646, 0x787e5c, 0x2d3236, 0xa19476],
@@ -1031,250 +1622,13 @@ export function launchEngineStudio(): void {
     ];
     const pal = palettes[Math.floor(Math.random() * palettes.length)];
     for (let i = 0; i < meshes.length; i++) {
-      const m = meshes[i];
-      if (m.name.toLowerCase().includes('shadow')) continue;
-      const mat = ensureUniqueMat(m.mesh);
-      mat.color.setHex(pal[i % pal.length]);
-      const sc = 0.88 + Math.random() * 0.28;
-      m.mesh.scale.set(m.baseScale.x * sc, m.baseScale.y * (0.92 + Math.random() * 0.18), m.baseScale.z * sc);
+      if (meshes[i].name.toLowerCase().includes('shadow')) continue;
+      ensureUniqueMat(meshes[i].mesh).color.setHex(pal[i % pal.length]);
     }
     syncModelInputs();
+    showToast('Randomized Palette');
   });
-
   document.getElementById('st-btn-reset-model')!.addEventListener('click', () => loadAsset(currentAssetId));
-
-  // =========================================================================
-  // ANIMATION SYSTEM (KEYFRAME + PROCEDURAL SLIDERS + AUTO-GENERATOR)
-  // =========================================================================
-  const captureCurrentJointPoses = (): Record<string, JointPose> => {
-    const poses: Record<string, JointPose> = {};
-    for (const j of joints) {
-      poses[j.name] = {
-        rx: j.obj.rotation.x - j.baseRot.x,
-        ry: j.obj.rotation.y - j.baseRot.y,
-        rz: j.obj.rotation.z - j.baseRot.z,
-        py: j.obj.position.y - j.basePos.y,
-        pz: j.obj.position.z - j.basePos.z
-      };
-    }
-    return poses;
-  };
-
-  const applyJointPoses = (poses: Record<string, JointPose>) => {
-    for (const j of joints) {
-      const p = poses[j.name];
-      if (!p) continue;
-      j.obj.rotation.set(j.baseRot.x + p.rx, j.baseRot.y + p.ry, j.baseRot.z + p.rz);
-      j.obj.position.set(j.basePos.x, j.basePos.y + p.py, j.basePos.z + p.pz);
-    }
-    syncJointInputs();
-  };
-
-  const sampleKeyframesAt = (t: number) => {
-    if (keyframes.length === 0) return;
-    const sorted = keyframes.slice().sort((a, b) => a.time - b.time);
-    if (sorted.length === 1 || t <= sorted[0].time) {
-      applyJointPoses(sorted[0].poses);
-      return;
-    }
-    if (t >= sorted[sorted.length - 1].time) {
-      applyJointPoses(sorted[sorted.length - 1].poses);
-      return;
-    }
-    let a = sorted[0];
-    let b = sorted[sorted.length - 1];
-    for (let i = 0; i < sorted.length - 1; i++) {
-      if (t >= sorted[i].time && t <= sorted[i + 1].time) {
-        a = sorted[i];
-        b = sorted[i + 1];
-        break;
-      }
-    }
-    const span = Math.max(0.0001, b.time - a.time);
-    const u = (t - a.time) / span;
-    const smooth = u * u * (3 - 2 * u);
-    const blended: Record<string, JointPose> = {};
-    for (const j of joints) {
-      const pa = a.poses[j.name] ?? { rx: 0, ry: 0, rz: 0, py: 0, pz: 0 };
-      const pb = b.poses[j.name] ?? { rx: 0, ry: 0, rz: 0, py: 0, pz: 0 };
-      blended[j.name] = {
-        rx: lerp(pa.rx, pb.rx, smooth),
-        ry: lerp(pa.ry, pb.ry, smooth),
-        rz: lerp(pa.rz, pb.rz, smooth),
-        py: lerp(pa.py, pb.py, smooth),
-        pz: lerp(pa.pz, pb.pz, smooth)
-      };
-    }
-    applyJointPoses(blended);
-  };
-
-  const renderKeyframeList = () => {
-    const listEl = document.getElementById('st-kf-list')!;
-    listEl.innerHTML = '';
-    keyframes.sort((a, b) => a.time - b.time);
-    for (const kf of keyframes) {
-      const chip = document.createElement('div');
-      chip.className = 'st-kf-chip' + (Math.abs(kf.time - animTime) < 0.03 ? ' active' : '');
-      chip.textContent = `${kf.time.toFixed(2)}s`;
-      chip.onclick = () => {
-        animPlaying = false;
-        document.getElementById('st-kf-play')!.textContent = 'Play';
-        animTime = kf.time;
-        (document.getElementById('st-kf-scrub') as HTMLInputElement).value = animTime.toFixed(2);
-        document.getElementById('st-time-val')!.textContent = `${animTime.toFixed(2)}s / ${animDuration.toFixed(2)}s`;
-        sampleKeyframesAt(animTime);
-        renderKeyframeList();
-      };
-      listEl.appendChild(chip);
-    }
-  };
-
-  const generateProceduralClip = (preset: string) => {
-    keyframes = [];
-    const dur = preset === 'recoil' ? 0.5 : preset === 'run' ? 0.8 : 1.2;
-    animDuration = dur;
-    (document.getElementById('st-kf-dur') as HTMLInputElement).value = dur.toFixed(1);
-    (document.getElementById('st-kf-scrub') as HTMLInputElement).max = dur.toFixed(2);
-    document.getElementById('st-v-dur')!.textContent = `${dur.toFixed(1)}s`;
-
-    const makeFrame = (t: number, fn: (name: string) => Partial<JointPose>): KeyframeEntry => {
-      const poses: Record<string, JointPose> = {};
-      for (const j of joints) {
-        const p = fn(j.name);
-        poses[j.name] = {
-          rx: p.rx ?? 0,
-          ry: p.ry ?? 0,
-          rz: p.rz ?? 0,
-          py: p.py ?? 0,
-          pz: p.pz ?? 0
-        };
-      }
-      return { time: Number(t.toFixed(2)), poses };
-    };
-
-    if (preset === 'idle') {
-      keyframes.push(
-        makeFrame(0, (n) => (n === 'torsoGroup' ? { py: 0, rx: 0.04 } : n === 'leftHipPivot' ? { rx: -0.14 } : n === 'rightHipPivot' ? { rx: 0.14 } : n.includes('Knee') ? { rx: 0.18 } : {})),
-        makeFrame(dur * 0.5, (n) => (n === 'torsoGroup' ? { py: 0.03, rx: 0.02 } : n === 'leftHipPivot' ? { rx: -0.14 } : n === 'rightHipPivot' ? { rx: 0.14 } : n.includes('Knee') ? { rx: 0.18 } : {})),
-        makeFrame(dur, (n) => (n === 'torsoGroup' ? { py: 0, rx: 0.04 } : n === 'leftHipPivot' ? { rx: -0.14 } : n === 'rightHipPivot' ? { rx: 0.14 } : n.includes('Knee') ? { rx: 0.18 } : {}))
-      );
-    } else if (preset === 'run') {
-      keyframes.push(
-        makeFrame(0, (n) => (n === 'leftHipPivot' ? { rx: -0.62 } : n === 'leftKneePivot' ? { rx: 0.35 } : n === 'rightHipPivot' ? { rx: 0.58 } : n === 'rightKneePivot' ? { rx: 0.72 } : n === 'torsoGroup' ? { rx: 0.18, py: 0.04 } : {})),
-        makeFrame(dur * 0.5, (n) => (n === 'leftHipPivot' ? { rx: 0.58 } : n === 'leftKneePivot' ? { rx: 0.72 } : n === 'rightHipPivot' ? { rx: -0.62 } : n === 'rightKneePivot' ? { rx: 0.35 } : n === 'torsoGroup' ? { rx: 0.18, py: 0.04 } : {})),
-        makeFrame(dur, (n) => (n === 'leftHipPivot' ? { rx: -0.62 } : n === 'leftKneePivot' ? { rx: 0.35 } : n === 'rightHipPivot' ? { rx: 0.58 } : n === 'rightKneePivot' ? { rx: 0.72 } : n === 'torsoGroup' ? { rx: 0.18, py: 0.04 } : {}))
-      );
-    } else if (preset === 'recoil') {
-      keyframes.push(
-        makeFrame(0, () => ({})),
-        makeFrame(dur * 0.25, (n) => (n === 'torsoGroup' ? { rx: -0.16, ry: -0.18, py: -0.03 } : n.includes('rightShoulder') || n.includes('rightArm') ? { pz: -0.16, rx: -0.12 } : {})),
-        makeFrame(dur, () => ({}))
-      );
-    } else if (preset === 'reload') {
-      keyframes.push(
-        makeFrame(0, () => ({})),
-        makeFrame(dur * 0.35, (n) => (n === 'torsoGroup' ? { rx: 0.22, ry: 0.15 } : n.includes('leftShoulder') || n.includes('leftArm') ? { rx: -0.4, ry: -0.45 } : n.includes('rightShoulder') || n.includes('rightArm') ? { rx: 0.45 } : {})),
-        makeFrame(dur * 0.7, (n) => (n === 'torsoGroup' ? { rx: 0.16, ry: 0.08 } : n.includes('leftShoulder') || n.includes('leftArm') ? { rx: -0.75, ry: -0.25 } : {})),
-        makeFrame(dur, () => ({}))
-      );
-    } else if (preset === 'stagger') {
-      keyframes.push(
-        makeFrame(0, () => ({})),
-        makeFrame(dur * 0.3, (n) => (n === 'torsoGroup' ? { rx: 0.45, ry: 0.52, py: -0.1 } : n === 'headGroup' ? { rx: 0.3, ry: -0.35 } : {})),
-        makeFrame(dur, () => ({}))
-      );
-    } else {
-      const seed = Math.random() * 10;
-      keyframes.push(
-        makeFrame(0, () => ({})),
-        makeFrame(dur * 0.5, (n) => ({
-          rx: Math.sin(seed + n.length) * 0.55,
-          ry: Math.cos(seed + n.length * 2) * 0.45,
-          rz: Math.sin(seed * 2 + n.length) * 0.25
-        })),
-        makeFrame(dur, () => ({}))
-      );
-    }
-
-    animTime = 0;
-    sampleKeyframesAt(0);
-    renderKeyframeList();
-  };
-
-  // Joint manual pose sliders
-  const bindJointSlider = (id: string, vid: string, fn: (v: number) => void) => {
-    const el = document.getElementById(id) as HTMLInputElement;
-    el.addEventListener('input', () => {
-      const v = parseFloat(el.value);
-      document.getElementById(vid)!.textContent = v.toFixed(2);
-      if (selectedJoint) fn(v);
-    });
-  };
-  bindJointSlider('st-j-rx', 'st-v-jrx', (v) => { selectedJoint!.obj.rotation.x = selectedJoint!.baseRot.x + v; });
-  bindJointSlider('st-j-ry', 'st-v-jry', (v) => { selectedJoint!.obj.rotation.y = selectedJoint!.baseRot.y + v; });
-  bindJointSlider('st-j-rz', 'st-v-jrz', (v) => { selectedJoint!.obj.rotation.z = selectedJoint!.baseRot.z + v; });
-  bindJointSlider('st-j-py', 'st-v-jpy', (v) => { selectedJoint!.obj.position.y = selectedJoint!.basePos.y + v; });
-  bindJointSlider('st-j-pz', 'st-v-jpz', (v) => { selectedJoint!.obj.position.z = selectedJoint!.basePos.z + v; });
-
-  document.getElementById('st-kf-play')!.addEventListener('click', (ev) => {
-    animPlaying = !animPlaying;
-    (ev.target as HTMLButtonElement).textContent = animPlaying ? 'Pause' : 'Play';
-  });
-  (document.getElementById('st-kf-scrub') as HTMLInputElement).addEventListener('input', (ev) => {
-    animTime = parseFloat((ev.target as HTMLInputElement).value);
-    document.getElementById('st-time-val')!.textContent = `${animTime.toFixed(2)}s / ${animDuration.toFixed(2)}s`;
-    sampleKeyframesAt(animTime);
-  });
-  (document.getElementById('st-kf-dur') as HTMLInputElement).addEventListener('input', (ev) => {
-    animDuration = parseFloat((ev.target as HTMLInputElement).value);
-    document.getElementById('st-v-dur')!.textContent = `${animDuration.toFixed(1)}s`;
-    (document.getElementById('st-kf-scrub') as HTMLInputElement).max = animDuration.toFixed(2);
-  });
-  document.getElementById('st-kf-add')!.addEventListener('click', () => {
-    const poses = captureCurrentJointPoses();
-    const existing = keyframes.find((k) => Math.abs(k.time - animTime) < 0.03);
-    if (existing) existing.poses = poses;
-    else keyframes.push({ time: Number(animTime.toFixed(2)), poses });
-    renderKeyframeList();
-  });
-  document.getElementById('st-kf-del')!.addEventListener('click', () => {
-    keyframes = keyframes.filter((k) => Math.abs(k.time - animTime) >= 0.03);
-    renderKeyframeList();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-gen-anim]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      generateProceduralClip(btn.dataset.genAnim!);
-      animPlaying = true;
-      document.getElementById('st-kf-play')!.textContent = 'Pause';
-    });
-  });
-
-  // Procedural Animation Sliders toggle
-  const setAnimMode = (mode: 'keyframe' | 'procedural') => {
-    animMode = mode;
-    document.getElementById('st-anim-kf-box')!.style.display = mode === 'keyframe' ? 'flex' : 'none';
-    document.getElementById('st-anim-proc-box')!.style.display = mode === 'procedural' ? 'flex' : 'none';
-    document.getElementById('st-mode-kf')!.classList.toggle('primary', mode === 'keyframe');
-    document.getElementById('st-mode-proc')!.classList.toggle('primary', mode === 'procedural');
-  };
-  document.getElementById('st-mode-kf')!.addEventListener('click', () => setAnimMode('keyframe'));
-  document.getElementById('st-mode-proc')!.addEventListener('click', () => setAnimMode('procedural'));
-
-  const bindProc = (id: string, vid: string, key: keyof typeof procParams) => {
-    const el = document.getElementById(id) as HTMLInputElement;
-    el.addEventListener('input', () => {
-      const v = parseFloat(el.value);
-      procParams[key] = v;
-      document.getElementById(vid)!.textContent = v.toFixed(key === 'bob' ? 3 : 2);
-    });
-  };
-  bindProc('st-p-spd', 'st-v-pspd', 'speed');
-  bindProc('st-p-amp', 'st-v-pamp', 'amp');
-  bindProc('st-p-crouch', 'st-v-pcrouch', 'crouch');
-  bindProc('st-p-lean', 'st-v-plean', 'lean');
-  bindProc('st-p-rec', 'st-v-prec', 'recoil');
-  bindProc('st-p-bob', 'st-v-pbob', 'bob');
 
   // =========================================================================
   // LIVE PIXEL PAINTER
@@ -1305,38 +1659,368 @@ export function launchEngineStudio(): void {
   window.addEventListener('pointerup', () => { isPainting = false; });
   paintCanvas.addEventListener('pointermove', (ev) => { if (isPainting) paintAtEvent(ev); });
 
-  const applyTextureToMesh = (m: THREE.Mesh) => {
-    const mat = ensureUniqueMat(m);
+  document.getElementById('st-tex-fill')!.addEventListener('click', () => {
+    paintCtx.fillStyle = pColorEl.value;
+    paintCtx.fillRect(0, 0, 32, 32);
+    liveTexture.needsUpdate = true;
+  });
+
+  document.getElementById('st-tex-weather')!.addEventListener('click', () => {
+    for (let i = 0; i < 65; i++) {
+      const x = Math.floor(Math.random() * 32);
+      const y = Math.floor(Math.random() * 32);
+      paintCtx.fillStyle = Math.random() < 0.6 ? 'rgba(20,16,12,0.35)' : 'rgba(200,210,218,0.28)';
+      paintCtx.fillRect(x, y, Math.random() < 0.3 ? 2 : 1, 1);
+    }
+    liveTexture.needsUpdate = true;
+    showToast('Added Dirt & Scratches');
+  });
+
+  const applyTextureToEntry = (entry: MeshEntry) => {
+    const mat = ensureUniqueMat(entry.mesh);
     mat.map = liveTexture;
     mat.color.setHex(0xffffff);
     mat.needsUpdate = true;
+    entry.usesLiveTex = true;
   };
   document.getElementById('st-tex-apply')!.addEventListener('click', () => {
-    if (selectedMesh) applyTextureToMesh(selectedMesh.mesh);
-  });
-  document.getElementById('st-tex-apply-all')!.addEventListener('click', () => {
-    for (const m of meshes) {
-      if (!m.name.toLowerCase().includes('shadow')) applyTextureToMesh(m.mesh);
+    if (selectedMesh) {
+      applyTextureToEntry(selectedMesh);
+      showToast('Applied Texture to Part');
     }
   });
-  document.querySelectorAll<HTMLButtonElement>('[data-gen-tex]').forEach((btn) => {
-    btn.addEventListener('click', () => paintProceduralTexture(btn.dataset.genTex!));
+  document.getElementById('st-tex-apply-all')!.addEventListener('click', () => {
+    for (const m of meshes) if (!m.name.toLowerCase().includes('shadow')) applyTextureToEntry(m);
+    showToast('Applied Texture to All Parts');
   });
 
   // =========================================================================
-  // PERKS & PHYSICS MODIFIERS
+  // ANIMATION SYSTEM (12 CLIPS + EASING + MIRROR + PROCEDURAL SLIDERS)
+  // =========================================================================
+  const captureCurrentJointPoses = (): Record<string, JointPose> => {
+    const poses: Record<string, JointPose> = {};
+    for (const j of joints) {
+      poses[j.name] = {
+        rx: j.obj.rotation.x - j.baseRot.x,
+        ry: j.obj.rotation.y - j.baseRot.y,
+        rz: j.obj.rotation.z - j.baseRot.z,
+        py: j.obj.position.y - j.basePos.y,
+        pz: j.obj.position.z - j.basePos.z
+      };
+    }
+    return poses;
+  };
+
+  const applyJointPoses = (poses: Record<string, JointPose>) => {
+    for (const j of joints) {
+      const p = poses[j.name];
+      if (!p) continue;
+      j.obj.rotation.set(j.baseRot.x + p.rx, j.baseRot.y + p.ry, j.baseRot.z + p.rz);
+      j.obj.position.set(j.basePos.x, j.basePos.y + p.py, j.basePos.z + p.pz);
+    }
+    syncJointInputs();
+    syncGizmoToSelection();
+  };
+
+  const sampleKeyframesAt = (t: number) => {
+    if (keyframes.length === 0) return;
+    const sorted = keyframes.slice().sort((a, b) => a.time - b.time);
+    if (sorted.length === 1 || t <= sorted[0].time) { applyJointPoses(sorted[0].poses); return; }
+    if (t >= sorted[sorted.length - 1].time) { applyJointPoses(sorted[sorted.length - 1].poses); return; }
+    let a = sorted[0];
+    let b = sorted[sorted.length - 1];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (t >= sorted[i].time && t <= sorted[i + 1].time) { a = sorted[i]; b = sorted[i + 1]; break; }
+    }
+    const u = applyEase((t - a.time) / Math.max(0.0001, b.time - a.time), easeMode);
+    const blended: Record<string, JointPose> = {};
+    for (const j of joints) {
+      const pa = a.poses[j.name] ?? { rx: 0, ry: 0, rz: 0, py: 0, pz: 0 };
+      const pb = b.poses[j.name] ?? { rx: 0, ry: 0, rz: 0, py: 0, pz: 0 };
+      blended[j.name] = {
+        rx: lerp(pa.rx, pb.rx, u),
+        ry: lerp(pa.ry, pb.ry, u),
+        rz: lerp(pa.rz, pb.rz, u),
+        py: lerp(pa.py, pb.py, u),
+        pz: lerp(pa.pz, pb.pz, u)
+      };
+    }
+    applyJointPoses(blended);
+  };
+
+  const renderKeyframeList = () => {
+    const listEl = document.getElementById('st-kf-list')!;
+    listEl.innerHTML = '';
+    keyframes.sort((a, b) => a.time - b.time);
+    for (const kf of keyframes) {
+      const chip = document.createElement('div');
+      chip.className = 'st-kf-chip' + (Math.abs(kf.time - animTime) < 0.03 ? ' active' : '');
+      chip.textContent = `${kf.time.toFixed(2)}s`;
+      chip.onclick = () => {
+        animPlaying = false;
+        document.getElementById('st-kf-play')!.textContent = 'Play';
+        animTime = kf.time;
+        (document.getElementById('st-kf-scrub') as HTMLInputElement).value = animTime.toFixed(2);
+        document.getElementById('st-time-val')!.textContent = `${animTime.toFixed(2)}s / ${animDuration.toFixed(2)}s`;
+        sampleKeyframesAt(animTime);
+        renderKeyframeList();
+      };
+      listEl.appendChild(chip);
+    }
+  };
+
+  const generateProceduralClip = (preset: string) => {
+    keyframes = [];
+    const dur = preset === 'recoil' || preset === 'pump' ? 0.5 : preset === 'run' || preset === 'sprint' ? 0.7 : 1.2;
+    animDuration = dur;
+    (document.getElementById('st-kf-dur') as HTMLInputElement).value = dur.toFixed(1);
+    (document.getElementById('st-kf-scrub') as HTMLInputElement).max = dur.toFixed(2);
+    document.getElementById('st-v-dur')!.textContent = `${dur.toFixed(1)}s`;
+
+    const mk = (t: number, fn: (n: string) => Partial<JointPose>): KeyframeEntry => {
+      const poses: Record<string, JointPose> = {};
+      for (const j of joints) {
+        const p = fn(j.name);
+        poses[j.name] = { rx: p.rx ?? 0, ry: p.ry ?? 0, rz: p.rz ?? 0, py: p.py ?? 0, pz: p.pz ?? 0 };
+      }
+      return { time: Number(t.toFixed(2)), poses };
+    };
+
+    if (preset === 'idle') {
+      keyframes.push(
+        mk(0, (n) => (n === 'torsoGroup' ? { py: 0, rx: 0.05 } : n === 'leftHipPivot' ? { rx: -0.18 } : n === 'rightHipPivot' ? { rx: 0.16 } : n.includes('Knee') ? { rx: 0.22 } : {})),
+        mk(dur * 0.5, (n) => (n === 'torsoGroup' ? { py: 0.03, rx: 0.02 } : n === 'leftHipPivot' ? { rx: -0.18 } : n === 'rightHipPivot' ? { rx: 0.16 } : n.includes('Knee') ? { rx: 0.22 } : {})),
+        mk(dur, (n) => (n === 'torsoGroup' ? { py: 0, rx: 0.05 } : n === 'leftHipPivot' ? { rx: -0.18 } : n === 'rightHipPivot' ? { rx: 0.16 } : n.includes('Knee') ? { rx: 0.22 } : {}))
+      );
+    } else if (preset === 'run' || preset === 'sprint') {
+      const lean = preset === 'sprint' ? 0.34 : 0.16;
+      const amp = preset === 'sprint' ? 0.78 : 0.58;
+      keyframes.push(
+        mk(0, (n) => (n === 'leftHipPivot' ? { rx: -amp } : n === 'leftKneePivot' ? { rx: 0.35 } : n === 'rightHipPivot' ? { rx: amp } : n === 'rightKneePivot' ? { rx: 0.85 } : n === 'torsoGroup' ? { rx: lean, py: 0.05 } : {})),
+        mk(dur * 0.5, (n) => (n === 'leftHipPivot' ? { rx: amp } : n === 'leftKneePivot' ? { rx: 0.85 } : n === 'rightHipPivot' ? { rx: -amp } : n === 'rightKneePivot' ? { rx: 0.35 } : n === 'torsoGroup' ? { rx: lean, py: 0.05 } : {})),
+        mk(dur, (n) => (n === 'leftHipPivot' ? { rx: -amp } : n === 'leftKneePivot' ? { rx: 0.35 } : n === 'rightHipPivot' ? { rx: amp } : n === 'rightKneePivot' ? { rx: 0.85 } : n === 'torsoGroup' ? { rx: lean, py: 0.05 } : {}))
+      );
+    } else if (preset === 'crouch') {
+      keyframes.push(
+        mk(0, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: -0.24, rx: 0.28 } : n === 'leftHipPivot' ? { rx: -0.85 } : n === 'rightHipPivot' ? { rx: -0.35 } : n.includes('Knee') ? { rx: 1.15 } : {})),
+        mk(dur * 0.5, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: -0.22, rx: 0.28 } : n === 'leftHipPivot' ? { rx: -0.35 } : n === 'rightHipPivot' ? { rx: -0.85 } : n.includes('Knee') ? { rx: 1.15 } : {})),
+        mk(dur, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: -0.24, rx: 0.28 } : n === 'leftHipPivot' ? { rx: -0.85 } : n === 'rightHipPivot' ? { rx: -0.35 } : n.includes('Knee') ? { rx: 1.15 } : {}))
+      );
+    } else if (preset === 'recoil') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.2, (n) => (n === 'torsoGroup' ? { rx: -0.18, ry: -0.22, py: -0.04 } : n.includes('rightShoulder') || n.includes('rightArm') ? { pz: -0.18, rx: -0.14 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'pump') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.45, (n) => (n.includes('leftShoulder') || n.includes('leftArm') ? { pz: -0.18, rx: 0.15 } : n === 'torsoGroup' ? { ry: 0.08 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'reload') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.35, (n) => (n === 'torsoGroup' ? { rx: 0.22, ry: 0.15 } : n.includes('leftShoulder') || n.includes('leftArm') ? { rx: -0.4, ry: -0.45 } : n.includes('rightShoulder') || n.includes('rightArm') ? { rx: 0.45 } : {})),
+        mk(dur * 0.7, (n) => (n === 'torsoGroup' ? { rx: 0.16, ry: 0.08 } : n.includes('leftShoulder') || n.includes('leftArm') ? { rx: -0.75, ry: -0.25 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'vault') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.45, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: 0.45, rx: 0.42 } : n.includes('Hip') ? { rx: -1.1 } : n.includes('Knee') ? { rx: 1.35 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'slash') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.3, (n) => (n === 'torsoGroup' ? { ry: -0.65, rx: 0.2 } : n.includes('rightShoulder') || n.includes('rightArm') ? { rx: -1.5 } : {})),
+        mk(dur * 0.65, (n) => (n === 'torsoGroup' ? { ry: 0.72, rx: 0.38 } : n.includes('rightShoulder') || n.includes('rightArm') ? { rx: 0.55, pz: 0.16 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'stagger') {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.28, (n) => (n === 'torsoGroup' ? { rx: 0.45, ry: 0.58, py: -0.1 } : n === 'headGroup' ? { rx: 0.35, ry: -0.4 } : {})),
+        mk(dur, () => ({}))
+      );
+    } else if (preset === 'limp') {
+      keyframes.push(
+        mk(0, (n) => (n === 'leftHipPivot' ? { rx: -0.2 } : n === 'rightHipPivot' ? { rx: 0.45 } : n === 'torsoGroup' ? { rz: 0.16, py: -0.06 } : {})),
+        mk(dur * 0.5, (n) => (n === 'leftHipPivot' ? { rx: 0.15 } : n === 'rightHipPivot' ? { rx: -0.45 } : n === 'torsoGroup' ? { rz: -0.04, py: 0.02 } : {})),
+        mk(dur, (n) => (n === 'leftHipPivot' ? { rx: -0.2 } : n === 'rightHipPivot' ? { rx: 0.45 } : n === 'torsoGroup' ? { rz: 0.16, py: -0.06 } : {}))
+      );
+    } else {
+      keyframes.push(
+        mk(0, () => ({})),
+        mk(dur * 0.5, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: -0.45, rx: 0.9 } : n.includes('Knee') ? { rx: 1.4 } : {})),
+        mk(dur, (n) => (n === 'pelvisGroup' || n === 'torsoGroup' ? { py: -0.58, rx: 1.45, rz: 0.35 } : n.includes('Hip') ? { rx: -0.4 } : {}))
+      );
+    }
+
+    animTime = 0;
+    sampleKeyframesAt(0);
+    renderKeyframeList();
+  };
+
+  const bindJointSlider = (id: string, vid: string, fn: (v: number) => void) => {
+    const el = document.getElementById(id) as HTMLInputElement;
+    el.addEventListener('input', () => {
+      const v = parseFloat(el.value);
+      document.getElementById(vid)!.textContent = v.toFixed(2);
+      if (selectedJoint) { fn(v); syncGizmoToSelection(); }
+    });
+  };
+  bindJointSlider('st-j-rx', 'st-v-jrx', (v) => { selectedJoint!.obj.rotation.x = selectedJoint!.baseRot.x + v; });
+  bindJointSlider('st-j-ry', 'st-v-jry', (v) => { selectedJoint!.obj.rotation.y = selectedJoint!.baseRot.y + v; });
+  bindJointSlider('st-j-rz', 'st-v-jrz', (v) => { selectedJoint!.obj.rotation.z = selectedJoint!.baseRot.z + v; });
+  bindJointSlider('st-j-py', 'st-v-jpy', (v) => { selectedJoint!.obj.position.y = selectedJoint!.basePos.y + v; });
+  bindJointSlider('st-j-pz', 'st-v-jpz', (v) => { selectedJoint!.obj.position.z = selectedJoint!.basePos.z + v; });
+
+  document.getElementById('st-kf-play')!.addEventListener('click', (ev) => {
+    animPlaying = !animPlaying;
+    (ev.target as HTMLButtonElement).textContent = animPlaying ? 'Pause' : 'Play';
+  });
+  (document.getElementById('st-kf-scrub') as HTMLInputElement).addEventListener('input', (ev) => {
+    animTime = parseFloat((ev.target as HTMLInputElement).value);
+    document.getElementById('st-time-val')!.textContent = `${animTime.toFixed(2)}s / ${animDuration.toFixed(2)}s`;
+    sampleKeyframesAt(animTime);
+  });
+  (document.getElementById('st-kf-dur') as HTMLInputElement).addEventListener('input', (ev) => {
+    animDuration = parseFloat((ev.target as HTMLInputElement).value);
+    document.getElementById('st-v-dur')!.textContent = `${animDuration.toFixed(1)}s`;
+    (document.getElementById('st-kf-scrub') as HTMLInputElement).max = animDuration.toFixed(2);
+  });
+  (document.getElementById('st-kf-ease') as HTMLSelectElement).addEventListener('change', (ev) => {
+    easeMode = (ev.target as HTMLSelectElement).value as EaseMode;
+  });
+  document.getElementById('st-kf-add')!.addEventListener('click', () => {
+    const poses = captureCurrentJointPoses();
+    const existing = keyframes.find((k) => Math.abs(k.time - animTime) < 0.03);
+    if (existing) existing.poses = poses;
+    else keyframes.push({ time: Number(animTime.toFixed(2)), poses });
+    renderKeyframeList();
+    showToast(`Keyframe Saved @ ${animTime.toFixed(2)}s`);
+  });
+  document.getElementById('st-kf-mirror')!.addEventListener('click', () => {
+    const p = captureCurrentJointPoses();
+    const swapped: Record<string, JointPose> = { ...p };
+    const pairs = [
+      ['leftHipPivot', 'rightHipPivot'], ['leftKneePivot', 'rightKneePivot'],
+      ['leftShoulderPivot', 'rightShoulderPivot'], ['leftArmGroup', 'rightArmGroup'],
+      ['leftElbowPivot', 'rightElbowPivot']
+    ];
+    for (const [l, r] of pairs) {
+      if (p[l] && p[r]) { swapped[l] = { ...p[r] }; swapped[r] = { ...p[l] }; }
+    }
+    applyJointPoses(swapped);
+    showToast('Mirrored Pose L <-> R');
+  });
+  document.getElementById('st-kf-del')!.addEventListener('click', () => {
+    keyframes = keyframes.filter((k) => Math.abs(k.time - animTime) >= 0.03);
+    renderKeyframeList();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-gen-anim]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      generateProceduralClip(btn.dataset.genAnim!);
+      animPlaying = true;
+      document.getElementById('st-kf-play')!.textContent = 'Pause';
+    });
+  });
+
+  const setAnimMode = (mode: 'keyframe' | 'procedural') => {
+    animMode = mode;
+    document.getElementById('st-anim-kf-box')!.style.display = mode === 'keyframe' ? 'flex' : 'none';
+    document.getElementById('st-anim-proc-box')!.style.display = mode === 'procedural' ? 'flex' : 'none';
+    document.getElementById('st-mode-kf')!.classList.toggle('primary', mode === 'keyframe');
+    document.getElementById('st-mode-proc')!.classList.toggle('primary', mode === 'procedural');
+  };
+  document.getElementById('st-mode-kf')!.addEventListener('click', () => setAnimMode('keyframe'));
+  document.getElementById('st-mode-proc')!.addEventListener('click', () => setAnimMode('procedural'));
+
+  const bindProc = (id: string, vid: string, key: keyof typeof procParams) => {
+    const el = document.getElementById(id) as HTMLInputElement;
+    el.addEventListener('input', () => {
+      const v = parseFloat(el.value);
+      procParams[key] = v;
+      document.getElementById(vid)!.textContent = v.toFixed(key === 'bob' ? 3 : 2);
+    });
+  };
+  bindProc('st-p-spd', 'st-v-pspd', 'speed');
+  bindProc('st-p-amp', 'st-v-pamp', 'amp');
+  bindProc('st-p-crouch', 'st-v-pcrouch', 'crouch');
+  bindProc('st-p-lean', 'st-v-plean', 'lean');
+  bindProc('st-p-rec', 'st-v-prec', 'recoil');
+  bindProc('st-p-bob', 'st-v-pbob', 'bob');
+
+  // =========================================================================
+  // LIVE FX SANDBOX
+  // =========================================================================
+  const triggerStudioFx = (kind: string) => {
+    lastFxKind = kind;
+    const p = new THREE.Vector3(0, 1.1, 0.4);
+    if (selectedMesh) selectedMesh.mesh.getWorldPosition(p);
+    if (kind === 'muzzle') {
+      studioFx.triggerPointLight(p.x, p.y, p.z + 0.35, 0xffc468, 9.0, 0.08);
+      studioFx.spawnShellCasing(p.x - 0.15, p.y, p.z, -1, 0, 0, 1, 'rifle');
+      studioFx.spawnSmoke(p.x, p.y, p.z + 0.35, 0, 0.4, 2.0, 0.25, 0xc4cbd0, 0.55, 1.1);
+      studioFx.spawnTracer(p.x, p.y, p.z + 0.35, p.x, p.y, p.z + 6.5, 0xffe8a6);
+    } else if (kind === 'steam') {
+      for (let i = 0; i < 4; i++) {
+        studioFx.spawnSmoke(p.x + (Math.random() - 0.5) * 0.2, p.y, p.z + 0.3, -0.5, 0.9, 0.3, 0.18, 0xd2dce2, 1.1, 1.1);
+      }
+    } else if (kind === 'ricochet') {
+      studioFx.spawnChipBurst(p.x, p.y, p.z, 0.7, 0.7, 12, 0xffe494, 1.6);
+      studioFx.spawnTracer(p.x, p.y, p.z, p.x + 3.5, p.y + 0.4, p.z + 2.5, 0xffd27a);
+    } else if (kind === 'concrete') {
+      studioFx.spawnConcreteImpact(p.x, p.y, p.z, 0, 1);
+    } else if (kind === 'wood') {
+      studioFx.spawnChipBurst(p.x, p.y, p.z, 0, 1, 10, 0x9e7c54, 1.1);
+      studioFx.spawnShardBurst(p.x, p.y, p.z, 0, 1, 12, 0x8f6b45, 1.1);
+    } else if (kind === 'glass') {
+      studioFx.spawnShardBurst(p.x, p.y, p.z, 0, 1, 16, 0xdcf3fc, 0.95);
+    } else if (kind === 'blood') {
+      studioFx.spawnBloodSplatter(p.x, p.y, p.z, 0, -1, 1.4);
+    } else if (kind === 'fire') {
+      for (let i = 0; i < 6; i++) {
+        studioFx.spawnFlame(p.x + (Math.random() - 0.5) * 0.5, p.y, p.z + (Math.random() - 0.5) * 0.5, 0, 1.8, 0, 0.5, 0xff8a24, 0.45);
+      }
+      studioFx.spawnSmoke(p.x, p.y + 0.3, p.z, 0, 1.4, 0, 0.5, 0x222528, 1.4, 1.3);
+    } else if (kind === 'explosion') {
+      studioFx.spawnGrenadeExplosion(p.x, p.z, 3.6);
+    } else if (kind === 'shockwave') {
+      studioFx.spawnBlastRing(p.x, p.z, 3.2, 0x7be0e8, 0.55);
+    }
+  };
+  document.querySelectorAll<HTMLButtonElement>('[data-fx]').forEach((btn) => {
+    btn.addEventListener('click', () => triggerStudioFx(btn.dataset.fx!));
+  });
+  document.getElementById('st-fx-clear')!.addEventListener('click', () => studioFx.clearPersistentClutter());
+
+  const bindLight = (id: string, vid: string, fn: (v: number) => void) => {
+    const el = document.getElementById(id) as HTMLInputElement;
+    el.addEventListener('input', () => {
+      const v = parseFloat(el.value);
+      document.getElementById(vid)!.textContent = v.toFixed(1);
+      fn(v);
+    });
+  };
+  bindLight('st-l-dir', 'st-v-ldir', (v) => { dirLight.intensity = v; });
+  bindLight('st-l-hemi', 'st-v-lhemi', (v) => { hemiLight.intensity = v; });
+  bindLight('st-l-rim', 'st-v-lrim', (v) => { rimLight.intensity = v; });
+  (document.getElementById('st-l-rimcol') as HTMLInputElement).addEventListener('input', (ev) => {
+    rimLight.color.set((ev.target as HTMLInputElement).value);
+  });
+
+  // =========================================================================
+  // PERKS & AI RULES
   // =========================================================================
   const bindVal = (id: string, vid: string, suffix = '') => {
     const el = document.getElementById(id) as HTMLInputElement;
-    el.addEventListener('input', () => {
-      document.getElementById(vid)!.textContent = el.value + suffix;
-    });
+    el.addEventListener('input', () => { document.getElementById(vid)!.textContent = el.value + suffix; });
   };
   bindVal('st-pk-dmg', 'st-v-pkdmg');
   bindVal('st-pk-kb', 'st-v-pkkb');
-  bindVal('st-pk-spr', 'st-v-pkspr');
-  bindVal('st-pk-rel', 'st-v-pkrel');
-  bindVal('st-pk-spd', 'st-v-pkspd');
   bindVal('st-pk-rag', 'st-v-pkrag');
   bindVal('st-pk-pen', 'st-v-pkpen');
   bindVal('st-pk-ric', 'st-v-pkric', '%');
@@ -1347,42 +2031,23 @@ export function launchEngineStudio(): void {
     for (const pk of perks) {
       const card = document.createElement('div');
       card.className = 'st-card';
-      card.innerHTML = `
-        <div class="st-row" style="justify-content:space-between">
-          <strong style="color:#f4c167">${pk.name}</strong>
-          <span style="font-size:10px;color:#8fa3bd">${pk.target.toUpperCase()} · ${pk.trigger}</span>
-        </div>
-        <div style="font-size:10px;color:#b8c7d9">
-          DMG x${pk.damageMul} · KB x${pk.knockbackMul} · SPR x${pk.spreadMul} · REL x${pk.reloadMul} · SPD x${pk.moveSpeedMul} · RAG x${pk.ragdollForceMul} · PEN ${pk.penetration} · RIC ${pk.ricochetChance}%
-        </div>
-      `;
-      const del = document.createElement('button');
-      del.className = 'st-btn sm danger';
-      del.textContent = 'Remove';
-      del.style.alignSelf = 'flex-end';
-      del.onclick = () => {
-        const idx = perks.indexOf(pk);
-        if (idx >= 0) perks.splice(idx, 1);
-        renderPerks();
-      };
-      card.appendChild(del);
+      card.innerHTML = `<div class="st-row" style="justify-content:space-between"><strong style="color:#f4c167">${pk.name}</strong><span style="font-size:10px;color:#8fa3bd">${pk.target} · ${pk.trigger}</span></div><div style="font-size:10px;color:#b8c7d9">DMG x${pk.damageMul} · KB x${pk.knockbackMul} · RAG x${pk.ragdollForceMul} · PEN ${pk.penetration} · RIC ${pk.ricochetChance}%</div>`;
       el.appendChild(card);
     }
   };
-
   document.getElementById('st-perk-add')!.addEventListener('click', () => {
     const name = (document.getElementById('st-pk-name') as HTMLInputElement).value.trim() || 'Custom Perk';
     perks.push({
-      id: name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + (perks.length + 1),
+      id: `pk_${perks.length + 1}`,
       name,
       target: (document.getElementById('st-pk-target') as HTMLSelectElement).value as 'player' | 'enemy',
       trigger: (document.getElementById('st-pk-trig') as HTMLSelectElement).value,
       damageMul: parseFloat((document.getElementById('st-pk-dmg') as HTMLInputElement).value),
+      spreadMul: 0.9,
       knockbackMul: parseFloat((document.getElementById('st-pk-kb') as HTMLInputElement).value),
-      spreadMul: parseFloat((document.getElementById('st-pk-spr') as HTMLInputElement).value),
-      reloadMul: parseFloat((document.getElementById('st-pk-rel') as HTMLInputElement).value),
+      reloadMul: 0.85,
       fireIntervalMul: 1.0,
-      moveSpeedMul: parseFloat((document.getElementById('st-pk-spd') as HTMLInputElement).value),
+      moveSpeedMul: 1.05,
       ragdollForceMul: parseFloat((document.getElementById('st-pk-rag') as HTMLInputElement).value),
       penetration: parseInt((document.getElementById('st-pk-pen') as HTMLInputElement).value, 10),
       ricochetChance: parseInt((document.getElementById('st-pk-ric') as HTMLInputElement).value, 10),
@@ -1390,112 +2055,56 @@ export function launchEngineStudio(): void {
     });
     renderPerks();
   });
-
   document.getElementById('st-perk-gen')!.addEventListener('click', () => {
-    const prefixes = ['Švino', 'Geležinis', 'Taktinis', 'Šešėlio', 'Rotušės', 'Kinetinis'];
-    const nouns = ['Smūgis', 'Rikošetas', 'Šturmas', 'Šarvas', 'Impulsas', 'Kalibras'];
-    const trigs = ['always', 'on_hit', 'on_kill', 'on_dash', 'on_reload', 'low_hp'];
-    const name = `${prefixes[Math.floor(Math.random() * prefixes.length)]} ${nouns[Math.floor(Math.random() * nouns.length)]}`;
+    const pre = ['Švino', 'Geležinis', 'Taktinis', 'Šešėlio', 'Rotušės', 'Kinetinis'];
+    const noun = ['Smūgis', 'Rikošetas', 'Šturmas', 'Šarvas', 'Impulsas'];
     perks.push({
       id: `proc_${Date.now().toString(36)}`,
-      name,
+      name: `${pre[Math.floor(Math.random() * pre.length)]} ${noun[Math.floor(Math.random() * noun.length)]}`,
       target: Math.random() < 0.7 ? 'player' : 'enemy',
-      trigger: trigs[Math.floor(Math.random() * trigs.length)],
-      damageMul: Number((0.9 + Math.random() * 0.9).toFixed(2)),
-      knockbackMul: Number((0.8 + Math.random() * 1.8).toFixed(2)),
-      spreadMul: Number((0.55 + Math.random() * 0.75).toFixed(2)),
-      reloadMul: Number((0.65 + Math.random() * 0.55).toFixed(2)),
-      fireIntervalMul: Number((0.75 + Math.random() * 0.45).toFixed(2)),
-      moveSpeedMul: Number((0.9 + Math.random() * 0.45).toFixed(2)),
-      ragdollForceMul: Number((1.0 + Math.random() * 1.8).toFixed(2)),
+      trigger: ['always', 'on_hit', 'on_kill', 'on_dash', 'low_hp'][Math.floor(Math.random() * 5)],
+      damageMul: Number((0.95 + Math.random() * 0.85).toFixed(2)),
+      spreadMul: 0.85,
+      knockbackMul: Number((1.0 + Math.random() * 1.6).toFixed(2)),
+      reloadMul: 0.85,
+      fireIntervalMul: 0.9,
+      moveSpeedMul: 1.1,
+      ragdollForceMul: Number((1.2 + Math.random() * 1.6).toFixed(2)),
       penetration: Math.floor(Math.random() * 3),
-      ricochetChance: Math.floor(Math.random() * 10) * 10,
-      staggerSec: Number((0.2 + Math.random() * 0.45).toFixed(2))
+      ricochetChance: Math.floor(Math.random() * 8) * 10,
+      staggerSec: 0.35
     });
     renderPerks();
   });
 
-  // =========================================================================
-  // BEHAVIOR / AI RULE MAPPER
-  // =========================================================================
   const renderBehaviorRules = () => {
     const el = document.getElementById('st-ai-list')!;
     el.innerHTML = '';
     for (const r of behaviorRules) {
       const card = document.createElement('div');
       card.className = 'st-card';
-      card.innerHTML = `
-        <div class="st-row" style="justify-content:space-between">
-          <strong style="color:#7bd4ff">[${r.target.toUpperCase()}] IF ${r.condition}</strong>
-          <span style="font-size:10px;color:#8fa3bd">P${r.priority}</span>
-        </div>
-        <div style="font-size:10px;color:#cbd7e6">
-          ${r.subCondition !== 'always' ? `AND <b>${r.subCondition}</b> -> ` : '-> '}
-          DO <b style="color:#f4c167">${r.action}</b>
-          ${r.restriction !== 'none' ? ` · <span style="color:#f08282">${r.restriction}</span>` : ''}
-          ${r.physicsEffect !== 'none' ? ` · FX: ${r.physicsEffect}` : ''}
-        </div>
-      `;
-      const del = document.createElement('button');
-      del.className = 'st-btn sm danger';
-      del.textContent = 'Remove';
-      del.style.alignSelf = 'flex-end';
-      del.onclick = () => {
-        const idx = behaviorRules.indexOf(r);
-        if (idx >= 0) behaviorRules.splice(idx, 1);
-        renderBehaviorRules();
-      };
-      card.appendChild(del);
+      card.innerHTML = `<strong style="color:#7bd4ff;font-size:10px">[${r.target.toUpperCase()}] IF ${r.condition} -> ${r.action}</strong><div style="font-size:10px;color:#b8c7d9">${r.restriction !== 'none' ? `FORBID: ${r.restriction}` : 'No restriction'}</div>`;
       el.appendChild(card);
     }
   };
-
   document.getElementById('st-ai-add')!.addEventListener('click', () => {
     behaviorRules.push({
       id: `rule_${behaviorRules.length + 1}`,
       target: (document.getElementById('st-ai-target') as HTMLSelectElement).value as 'enemy' | 'player',
       condition: (document.getElementById('st-ai-cond') as HTMLSelectElement).value,
-      subCondition: (document.getElementById('st-ai-sub') as HTMLSelectElement).value,
+      subCondition: 'always',
       action: (document.getElementById('st-ai-act') as HTMLSelectElement).value,
       restriction: (document.getElementById('st-ai-not') as HTMLSelectElement).value,
-      physicsEffect: (document.getElementById('st-ai-fx') as HTMLSelectElement).value,
+      physicsEffect: 'none',
       priority: behaviorRules.length + 1
     });
     renderBehaviorRules();
   });
-
   document.getElementById('st-ai-gen')!.addEventListener('click', () => {
     behaviorRules.push(
-      {
-        id: `rule_${Date.now()}_1`,
-        target: 'enemy',
-        condition: 'player_reloading',
-        subCondition: 'has_los',
-        action: 'rush_flank',
-        restriction: 'do_not_shoot_offscreen',
-        physicsEffect: 'sprint_lean',
-        priority: 1
-      },
-      {
-        id: `rule_${Date.now()}_2`,
-        target: 'enemy',
-        condition: 'grenade_nearby',
-        subCondition: 'always',
-        action: 'dive_evade',
-        restriction: 'do_not_reload_exposed',
-        physicsEffect: 'callout_shout',
-        priority: 2
-      },
-      {
-        id: `rule_${Date.now()}_3`,
-        target: 'enemy',
-        condition: 'hp_below_35',
-        subCondition: 'has_cover_near',
-        action: 'retreat_cover',
-        restriction: 'do_not_advance',
-        physicsEffect: 'smoke_screen',
-        priority: 3
-      }
+      { id: 'r1', target: 'enemy', condition: 'player_reloading', subCondition: 'always', action: 'rush_flank', restriction: 'none', physicsEffect: 'sprint_lean', priority: 1 },
+      { id: 'r2', target: 'enemy', condition: 'grenade_nearby', subCondition: 'always', action: 'dive_evade', restriction: 'do_not_reload_exposed', physicsEffect: 'callout_shout', priority: 2 },
+      { id: 'r3', target: 'enemy', condition: 'hp_below_35', subCondition: 'always', action: 'retreat_cover', restriction: 'do_not_advance', physicsEffect: 'smoke_screen', priority: 3 }
     );
     renderBehaviorRules();
   });
@@ -1505,63 +2114,39 @@ export function launchEngineStudio(): void {
   // =========================================================================
   const buildExportTS = (kind: string): string => {
     const blocks: string[] = [];
-
     if (kind === 'all' || kind === 'model') {
       const partLines = meshes.map((m) => {
         const mat = (Array.isArray(m.mesh.material) ? m.mesh.material[0] : m.mesh.material) as THREE.MeshLambertMaterial;
-        const hex = mat && mat.color ? '0x' + mat.color.getHexString() : '0xffffff';
-        return `  '${m.name}': { color: ${hex}, scale: [${m.mesh.scale.x.toFixed(2)}, ${m.mesh.scale.y.toFixed(2)}, ${m.mesh.scale.z.toFixed(2)}], offset: [${(m.mesh.position.x - m.basePos.x).toFixed(2)}, ${(m.mesh.position.y - m.basePos.y).toFixed(2)}, ${(m.mesh.position.z - m.basePos.z).toFixed(2)}] },`;
+        const hex = mat?.color ? '0x' + mat.color.getHexString() : '0xffffff';
+        return `  '${m.name}': { custom: ${m.isCustom}, parent: '${m.parentJointName}', color: ${hex}, pos: [${m.mesh.position.x.toFixed(2)}, ${m.mesh.position.y.toFixed(2)}, ${m.mesh.position.z.toFixed(2)}], rot: [${m.mesh.rotation.x.toFixed(2)}, ${m.mesh.rotation.y.toFixed(2)}, ${m.mesh.rotation.z.toFixed(2)}], scale: [${m.mesh.scale.x.toFixed(2)}, ${m.mesh.scale.y.toFixed(2)}, ${m.mesh.scale.z.toFixed(2)}] },`;
       });
-      blocks.push(`// === MODEL OVERRIDES (${currentAssetId}) ===\nexport const STUDIO_MODEL_OVERRIDES = {\n${partLines.join('\n')}\n};`);
+      blocks.push(`// === MODEL & KITBASH OVERRIDES (${currentAssetId}) ===\nexport const STUDIO_MODEL_OVERRIDES = {\n${partLines.join('\n')}\n};`);
     }
-
     if (kind === 'all' || kind === 'anim') {
-      const kfJson = JSON.stringify({ duration: animDuration, keyframes }, null, 2);
-      blocks.push(`// === ANIMATION CLIP (${currentAssetId}) ===\nexport const STUDIO_ANIM_CLIP = ${kfJson} as const;`);
+      blocks.push(`// === ANIMATION CLIP (${currentAssetId}, ease: ${easeMode}) ===\nexport const STUDIO_ANIM_CLIP = ${JSON.stringify({ duration: animDuration, easeMode, keyframes }, null, 2)} as const;`);
     }
-
     if (kind === 'all' || kind === 'tex') {
-      const dataUrl = paintCanvas.toDataURL('image/png');
-      blocks.push(`// === PAINTED 32x32 PIXEL TEXTURE ===\nexport function createStudioTexture(): THREE.Texture {\n  const img = new Image();\n  img.src = '${dataUrl}';\n  const tex = new THREE.Texture(img);\n  tex.magFilter = THREE.NearestFilter;\n  tex.minFilter = THREE.NearestFilter;\n  tex.generateMipmaps = false;\n  tex.colorSpace = THREE.SRGBColorSpace;\n  img.onload = () => { tex.needsUpdate = true; };\n  return tex;\n}`);
+      blocks.push(`// === PAINTED 32x32 TEXTURE ===\nexport const STUDIO_TEXTURE_URL = '${paintCanvas.toDataURL('image/png')}';`);
     }
-
     if (kind === 'all' || kind === 'perks') {
-      blocks.push(`// === PERKS & PHYSICS MODIFIERS ===\nexport const STUDIO_PERKS = ${JSON.stringify(perks, null, 2)} as const;`);
+      blocks.push(`// === PERKS & BEHAVIOR RULES ===\nexport const STUDIO_PERKS = ${JSON.stringify(perks, null, 2)} as const;\nexport const STUDIO_AI_RULES = ${JSON.stringify(behaviorRules, null, 2)} as const;`);
     }
-
-    if (kind === 'all' || kind === 'ai') {
-      const ruleCode = behaviorRules.map((r) => {
-        return `  if (ctx.actor === '${r.target}' && ctx.${r.condition}${r.subCondition !== 'always' ? ` && ctx.${r.subCondition}` : ''}) {\n    return { action: '${r.action}', forbid: '${r.restriction}', fx: '${r.physicsEffect}' };\n  }`;
-      }).join('\n');
-      blocks.push(`// === BEHAVIOR / AI RULE MAPPER ===\nexport function evaluateStudioBehavior(ctx: Record<string, any>) {\n${ruleCode || '  // Add rules in Behavior tab'}\n  return null;\n}`);
-    }
-
     return blocks.join('\n\n');
   };
 
   const modalBg = document.getElementById('st-modal-bg')!;
   const expKindEl = document.getElementById('st-exp-kind') as HTMLSelectElement;
   const expCodeEl = document.getElementById('st-exp-code')!;
-
-  const refreshExport = () => {
-    expCodeEl.textContent = buildExportTS(expKindEl.value);
-  };
-  document.getElementById('st-btn-export')!.addEventListener('click', () => {
-    refreshExport();
-    modalBg.classList.add('open');
-  });
+  const refreshExport = () => { expCodeEl.textContent = buildExportTS(expKindEl.value); };
+  document.getElementById('st-btn-export')!.addEventListener('click', () => { refreshExport(); modalBg.classList.add('open'); });
   expKindEl.addEventListener('change', refreshExport);
   document.getElementById('st-exp-close')!.addEventListener('click', () => modalBg.classList.remove('open'));
   document.getElementById('st-exp-copy')!.addEventListener('click', async () => {
     await navigator.clipboard.writeText(expCodeEl.textContent || '');
-    const btn = document.getElementById('st-exp-copy')!;
-    btn.textContent = 'Copied!';
-    setTimeout(() => { btn.textContent = 'Copy to Clipboard'; }, 1200);
+    showToast('Copied TypeScript to Clipboard!');
   });
 
-  // =========================================================================
-  // TABS, ATMOSPHERE, VIEWPORT INTERACTION
-  // =========================================================================
+  // Tabs & Atmosphere
   document.querySelectorAll<HTMLElement>('.st-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.st-tab').forEach((t) => t.classList.remove('active'));
@@ -1574,76 +2159,116 @@ export function launchEngineStudio(): void {
   const applyStudioAtmo = (atmo: AtmosphereId) => {
     if (atmo === 'night_rain') {
       scene.background = new THREE.Color(0x080e16);
-      hemiLight.color.setHex(0x4c6c94);
-      hemiLight.intensity = 0.65;
-      dirLight.color.setHex(0x88b0dc);
-      dirLight.intensity = 0.85;
+      hemiLight.color.setHex(0x4c6c94); hemiLight.intensity = 0.7;
+      dirLight.color.setHex(0x88b0dc); dirLight.intensity = 1.05;
       rimLight.intensity = 2.0;
     } else if (atmo === 'autumn') {
       scene.background = new THREE.Color(0x281f1a);
-      hemiLight.color.setHex(0xdcb88e);
-      hemiLight.intensity = 1.1;
-      dirLight.color.setHex(0xffcf94);
-      dirLight.intensity = 1.25;
+      hemiLight.color.setHex(0xdcb88e); hemiLight.intensity = 1.1;
+      dirLight.color.setHex(0xffcf94); dirLight.intensity = 1.25;
       rimLight.intensity = 1.1;
     } else if (atmo === 'snow') {
       scene.background = new THREE.Color(0x6d7d8c);
-      hemiLight.color.setHex(0xdbe8f5);
-      hemiLight.intensity = 1.35;
-      dirLight.color.setHex(0xf0f7ff);
-      dirLight.intensity = 1.15;
+      hemiLight.color.setHex(0xdbe8f5); hemiLight.intensity = 1.35;
+      dirLight.color.setHex(0xf0f7ff); dirLight.intensity = 1.15;
       rimLight.intensity = 0.6;
     } else {
       scene.background = new THREE.Color(0x232a32);
-      hemiLight.color.setHex(0xc8d4dc);
-      hemiLight.intensity = 1.2;
-      dirLight.color.setHex(0xfff1dc);
-      dirLight.intensity = 1.2;
+      hemiLight.color.setHex(0xc8d4dc); hemiLight.intensity = 1.2;
+      dirLight.color.setHex(0xfff1dc); dirLight.intensity = 1.2;
       rimLight.intensity = 0.9;
     }
   };
   (document.getElementById('st-atmo-select') as HTMLSelectElement).addEventListener('change', (ev) => {
     applyStudioAtmo((ev.target as HTMLSelectElement).value as AtmosphereId);
   });
-  applyStudioAtmo('night_rain');
+  document.getElementById('st-btn-back')!.addEventListener('click', () => window.location.reload());
 
-  document.getElementById('st-btn-wire')!.addEventListener('click', () => {
-    wireframeOn = !wireframeOn;
-    for (const m of meshes) {
-      const mat = ensureUniqueMat(m.mesh);
-      mat.wireframe = wireframeOn;
-    }
-  });
-
-  document.getElementById('st-btn-reset-cam')!.addEventListener('click', () => {
-    camTheta = 0.55;
-    camPhi = 1.15;
-    camDist = 4.0;
-    camTarget.set(0, 1.0, 0);
-    updateCamera();
-  });
-
-  document.getElementById('st-btn-back')!.addEventListener('click', () => {
-    window.location.reload();
-  });
-
-  // Orbit / Pan / Zoom / Click-to-Select Raycast
+  // =========================================================================
+  // VIEWPORT POINTER + 3D GIZMO DRAG + KEYBOARD SHORTCUTS
+  // =========================================================================
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   const domEl = renderer.domElement;
 
+  let dragMode: 'none' | 'orbit' | 'pan' | 'gizmo' = 'none';
+  let activeGizmoAxis: 'x' | 'y' | 'z' | null = null;
+  let lastMx = 0;
+  let lastMy = 0;
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+
+  const setNdcFromEvent = (e: PointerEvent) => {
+    const rect = domEl.getBoundingClientRect();
+    ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  };
+
   domEl.addEventListener('contextmenu', (e) => e.preventDefault());
   domEl.addEventListener('pointerdown', (e) => {
-    dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
     lastMx = e.clientX;
     lastMy = e.clientY;
     pointerDownX = e.clientX;
     pointerDownY = e.clientY;
+    setNdcFromEvent(e);
+    raycaster.setFromCamera(ndc, camera);
+
+    if (e.button === 0 && gizmoGroup.visible && selectedMesh) {
+      const gHits = raycaster.intersectObjects(gizmoHandles, false);
+      if (gHits.length > 0) {
+        activeGizmoAxis = gHits[0].object.userData.gizmoAxis as 'x' | 'y' | 'z';
+        dragMode = 'gizmo';
+        pushUndo(selectedMesh);
+        return;
+      }
+    }
+    dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
   });
+
+  window.addEventListener('pointermove', (e) => {
+    if (dragMode === 'none') return;
+    const dx = e.clientX - lastMx;
+    const dy = e.clientY - lastMy;
+    lastMx = e.clientX;
+    lastMy = e.clientY;
+
+    if (dragMode === 'gizmo' && selectedMesh && activeGizmoAxis) {
+      const delta = (activeGizmoAxis === 'y' ? -dy : dx) * 0.008 * (camDist * 0.28);
+      const m = selectedMesh.mesh;
+      const snap = (v: number, step: number) => (step > 0 ? Math.round(v / step) * step : v);
+
+      if (gizmoMode === 'translate') {
+        if (activeGizmoAxis === 'x') m.position.x = snap(m.position.x + delta, snapStep);
+        else if (activeGizmoAxis === 'y') m.position.y = snap(m.position.y + delta, snapStep);
+        else m.position.z = snap(m.position.z + delta, snapStep);
+      } else if (gizmoMode === 'rotate') {
+        const rStep = snapStep > 0 ? Math.PI / 12 : 0;
+        if (activeGizmoAxis === 'x') m.rotation.x = snap(m.rotation.x + delta * 2.5, rStep);
+        else if (activeGizmoAxis === 'y') m.rotation.y = snap(m.rotation.y + delta * 2.5, rStep);
+        else m.rotation.z = snap(m.rotation.z + delta * 2.5, rStep);
+      } else {
+        if (activeGizmoAxis === 'x') m.scale.x = clamp(snap(m.scale.x + delta, snapStep), 0.05, 4);
+        else if (activeGizmoAxis === 'y') m.scale.y = clamp(snap(m.scale.y + delta, snapStep), 0.05, 4);
+        else m.scale.z = clamp(snap(m.scale.z + delta, snapStep), 0.05, 4);
+      }
+      syncModelInputs();
+      return;
+    }
+
+    if (dragMode === 'orbit') {
+      camTheta -= dx * 0.008;
+      camPhi = clamp(camPhi - dy * 0.008, 0.16, Math.PI * 0.49);
+    } else if (dragMode === 'pan') {
+      const panSpd = camDist * 0.0022;
+      camTarget.x -= dx * Math.cos(camTheta) * panSpd;
+      camTarget.z += dx * Math.sin(camTheta) * panSpd;
+      camTarget.y = clamp(camTarget.y + dy * panSpd, 0.1, 4.5);
+    }
+    updateCamera();
+  });
+
   window.addEventListener('pointerup', (e) => {
-    if (dragMode !== 'none' && Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) < 5) {
-      const rect = domEl.getBoundingClientRect();
-      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    if (dragMode === 'orbit' && Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) < 5) {
+      setNdcFromEvent(e);
       raycaster.setFromCamera(ndc, camera);
       const hits = raycaster.intersectObjects(meshes.map((m) => m.mesh), false);
       if (hits.length > 0) {
@@ -1653,32 +2278,32 @@ export function launchEngineStudio(): void {
       }
     }
     dragMode = 'none';
+    activeGizmoAxis = null;
   });
-  window.addEventListener('pointermove', (e) => {
-    if (dragMode === 'none') return;
-    const dx = e.clientX - lastMx;
-    const dy = e.clientY - lastMy;
-    lastMx = e.clientX;
-    lastMy = e.clientY;
-    if (dragMode === 'orbit') {
-      camTheta -= dx * 0.008;
-      camPhi = clamp(camPhi - dy * 0.008, 0.18, Math.PI * 0.49);
-    } else {
-      const panSpd = camDist * 0.0022;
-      camTarget.x -= (dx * Math.cos(camTheta)) * panSpd;
-      camTarget.z += (dx * Math.sin(camTheta)) * panSpd;
-      camTarget.y = clamp(camTarget.y + dy * panSpd, 0.1, 4.5);
-    }
-    updateCamera();
-  });
+
   domEl.addEventListener('wheel', (e) => {
     e.preventDefault();
-    camDist = clamp(camDist * (1 + Math.sign(e.deltaY) * 0.1), 1.4, 14.0);
+    camDist = clamp(camDist * (1 + Math.sign(e.deltaY) * 0.1), 1.2, 16.0);
     updateCamera();
   }, { passive: false });
 
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.code === 'KeyW') setGizmoMode('translate');
+    else if (e.code === 'KeyE') setGizmoMode('rotate');
+    else if (e.code === 'KeyR') setGizmoMode('scale');
+    else if (e.code === 'KeyG') snapBtn.click();
+    else if (e.code === 'KeyX') symBtn.click();
+    else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); doUndo(); }
+    else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') { e.preventDefault(); doRedo(); }
+    else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') { e.preventDefault(); duplicateSelected(false); }
+    else if (e.code === 'Delete' || e.code === 'Backspace') { e.preventDefault(); deleteSelected(); }
+    else if (e.code === 'Space') { e.preventDefault(); document.getElementById('st-kf-play')!.click(); }
+  });
+
   // =========================================================================
-  // MAIN STUDIO LOOP
+  // MAIN LOOP
   // =========================================================================
   loadAsset('player_shotgun');
 
@@ -1686,6 +2311,10 @@ export function launchEngineStudio(): void {
   const loop = (now: number) => {
     const dt = Math.min(0.05, (now - prevTs) / 1000);
     prevTs = now;
+
+    if (turntableOn) {
+      assetRoot.rotation.y += dt * 0.8;
+    }
 
     if (animMode === 'keyframe') {
       if (animPlaying && keyframes.length >= 2) {
@@ -1713,7 +2342,17 @@ export function launchEngineStudio(): void {
           j.obj.position.z = j.basePos.z - procParams.recoil * 0.16;
         }
       }
+      syncGizmoToSelection();
     }
+
+    if ((document.getElementById('st-fx-loop') as HTMLInputElement).checked) {
+      fxLoopAccum += dt;
+      if (fxLoopAccum >= 0.85) {
+        fxLoopAccum = 0;
+        triggerStudioFx(lastFxKind);
+      }
+    }
+    studioFx.update(dt, () => {});
 
     renderer.render(scene, camera);
     requestAnimationFrame(loop);

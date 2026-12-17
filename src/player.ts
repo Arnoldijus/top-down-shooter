@@ -953,6 +953,110 @@ export class PlayerController {
     this.root.position.set(this.x, this.y, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
+    this.applyStudioOverrides();
+  }
+
+  private applyStudioOverrides(): void {
+    try {
+      const raw = localStorage.getItem('vilnius_studio_overrides_v1');
+      if (!raw) return;
+      const store = JSON.parse(raw) as Record<string, any>;
+      const data = store['player'];
+      if (!data) return;
+
+      let liveTex: THREE.Texture | null = null;
+      if (data.textureDataUrl) {
+        const img = new Image();
+        img.src = data.textureDataUrl;
+        liveTex = new THREE.Texture(img);
+        liveTex.magFilter = THREE.NearestFilter;
+        liveTex.minFilter = THREE.NearestFilter;
+        liveTex.generateMipmaps = false;
+        liveTex.colorSpace = THREE.SRGBColorSpace;
+        img.onload = () => {
+          if (liveTex) liveTex.needsUpdate = true;
+        };
+      }
+
+      const partMap = data.parts || {};
+      let mIdx = 0;
+      this.root.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.visible) return;
+          const name = mesh.name || `Part_${mIdx}`;
+          mIdx++;
+          const ov = partMap[name];
+          if (!ov) return;
+          mesh.visible = ov.visible;
+          mesh.position.set(ov.pos[0], ov.pos[1], ov.pos[2]);
+          mesh.rotation.set(ov.rot[0], ov.rot[1], ov.rot[2]);
+          mesh.scale.set(ov.scale[0], ov.scale[1], ov.scale[2]);
+          const baseMat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshLambertMaterial;
+          if (baseMat && baseMat.clone) {
+            const mat = baseMat.clone();
+            mat.color.setHex(ov.color);
+            if (mat.emissive) mat.emissive.setHex(ov.emissive);
+            if (ov.usesLiveTex && liveTex) {
+              mat.map = liveTex;
+              mat.color.setHex(0xffffff);
+            }
+            mat.needsUpdate = true;
+            mesh.material = mat;
+            this.mats.push(mat);
+          }
+        }
+      });
+
+      const jointLookup: Record<string, THREE.Object3D> = {
+        pelvisGroup: this.pelvisGroup,
+        torsoGroup: this.torsoGroup,
+        headGroup: this.headGroup,
+        leftHipPivot: this.leftHipPivot,
+        leftKneePivot: this.leftKneePivot,
+        rightHipPivot: this.rightHipPivot,
+        rightKneePivot: this.rightKneePivot,
+        leftShoulderPivot: this.leftShoulderPivot,
+        leftElbowPivot: this.leftElbowPivot,
+        rightShoulderPivot: this.rightShoulderPivot,
+        rightElbowPivot: this.rightElbowPivot,
+        pistolGroup: this.pistolGroup,
+        rifleGroup: this.rifleGroup
+      };
+
+      const customParts = Array.isArray(data.customParts) ? data.customParts : [];
+      for (const cp of customParts) {
+        const parent = jointLookup[cp.parentJoint] || this.torsoGroup;
+        const geo =
+          cp.prim === 'cylinder'
+            ? new THREE.CylinderGeometry(0.5, 0.5, 1, 8)
+            : cp.prim === 'sphere'
+              ? new THREE.SphereGeometry(0.5, 8, 6)
+              : cp.prim === 'cone'
+                ? new THREE.ConeGeometry(0.5, 1, 8)
+                : cp.prim === 'octahedron'
+                  ? new THREE.OctahedronGeometry(0.5, 0)
+                  : cp.prim === 'torus'
+                    ? new THREE.TorusGeometry(0.4, 0.14, 6, 12)
+                    : new THREE.BoxGeometry(1, 1, 1);
+        const mat = new THREE.MeshLambertMaterial({
+          color: cp.usesLiveTex ? 0xffffff : cp.color,
+          emissive: cp.emissive || 0x000000,
+          map: cp.usesLiveTex && liveTex ? liveTex : null,
+          flatShading: true
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.name = cp.name;
+        mesh.position.set(cp.pos[0], cp.pos[1], cp.pos[2]);
+        mesh.rotation.set(cp.rot[0], cp.rot[1], cp.rot[2]);
+        mesh.scale.set(cp.scale[0], cp.scale[1], cp.scale[2]);
+        parent.add(mesh);
+        this.geos.push(geo);
+        this.mats.push(mat);
+      }
+    } catch {
+      // Ignore malformed localStorage studio data
+    }
   }
 
   private loadCustomGlbModel(): void {
