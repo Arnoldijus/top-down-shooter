@@ -940,8 +940,7 @@ export class PlayerController {
     this.root.position.set(this.x, 0, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
-    this.loadFbxCharacter();
-  }
+    }
 
   private loadFbxCharacter(): void {
     loadCharacter()
