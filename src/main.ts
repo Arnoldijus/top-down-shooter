@@ -2467,12 +2467,15 @@ btnStudioMenuEl.style.color = '#f0b85a';
 btnPlayGameEl.insertAdjacentElement('afterend', btnStudioMenuEl);
 btnStudioMenuEl.addEventListener('click', () => {
   studioLaunched = true;
-  if (builtWorld) builtWorld.dispose();
-  if (enemyMgr) enemyMgr.dispose();
-  if (player) player.dispose();
-  fx.dispose();
-  pixelRenderer.dispose();
-  launchEngineStudio();
+  launchEngineStudio((saved) => {
+    studioLaunched = false;
+    if (saved && player) {
+      loadLocation(currentLocation, { seed: currentSeed, startCombat: false, clearRunEchoes: false });
+      showEchoToast('STUDIO CHANGES APPLIED!', 2.4);
+    }
+    lastTime = performance.now();
+    requestAnimationFrame(tick);
+  });
 });
 
 btnRetryGameEl.addEventListener('click', () => {

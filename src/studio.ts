@@ -257,16 +257,12 @@ function createPrimitiveGeometry(prim: PrimKind): THREE.BufferGeometry {
   return new THREE.BoxGeometry(1, 1, 1);
 }
 
-export function launchEngineStudio(): void {
-  document.title = 'Vilnius Tactical Engine Studio v2';
-  document.body.innerHTML = '';
-  document.body.style.margin = '0';
-  document.body.style.padding = '0';
-  document.body.style.overflow = 'hidden';
-  document.body.style.background = '#0d1015';
-  document.body.style.color = '#dde4ec';
-  document.body.style.fontFamily = 'Inter, system-ui, -apple-system, sans-serif';
-  document.body.style.fontSize = '12px';
+export function launchEngineStudio(onClose?: (saved: boolean) => void): void {
+  const studioHost = document.createElement('div');
+  studioHost.id = 'vilnius-studio-host';
+  studioHost.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#0d1015;color:#dde4ec;font-family:Inter,system-ui,-apple-system,sans-serif;font-size:12px;overflow:hidden;';
+  document.body.appendChild(studioHost);
+  let studioRunning = true;
 
   const styleEl = document.createElement('style');
   styleEl.textContent = `
@@ -674,7 +670,7 @@ export function launchEngineStudio(): void {
       </div>
     </div>
   `;
-  document.body.appendChild(app);
+  studioHost.appendChild(app);
 
   const toastEl = document.getElementById('st-toast')!;
   let toastTimer = 0;
@@ -683,6 +679,19 @@ export function launchEngineStudio(): void {
     toastEl.classList.add('show');
     window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), 1800);
+  };
+
+  const closeStudio = (saved: boolean) => {
+    studioRunning = false;
+    if (activeDisposable) {
+      activeDisposable();
+      activeDisposable = null;
+    }
+    studioFx.dispose();
+    renderer.dispose();
+    studioHost.remove();
+    styleEl.remove();
+    if (onClose) onClose(saved);
   };
 
   // =========================================================================
@@ -1240,8 +1249,7 @@ export function launchEngineStudio(): void {
 
   document.getElementById('st-btn-save-test')!.addEventListener('click', () => {
     saveCurrentToLocalStorage();
-    showToast('Saved! Launching Game...');
-    setTimeout(() => window.location.reload(), 350);
+    closeStudio(true);
   });
 
   document.getElementById('st-btn-clear-save')!.addEventListener('click', () => {
@@ -2182,7 +2190,7 @@ export function launchEngineStudio(): void {
   (document.getElementById('st-atmo-select') as HTMLSelectElement).addEventListener('change', (ev) => {
     applyStudioAtmo((ev.target as HTMLSelectElement).value as AtmosphereId);
   });
-  document.getElementById('st-btn-back')!.addEventListener('click', () => window.location.reload());
+  document.getElementById('st-btn-back')!.addEventListener('click', () => closeStudio(false));
 
   // =========================================================================
   // VIEWPORT POINTER + 3D GIZMO DRAG + KEYBOARD SHORTCUTS
@@ -2309,6 +2317,7 @@ export function launchEngineStudio(): void {
 
   let prevTs = performance.now();
   const loop = (now: number) => {
+    if (!studioRunning) return;
     const dt = Math.min(0.05, (now - prevTs) / 1000);
     prevTs = now;
 
