@@ -949,6 +949,14 @@ export class PlayerController {
         }
         this.fbxCharacter = char;
         this.root.add(char.model);
+
+        if (char.weaponMount) {
+          this.pistolGroup.position.set(0.02, 0.08, 0.04);
+          this.pistolGroup.rotation.set(-Math.PI * 0.5, 0, 0);
+          this.rifleGroup.position.set(0.02, 0.08, 0.04);
+          this.rifleGroup.rotation.set(-Math.PI * 0.5, 0, 0);
+          char.weaponMount.add(this.pistolGroup, this.rifleGroup);
+        }
       })
       .catch((err) => {
         console.error('Nepavyko užkrauti FBX personažo:', err);
