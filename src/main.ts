@@ -35,6 +35,11 @@ import {
 } from './types';
 import { buildWorldScene, BuiltWorld, CarUpdateCallbacks } from './worldBuilder';
 import { generateTownHallHub, generateWorld, INDEX_TO_SUBAREA } from './worldGen';
+import { launchEngineStudio } from './studio';
+
+if (new URLSearchParams(window.location.search).get('studio') === '1') {
+  launchEngineStudio();
+} else {
 
 type GameState = 'MAIN_MENU' | 'PLAYING' | 'PAUSED' | 'CHECKPOINT' | 'GAME_OVER' | 'VICTORY';
 
@@ -4229,3 +4234,5 @@ function tick(now: number): void {
 }
 
 requestAnimationFrame(tick);
+
+}
