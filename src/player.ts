@@ -321,7 +321,9 @@ export class PlayerController {
   private readonly shadowMesh: THREE.Mesh;
 
   x = 0;
+  y = 0;
   z = 0;
+  vaulting = false;
   vx = 0;
   vz = 0;
   hp = 100;
@@ -937,7 +939,18 @@ export class PlayerController {
       if (child !== this.pistolGroup && child !== this.rifleGroup) this.fallbackVisuals.push(child);
     }
 
-    this.root.position.set(this.x, 0, this.z);
+    // 3D Verticality: Town Hall portico steps elevation + vault arc over low cover
+    let baseElevation = 0;
+    if (this.z < -16.5 && Math.abs(this.x) < 12.5) {
+      baseElevation = Math.min(0.85, Math.max(0, (-16.5 - this.z) * 0.17));
+    }
+    const vaultArc =
+      this.vaulting && this.dashTimer > 0
+        ? Math.sin((this.dashTimer / this.dashDuration) * Math.PI) * 0.72
+        : 0;
+    if (this.dashTimer <= 0) this.vaulting = false;
+    this.y = baseElevation + vaultArc;
+    this.root.position.set(this.x, this.y, this.z);
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
     this.loadCustomGlbModel();
@@ -1562,6 +1575,7 @@ export class PlayerController {
     }
     this.dashTimer = this.dashDuration;
     this.dashIframeTimer = 0.25;
+    this.vaulting = this.ownLowCoverIds.size > 0;
     this.perfectDodgeTriggeredThisDash = false;
     this.dashCooldownTimer = Math.max(0.8, Math.min(30, settings.dashCooldown));
     this.dashDustAccum = 0;
@@ -2351,6 +2365,7 @@ export class PlayerController {
     );
     enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
 
+    const hasHighGround = this.y > 0.25;
     const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
     const maxEffectiveRange = this.getEffectiveRange(this.weapon, settings);
     const aimDirX = Math.sin(this.torsoYaw);
@@ -2392,16 +2407,18 @@ export class PlayerController {
 
         const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
         const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
-        const lowHit = spatialHash.raycast2D(
-          this.x,
-          this.z,
-          dirX,
-          dirZ,
-          maxHighDist,
-          -1,
-          false,
-          ignoreSet
-        );
+        const lowHit = hasHighGround
+          ? null
+          : spatialHash.raycast2D(
+              this.x,
+              this.z,
+              dirX,
+              dirZ,
+              maxHighDist,
+              -1,
+              false,
+              ignoreSet
+            );
         const enemyHit = enemies.raycastEnemiesHeightAware(
           this.x,
           this.z,
@@ -2579,16 +2596,18 @@ export class PlayerController {
 
       const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
       const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
-      const lowHit = spatialHash.raycast2D(
-        this.x,
-        this.z,
-        dirX,
-        dirZ,
-        maxHighDist,
-        -1,
-        false,
-        ignoreSet
-      );
+      const lowHit = hasHighGround
+        ? null
+        : spatialHash.raycast2D(
+            this.x,
+            this.z,
+            dirX,
+            dirZ,
+            maxHighDist,
+            -1,
+            false,
+            ignoreSet
+          );
 
       const maxPierceHits = empowered ? 3 : 2;
       const hitCount = enemies.raycastEnemiesPiercing(

@@ -194,13 +194,13 @@ export class PixelRenderer {
           this.dirLight.position.set(28, 22, 18);
           break;
         case 'night_rain':
-          bgHex = 0x1f2d3e;
-          fogDensity = 0.0095;
-          this.hemiLight.color.setHex(0x88acd4);
-          this.hemiLight.groundColor.setHex(0x3a4858);
-          this.hemiLight.intensity = 1.38;
-          this.dirLight.color.setHex(0xc2dcf8);
-          this.dirLight.intensity = 1.2;
+          bgHex = 0x080e16;
+          fogDensity = 0.0155;
+          this.hemiLight.color.setHex(0x3b587d);
+          this.hemiLight.groundColor.setHex(0x111822);
+          this.hemiLight.intensity = 0.42;
+          this.dirLight.color.setHex(0x7ca4d4);
+          this.dirLight.intensity = 0.58;
           this.dirLight.position.set(-18, 28, 16);
           break;
         case 'snow':

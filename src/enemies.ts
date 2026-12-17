@@ -314,6 +314,7 @@ export interface EnemyUnit {
   shoulderKick: number;
   freezeTimer: number;
   hitFlashTimer: number;
+  legWounded?: boolean;
   muzzleFlashTimer: number;
   finishable: boolean;
   finishableTimer: number;
@@ -2673,6 +2674,18 @@ export class EnemyManager {
     e.vz *= e.bossKind ? 0.65 : 0.08;
     e.hitFlashTimer = 0.11;
 
+    // Hit-zone reactions: leg shot causes limp & stumble; shoulder/upper torso spins body & interrupts shot
+    if (!e.bossKind) {
+      if (hitY < 0.72) {
+        e.legWounded = true;
+        e.staggerTimer = Math.max(e.staggerTimer, 0.32);
+        e.flinchHunch = Math.max(e.flinchHunch, 0.55);
+      } else if (hitY >= 0.72 && hitY <= 1.38) {
+        e.shoulderKick = Math.min(1.6, e.shoulderKick + 0.65);
+        e.fireCooldown = Math.max(e.fireCooldown, 0.42);
+      }
+    }
+
     const empowered = Boolean(options?.empowered);
     const effDamageIn = empowered ? damage * 2 : damage;
     const effArmorDmgIn = empowered ? armorDamage * 2 : armorDamage;
@@ -4074,17 +4087,21 @@ export class EnemyManager {
     const steps = 3;
     const stepDist = totalDist / steps;
     const out = { x: e.x, z: e.z };
+    let slammedWall = false;
     for (let s = 0; s < steps; s++) {
-      spatialHash.resolveCircleMove(
-        e.x,
-        e.z,
-        e.x + dirX * stepDist,
-        e.z + dirZ * stepDist,
-        0.42,
-        out
-      );
+      const targetX = e.x + dirX * stepDist;
+      const targetZ = e.z + dirZ * stepDist;
+      spatialHash.resolveCircleMove(e.x, e.z, targetX, targetZ, 0.42, out);
+      if (Math.hypot(out.x - targetX, out.z - targetZ) > 0.08) {
+        slammedWall = true;
+      }
       e.x = out.x;
       e.z = out.z;
+    }
+    if (slammedWall && totalDist >= 0.45 && e.alive && !e.bossKind) {
+      e.hp = Math.max(1, e.hp - 14);
+      e.staggerTimer = Math.max(e.staggerTimer, 0.45);
+      e.flinchHunch = Math.max(e.flinchHunch, 0.85);
     }
   }
 

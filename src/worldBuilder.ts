@@ -343,7 +343,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   // 1. Baked Overcast Ground Plane
   const groundTex = bakeGroundTexture(grid);
   const groundGeo = trackGeo(new THREE.PlaneGeometry(grid.worldSize, grid.worldSize));
-  const groundMat = trackMat(new THREE.MeshLambertMaterial({ map: groundTex }));
+  const groundMat = trackMat(
+    grid.atmosphere === 'night_rain'
+      ? new THREE.MeshPhongMaterial({
+          map: groundTex,
+          specular: 0x4b6482,
+          shininess: 42
+        })
+      : new THREE.MeshLambertMaterial({ map: groundTex })
+  );
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.rotation.x = -Math.PI * 0.5;
   groundMesh.position.y = 0;
@@ -759,10 +767,10 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         ptLight = isHub
           ? new THREE.PointLight(toneHex(0xffbd64), 2.75, 16.5, 1.45)
           : new THREE.PointLight(
-              toneHex(grid.atmosphere === 'night_rain' ? 0xffd58e : 0xffcf82),
-              grid.atmosphere === 'night_rain' ? 1.7 : 1.35,
-              grid.atmosphere === 'night_rain' ? 13.5 : 11.5,
-              2.0
+              toneHex(grid.atmosphere === 'night_rain' ? 0xffc978 : 0xffcf82),
+              grid.atmosphere === 'night_rain' ? 3.2 : 1.45,
+              grid.atmosphere === 'night_rain' ? 17.5 : 12.0,
+              1.65
             );
         ptLight.castShadow = false;
         ptLight.position.set(lp.x, lp.h + 0.05, lp.z);
