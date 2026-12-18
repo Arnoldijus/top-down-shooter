@@ -673,7 +673,7 @@ export class EnemyManager {
     this.launcherBarrelGeo.rotateX(Math.PI * 0.5);
 
     this.flashGeo = this.trackGeo(new THREE.OctahedronGeometry(0.14, 0));
-    this.glintGeo = this.trackGeo(new THREE.OctahedronGeometry(0.058, 0));
+    this.glintGeo = this.trackGeo(new THREE.OctahedronGeometry(0.115, 0));
     this.chestPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.54, 0.4, 0.36));
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
     this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
@@ -717,9 +717,9 @@ export class EnemyManager {
     );
     this.glintMat = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0xdfd3ad,
+        color: 0xfff2c2,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.9,
         depthWrite: false
       })
     );
@@ -886,6 +886,9 @@ export class EnemyManager {
     } else {
       this.speedScratch.sprint = 3.1;
       this.speedScratch.tactical = 2.4;
+    }
+    if (!e.onScreen && !e.bossKind) {
+      this.speedScratch.sprint *= 1.35;
     }
     if (e.legWounded) {
       this.speedScratch.sprint *= 0.62;

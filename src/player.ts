@@ -303,6 +303,7 @@ export class PlayerController {
   private readonly rightElbowPivot = new THREE.Group();
   private readonly pistolGroup = new THREE.Group();
   private readonly rifleGroup = new THREE.Group();
+  private readonly sgPumpMesh: THREE.Mesh;
   private readonly pistolMuzzleAnchor = new THREE.Object3D();
   private readonly pistolEjectAnchor = new THREE.Object3D();
   private readonly rifleMuzzleAnchor = new THREE.Object3D();
@@ -387,6 +388,8 @@ export class PlayerController {
 
   shoveCooldownTimer = 0;
   shoveAnimTimer = 0;
+  private pumpTimer = 0;
+  private pumpShellPending = false;
   empoweredShotTimer = 0;
   perfectDodgeTriggeredThisDash = false;
   momentumKills = 0;
@@ -804,6 +807,7 @@ export class PlayerController {
     sgTube.position.set(0, -0.008, 0.31);
     const sgPump = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.078, 0.076, 0.22)), gunWoodMat);
     sgPump.position.set(0, -0.016, 0.27);
+    this.sgPumpMesh = sgPump;
     this.pistolMuzzleAnchor.name = 'muzzleAnchor';
     this.pistolMuzzleAnchor.position.set(0, 0.038, 0.57);
     this.pistolEjectAnchor.name = 'ejectAnchor';
@@ -1171,6 +1175,8 @@ export class PlayerController {
     this.fragKillProgress = 0;
     this.shoveCooldownTimer = 0;
     this.shoveAnimTimer = 0;
+    this.pumpTimer = 0;
+    this.pumpShellPending = false;
     this.empoweredShotTimer = 0;
     this.perfectDodgeTriggeredThisDash = false;
     this.momentumKills = 0;
@@ -1748,6 +1754,18 @@ export class PlayerController {
 
     const aimDirX = Math.sin(this.torsoYaw);
     const aimDirZ = Math.cos(this.torsoYaw);
+    spatialHash.resolveCircleMove(
+      this.x,
+      this.z,
+      this.x + aimDirX * 0.42,
+      this.z + aimDirZ * 0.42,
+      0.37,
+      this.moveOut
+    );
+    this.x = this.moveOut.x;
+    this.z = this.moveOut.z;
+    this.vx = aimDirX * 3.8;
+    this.vz = aimDirZ * 3.8;
     renderer.addDirectionalKick(aimDirX, aimDirZ, 0.26 * settings.cameraKickback);
     fx.applyBlastImpulse(this.x + aimDirX * 1.1, this.z + aimDirZ * 1.1, 2.9, 4.5);
 
@@ -1818,6 +1836,8 @@ export class PlayerController {
     }
     this.pistolGroup.visible = next === 'pistol';
     this.rifleGroup.visible = next === 'rifle';
+    this.pumpTimer = 0;
+    this.pumpShellPending = false;
     this.pistolFlashMesh.visible = false;
     this.rifleFlashMesh.visible = false;
   }
@@ -1908,6 +1928,23 @@ export class PlayerController {
     this.cryoThrowCooldown = Math.max(0, this.cryoThrowCooldown - dt);
     this.shoveCooldownTimer = Math.max(0, this.shoveCooldownTimer - dt);
     this.shoveAnimTimer = Math.max(0, this.shoveAnimTimer - dt);
+    if (this.pumpTimer > 0) {
+      this.pumpTimer = Math.max(0, this.pumpTimer - dt);
+      if (this.pumpShellPending && this.pumpTimer <= 0.14) {
+        this.pumpShellPending = false;
+        this.readActiveWeaponAnchors();
+        fx.spawnShellCasing(
+          this.tmpEjectPos.x,
+          this.tmpEjectPos.y,
+          this.tmpEjectPos.z,
+          this.tmpEjectDir.x,
+          this.tmpEjectDir.z,
+          this.tmpBarrelFwd.x,
+          this.tmpBarrelFwd.z,
+          'pistol'
+        );
+      }
+    }
     this.empoweredShotTimer = Math.max(0, this.empoweredShotTimer - dt);
     if (this.momentumTimer > 0) {
       this.momentumTimer = Math.max(0, this.momentumTimer - dt);
@@ -2351,7 +2388,10 @@ export class PlayerController {
       const gunShY = baseShY + recoil * 0.06 + this.reloadLower * 0.24;
       const gunElX = baseElX + recoil * 0.04 - this.reloadLower * 0.28;
 
-      this.leftShoulderPivot.position.z = 0.04 - recoil * (recoilBackZ * 0.85) + shoveSwing * 0.1;
+      const pumpPull = !isRifle && this.pumpTimer > 0 ? Math.sin((this.pumpTimer / 0.28) * Math.PI) : 0;
+      this.sgPumpMesh.position.z = 0.27 - pumpPull * 0.115;
+      this.leftShoulderPivot.position.z =
+        0.04 - recoil * (recoilBackZ * 0.85) - pumpPull * 0.105 + shoveSwing * 0.1;
       this.leftShoulderPivot.rotation.set(
         gunShX * (1 - shoveSwing) + -1.42 * shoveSwing,
         gunShY * (1 - shoveSwing) + -0.18 * shoveSwing,
@@ -2462,7 +2502,12 @@ export class PlayerController {
       this.weapon === 'rifle' ? 7.6 : 10.0,
       0.06
     );
-    fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ, this.weapon);
+    if (this.weapon === 'pistol') {
+      this.pumpTimer = 0.28;
+      this.pumpShellPending = true;
+    } else {
+      fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ, this.weapon);
+    }
     // Crisp muzzle gas & cordite puff
     fx.spawnSmoke(
       mx,
@@ -3047,7 +3092,18 @@ export class PlayerController {
   }
 
   private applyVisualPose(speed: number): void {
-    this.root.position.set(this.x, 0, this.z);
+    let baseElevation = 0;
+    if (this.z < -16.5 && Math.abs(this.x) < 12.5) {
+      baseElevation = Math.min(0.85, Math.max(0, (-16.5 - this.z) * 0.17));
+    }
+    const vaultArc =
+      this.vaulting && this.dashTimer > 0
+        ? Math.sin((this.dashTimer / this.dashDuration) * Math.PI) * 0.68
+        : 0;
+    if (this.dashTimer <= 0) this.vaulting = false;
+    this.y = baseElevation + vaultArc;
+    this.root.position.set(this.x, this.y, this.z);
+    this.shadowMesh.position.y = 0.025 - vaultArc;
 
     const dashFrac = this.dashTimer > 0 ? this.dashTimer / this.dashDuration : 0;
     const effectiveCrouch = Math.max(0, this.crouchAmount - this.peekAmount * 0.55);

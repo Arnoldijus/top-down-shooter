@@ -2185,9 +2185,9 @@ function getMoveInput(): { moveX: number; moveZ: number } {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) inRight -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) inRight += 1;
   }
-  // Rotate screen-space WASD to match angled isometric camera (NW at top)
-  const moveX = inRight * 0.848 - inUp * 0.53;
-  const moveZ = -inRight * 0.53 - inUp * 0.848;
+  // Rotate screen-space WASD to match angled isometric camera (NE at top)
+  const moveX = inRight * 0.848 + inUp * 0.53;
+  const moveZ = inRight * 0.53 - inUp * 0.848;
   return { moveX, moveZ };
 }
 
@@ -3525,7 +3525,10 @@ const fragEmptyColliderIds = new Set<number>();
 
 function handlePerfectDodge(): void {
   if (player.triggerPerfectDodge()) {
-    reticleGoldFlashTimer = 0.25;
+    reticleGoldFlashTimer = 0.35;
+    triggerHitstop(0.032);
+    fx.spawnChipBurst(player.x, 1.05, player.z, -Math.sin(player.torsoYaw), -Math.cos(player.torsoYaw), 10, 0xffe49a, 1.35);
+    fx.triggerPointLight(player.x, 1.25, player.z, 0xffe08a, 5.2, 0.08);
   }
 }
 
