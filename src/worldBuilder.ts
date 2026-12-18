@@ -360,8 +360,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const meanR = sumR / pxCount;
       const meanG = sumG / pxCount;
       const meanB = sumB / pxCount;
-      const keep = 0.74;
-      const valMul = 0.62;
+      const keep = 0.76;
+      const valMul = 0.78;
       const w = gCanvas.width;
       for (let i = 0; i < d.length; i += 4) {
         const px = (i >> 2) % w;
@@ -372,10 +372,10 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           0.5 *
             Math.sin(px * 0.032 + Math.cos(py * 0.027) * 2.1) *
             Math.cos(py * 0.035 - Math.sin(px * 0.021) * 1.8);
-        const wetDark = puddle > 0.68 ? 0.76 : 1.0;
-        const nr = (meanR + (d[i] - meanR) * keep) * valMul * 0.92 * wetDark;
-        const ng = (meanG + (d[i + 1] - meanG) * keep) * valMul * 0.98 * wetDark;
-        const nb = (meanB + (d[i + 2] - meanB) * keep) * valMul * 1.12 * wetDark;
+        const wetDark = puddle > 0.68 ? 0.86 : 1.0;
+        const nr = (meanR + (d[i] - meanR) * keep) * valMul * 0.94 * wetDark;
+        const ng = (meanG + (d[i + 1] - meanG) * keep) * valMul * 0.99 * wetDark;
+        const nb = (meanB + (d[i + 2] - meanB) * keep) * valMul * 1.08 * wetDark;
         d[i] = Math.max(0, Math.min(255, Math.round(nr)));
         d[i + 1] = Math.max(0, Math.min(255, Math.round(ng)));
         d[i + 2] = Math.max(0, Math.min(255, Math.round(nb)));
@@ -389,8 +389,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     !isHub
       ? new THREE.MeshPhongMaterial({
           map: groundTex,
-          specular: grid.atmosphere === 'night_rain' ? 0x86b8ec : 0x5c84b2,
-          shininess: grid.atmosphere === 'night_rain' ? 78 : 54
+          specular: grid.atmosphere === 'night_rain' ? 0x48688c : 0x32465e,
+          shininess: grid.atmosphere === 'night_rain' ? 44 : 28
         })
       : new THREE.MeshLambertMaterial({ map: groundTex })
   );
