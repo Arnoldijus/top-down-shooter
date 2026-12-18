@@ -226,6 +226,15 @@ const settings: GameSettings = { ...DEFAULT_SETTINGS };
 const scarConfig: ScarTuningConfig = { ...DEFAULT_SCAR_CONFIG };
 loadSavedDefaults(settings, scarConfig);
 const mount = document.getElementById('canvas-mount')!;
+const blastRadialOverlayEl = document.createElement('div');
+blastRadialOverlayEl.id = 'blast-radial-overlay';
+blastRadialOverlayEl.style.cssText =
+  'position:fixed;inset:0;pointer-events:none;z-index:12;opacity:0;' +
+  'background:radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 44%, rgba(255,196,122,0.14) 76%, rgba(16,14,12,0.34) 100%);' +
+  'backdrop-filter:blur(3.5px);-webkit-backdrop-filter:blur(3.5px);' +
+  'mask-image:radial-gradient(circle at 50% 50%, transparent 46%, black 88%);' +
+  '-webkit-mask-image:radial-gradient(circle at 50% 50%, transparent 46%, black 88%);';
+document.body.appendChild(blastRadialOverlayEl);
 
 let pixelRenderer: PixelRenderer;
 try {
@@ -3537,20 +3546,10 @@ function handlePerfectDodge(): void {
 }
 
 function handleEnemyExplosion(cx: number, cz: number, radius: number): void {
-  triggerShockwave(cx, cz, 1.05);
+  triggerShockwave(cx, cz, 0.92);
   builtWorld.damageStructuresInRadius(cx, cz, radius + 1.4, 90, (hx, hy, hz, dx, dz, info) => {
     fx.spawnStructureHitEffects(hx, hy, hz, dx, dz, info, false);
   });
-  const pdx = player.x - cx;
-  const pdz = player.z - cz;
-  const pDist = Math.hypot(pdx, pdz);
-  const pnx = pDist > 0.001 ? pdx / pDist : 0;
-  const pnz = pDist > 0.001 ? pdz / pDist : 1;
-  pixelRenderer.addDirectionalKick(
-    pnx,
-    pnz,
-    (0.36 + 0.72 * Math.max(0, 1 - pDist / 18)) * Math.max(0.45, settings.cameraKickback)
-  );
 }
 
 function handleFragDetonation(cx: number, cz: number, _radius: number): void {
@@ -3614,17 +3613,7 @@ function handleFragDetonation(cx: number, cz: number, _radius: number): void {
     }
   }
 
-  const pdx = player.x - cx;
-  const pdz = player.z - cz;
-  const pDist = Math.hypot(pdx, pdz);
-  const pnx = pDist > 0.001 ? pdx / pDist : 0;
-  const pnz = pDist > 0.001 ? pdz / pDist : 1;
-  pixelRenderer.addDirectionalKick(
-    pnx,
-    pnz,
-    (0.32 + 0.65 * Math.max(0, 1 - pDist / 18)) * Math.max(0.45, settings.cameraKickback)
-  );
-  triggerHitstop(0.03);
+  triggerHitstop(0.025);
 }
 
 function handleCarExplosion(cx: number, cz: number, radius: number, carIdx: number): void {
@@ -3821,21 +3810,16 @@ function tick(now: number): void {
     if (damageVignetteOpacity < 0.005) damageVignetteOpacity = 0;
   }
 
-  // Smoothly decay explosion concussion shockwave blur & zoom punch
+  // Smoothly decay peripheral radial blast blur (keeps screen center sharp & steady)
   if (shockwaveTimer > 0) {
     shockwaveTimer = Math.max(0, shockwaveTimer - dt);
     const frac = shockwaveTimer / Math.max(0.01, shockwaveMax);
     const ease = frac * frac;
-    const blurPx = (ease * 5.2 * shockwaveStrength).toFixed(2);
-    const bright = (1 + ease * 0.24 * shockwaveStrength).toFixed(3);
-    const contrast = (1 + ease * 0.14 * shockwaveStrength).toFixed(3);
-    const scale = (1 + ease * 0.028 * shockwaveStrength).toFixed(4);
-    mount.style.filter = `blur(${blurPx}px) brightness(${bright}) contrast(${contrast})`;
-    mount.style.transform = `scale(${scale})`;
+    const op = Math.min(0.95, ease * 0.9 * shockwaveStrength).toFixed(3);
+    blastRadialOverlayEl.style.opacity = op;
     shockwaveActiveStyle = true;
   } else if (shockwaveActiveStyle) {
-    mount.style.filter = '';
-    mount.style.transform = '';
+    blastRadialOverlayEl.style.opacity = '0';
     shockwaveActiveStyle = false;
   }
 

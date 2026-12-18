@@ -752,12 +752,17 @@ export class EnemyManager {
       });
     }
 
-    const grenBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.13, 0.13, 0.28, 8));
+    const grenBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 0.3, 8));
     const grenBodyMat = this.trackMat(
       new THREE.MeshLambertMaterial({ color: 0x2a2f33, emissive: 0x5c1808, emissiveIntensity: 0.65 })
     );
+    const grenLedGeo = this.trackGeo(new THREE.SphereGeometry(0.085, 6, 5));
+    const grenLedMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xff4c24 }));
     for (let i = 0; i < MAX_ENEMY_GRENADES; i++) {
       const bodyMesh = new THREE.Mesh(grenBodyGeo, grenBodyMat);
+      const ledMesh = new THREE.Mesh(grenLedGeo, grenLedMat);
+      ledMesh.position.y = 0.16;
+      bodyMesh.add(ledMesh);
       bodyMesh.visible = false;
       this.group.add(bodyMesh);
       this.grenades.push({
@@ -2390,7 +2395,7 @@ export class EnemyManager {
     e.collapsing = true;
     e.collapseProgress = 0;
     e.corpseFade = 0;
-    e.corpseFadeDuration = 15 + Math.random() * 15;
+    e.corpseFadeDuration = 5.0 + Math.random() * 3.0;
     e.deathWave = this.currentWave;
     e.corpseDecomposed = false;
     e.corpseDecomposeProgress = 0;
@@ -4468,6 +4473,12 @@ export class EnemyManager {
         const bounceH = Math.max(0, Math.sin(Math.min(1, (0.45 - g.fuseTimer) / 0.18) * Math.PI)) * 0.28;
         g.bodyMesh.position.set(g.targetX, 0.14 + bounceH, g.targetZ);
         g.bodyMesh.rotation.x += dt * 4.0;
+        const led = g.bodyMesh.children[0];
+        if (led) {
+          const blink = Math.sin((0.45 - g.fuseTimer) * 44) > 0;
+          led.visible = blink;
+          led.scale.setScalar(blink ? 1.55 : 0.8);
+        }
         if (g.trailAccum >= 0.07) {
           g.trailAccum = 0;
           fx.spawnChipBurst(g.targetX, 0.22 + bounceH, g.targetZ, 0, 1, 3, 0xff8a24, 0.85);
@@ -4873,7 +4884,7 @@ export class EnemyManager {
           const pulse = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(this.elapsedTime * 10.0 + e.id));
           mat.emissive.copy(this.enrageEmissive).multiplyScalar(pulse);
         } else {
-          mat.emissive.setHex(0x000000);
+          mat.emissive.setHex(0x13161b);
         }
       }
 
@@ -7490,9 +7501,15 @@ export class EnemyManager {
     const showFlash = e.muzzleFlashTimer > 0 && e.alive;
     e.muzzleFlashMesh.visible = showFlash;
     if (showFlash) {
-      const s = 0.7 + Math.random() * 0.5;
-      e.muzzleFlashMesh.scale.set(s, s, s * 1.3);
-      e.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
+      const sx = 0.65 + Math.random() * 0.65;
+      const sy = 0.65 + Math.random() * 0.55;
+      const sz = 1.05 + Math.random() * 0.95;
+      e.muzzleFlashMesh.scale.set(sx, sy, sz);
+      e.muzzleFlashMesh.rotation.set(
+        (Math.random() - 0.5) * 0.35,
+        (Math.random() - 0.5) * 0.35,
+        Math.random() * Math.PI
+      );
     }
 
     const showGlint =

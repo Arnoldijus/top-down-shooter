@@ -156,7 +156,11 @@ export type StructureMaterialKind =
   | 'bottle_cluster'
   | 'trash_bag'
   | 'roadwork_pit'
-  | 'fountain';
+  | 'fountain'
+  | 'newsstand'
+  | 'market_tent'
+  | 'concrete_pipe'
+  | 'brick_pile';
 
 export interface StructureHitFxPayload {
   kind: StructureMaterialKind;
@@ -195,7 +199,7 @@ export class FxPoolManager {
   private readonly color = new THREE.Color();
 
   // Persistent Ring Buffers (casings + dropped empty magazines)
-  private readonly casingCap = 600;
+  private readonly casingCap = 760;
   private readonly casings: PhysItem[] = [];
   private casingCursor = 0;
   private readonly casingMesh: THREE.InstancedMesh;
@@ -242,7 +246,7 @@ export class FxPoolManager {
   private readonly flameMesh: THREE.InstancedMesh;
 
   // Pooled Ground Decals: Bullet Impact / Scorch Marks & Blood Pixels
-  private readonly impactDecalCap = 520;
+  private readonly impactDecalCap = 680;
   private readonly impactDecals: GroundDecalItem[] = [];
   private impactDecalCursor = 0;
   private readonly impactDecalMesh: THREE.InstancedMesh;
@@ -825,23 +829,33 @@ export class FxPoolManager {
   }
 
   spawnExplosionScorchRing(x: number, z: number, radius: number): void {
-    for (let i = 0; i < 6; i++) {
+    const biasAng = Math.random() * Math.PI * 2;
+    const stretchX = 1.0 + Math.random() * 0.38;
+    const stretchZ = 0.72 + Math.random() * 0.32;
+    const cosB = Math.cos(biasAng);
+    const sinB = Math.sin(biasAng);
+    for (let i = 0; i < 7; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const dist = Math.random() * radius * 0.35;
+      const dist = Math.random() * radius * 0.4;
+      const lx = Math.cos(ang) * dist * stretchX;
+      const lz = Math.sin(ang) * dist * stretchZ;
       this.spawnImpactMark(
-        x + Math.cos(ang) * dist,
-        z + Math.sin(ang) * dist,
-        0.9 + Math.random() * 0.6,
+        x + lx * cosB - lz * sinB,
+        z + lx * sinB + lz * cosB,
+        0.75 + Math.random() * 0.75,
         SCORCH_COLORS[i % SCORCH_COLORS.length]
       );
     }
-    for (let i = 0; i < 14; i++) {
-      const ang = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-      const dist = radius * (0.45 + Math.random() * 0.47);
+    const streakCount = 12 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < streakCount; i++) {
+      const ang = (i / streakCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.52;
+      const dist = radius * (0.38 + Math.random() * 0.62);
+      const lx = Math.cos(ang) * dist * stretchX;
+      const lz = Math.sin(ang) * dist * stretchZ;
       this.spawnImpactMark(
-        x + Math.cos(ang) * dist,
-        z + Math.sin(ang) * dist,
-        0.38 + Math.random() * 0.47,
+        x + lx * cosB - lz * sinB,
+        z + lx * sinB + lz * cosB,
+        0.26 + Math.random() * 0.52,
         IMPACT_COLORS[i % IMPACT_COLORS.length]
       );
     }
@@ -1094,7 +1108,11 @@ export class FxPoolManager {
     const nx = dLen > 0.001 ? dirX / dLen : 0;
     const nz = dLen > 0.001 ? dirZ / dLen : 1;
 
-    this.spawnImpactMark(gx, gz, 0.16 + Math.random() * 0.11);
+    const chipLight = Math.random() < 0.35 ? 0x6b6862 : undefined;
+    this.spawnImpactMark(gx, gz, 0.14 + Math.random() * 0.15, chipLight);
+    if (Math.random() < 0.34) {
+      this.spawnChipBurst(gx, 0.08, gz, nx * 0.75, nz * 0.75, 4, 0xffd682, 1.35);
+    }
     this.disturbDustMounds(gx, gz, 1.85, nx, nz, 0.58);
 
     // Small cobblestone / asphalt chips kicking up
@@ -1412,6 +1430,74 @@ export class FxPoolManager {
           );
         }
         this.spawnShardBurst(hitX, hitY, hitZ, dirX, dirZ, 9, 0x9e8c6b, 1.0);
+        for (let s = 0; s < 4; s++) {
+          const ang = Math.random() * Math.PI * 2;
+          const r = 0.25 + Math.random() * 0.55;
+          this.spawnImpactMark(
+            hitX + Math.cos(ang) * r,
+            hitZ + Math.sin(ang) * r,
+            0.34 + Math.random() * 0.28,
+            s % 2 === 0 ? 0xb5a17d : 0x9e8c6b
+          );
+        }
+      }
+    } else if (info.kind === 'newsstand') {
+      this.spawnShardBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 9 : 6, 0xdcf3fc, 0.95);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x8f6b45, 0.9);
+      const paperCount = info.destroyed ? 18 : 6;
+      const paperColors = [0xebe6dc, 0xdfd8c8, 0xd4c8b4, 0xc74b3e, 0x4b7496];
+      for (let k = 0; k < paperCount; k++) {
+        this.spawnTrashScrap(
+          hitX + (Math.random() - 0.5) * 0.45,
+          hitY + 0.15 + Math.random() * 0.4,
+          hitZ + (Math.random() - 0.5) * 0.45,
+          dirX * 0.4 + (Math.random() - 0.5) * 1.1,
+          dirZ * 0.4 + (Math.random() - 0.5) * 1.1,
+          paperColors[k % paperColors.length]
+        );
+      }
+      if (info.destroyed) {
+        this.spawnImpactMark(hitX, hitZ, 0.58, 0x4b3b2c);
+        this.spawnShardBurst(hitX, 0.85, hitZ, dirX, dirZ, 12, 0x8f6b45, 1.05);
+      }
+    } else if (info.kind === 'market_tent') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, info.colorHex || 0xa64638, 0.85);
+      const clothCount = info.destroyed ? 12 : 3;
+      for (let k = 0; k < clothCount; k++) {
+        this.spawnTrashScrap(
+          hitX + (Math.random() - 0.5) * 0.65,
+          hitY + 0.25 + Math.random() * 0.45,
+          hitZ + (Math.random() - 0.5) * 0.65,
+          dirX * 0.3 + (Math.random() - 0.5) * 0.9,
+          dirZ * 0.3 + (Math.random() - 0.5) * 0.9,
+          k % 3 === 0 ? 0xe6dfd2 : info.colorHex || 0xa64638
+        );
+      }
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, 0.9, hitZ, dirX, dirZ, 14, 0x8f6b45, 1.1);
+        this.spawnImpactMark(hitX, hitZ, 0.52, 0x5c4632);
+      }
+    } else if (info.kind === 'concrete_pipe') {
+      this.spawnConcreteImpact(hitX, hitY, hitZ, -dirX, -dirZ);
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, 6, 0x9aa0a5, 1.15);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, 0.45, hitZ, dirX, dirZ, 12, 0x8a9095, 1.15);
+        this.spawnImpactMark(hitX, hitZ, 0.65, 0x62676b);
+      }
+    } else if (info.kind === 'brick_pile') {
+      this.spawnChipBurst(hitX, hitY, hitZ, -dirX, -dirZ, isPlayerShot ? 9 : 6, 0x9e4b3a, 1.05);
+      this.spawnSmoke(hitX, hitY, hitZ, -dirX * 0.3, 0.35, -dirZ * 0.3, 0.36, 0xb87a68, 0.72, 1.2);
+      if (info.destroyed) {
+        this.spawnShardBurst(hitX, 0.45, hitZ, dirX, dirZ, 14, 0x8c4030, 1.1);
+        for (let b = 0; b < 4; b++) {
+          const ang = Math.random() * Math.PI * 2;
+          this.spawnImpactMark(
+            hitX + Math.cos(ang) * 0.4,
+            hitZ + Math.sin(ang) * 0.4,
+            0.28 + Math.random() * 0.2,
+            0x75382a
+          );
+        }
       }
     } else if (info.kind === 'plaster') {
       this.spawnSmoke(
@@ -1722,9 +1808,9 @@ export class FxPoolManager {
     item.x = x;
     item.y = y;
     item.z = z;
-    const spd = 2.4 + Math.random() * 1.5;
-    item.vx = rightX * spd - fwdX * (0.55 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.45;
-    item.vy = 2.3 + Math.random() * 1.1;
+    const spd = isShotgun ? 1.8 + Math.random() * 1.2 : 2.5 + Math.random() * 1.9;
+    item.vx = rightX * spd - fwdX * (0.4 + Math.random() * 0.85) + (Math.random() - 0.5) * 0.65;
+    item.vy = (isShotgun ? 1.9 : 2.4) + Math.random() * 1.35;
     item.vz = rightZ * spd - fwdZ * (0.55 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.45;
     item.rx = Math.random() * 6;
     item.ry = Math.random() * 6;

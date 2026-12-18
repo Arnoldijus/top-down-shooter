@@ -1909,7 +1909,11 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     | 'bottle_cluster'
     | 'trash_bag'
     | 'roadwork_pit'
-    | 'fountain';
+    | 'fountain'
+    | 'newsstand'
+    | 'market_tent'
+    | 'concrete_pipe'
+    | 'brick_pile';
 
   interface StructureBinding {
     kind: FixtureKind;
@@ -3551,6 +3555,225 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     }
   }
 
+  // 6j. Procedural Vilnius Square Mini-Scenes (Newsstands, Market Tents, Concrete Pipes & Brick Piles)
+  interface MiniSceneRuntime {
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    destroyed: boolean;
+    colorHex: number;
+    colliderId: number;
+    rootGroup: THREE.Group;
+    intactParts: THREE.Object3D[];
+    ruinParts: THREE.Object3D[];
+  }
+  const newsstandStates: MiniSceneRuntime[] = [];
+  const marketTentStates: MiniSceneRuntime[] = [];
+  const concretePipeStates: MiniSceneRuntime[] = [];
+  const brickPileStates: MiniSceneRuntime[] = [];
+
+  if (!isHub) {
+    const woodStallMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.woodCrate, color: toneHex(0x7c5b3e) }));
+    const kioskFrameMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x28323a) }));
+    const kioskGlassMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0x88b4c8) }));
+    const paperStackMat = trackMat(new THREE.MeshLambertMaterial({ color: toneHex(0xe4ddd0) }));
+    const pipeConcreteMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(0x8d9398) }));
+    const brickMat = trackMat(new THREE.MeshLambertMaterial({ map: texSet.concrete, color: toneHex(0x9a4a38) }));
+
+    // A. Procedural Newsstands / Book Kiosks
+    const newsstandAnchors: [number, number, number][] = [
+      [-15.8, 3.2, 0.18],
+      [15.8, -3.2, -0.22],
+      [-7.5, 14.5, 0.08]
+    ];
+    for (let i = 0; i < newsstandAnchors.length; i++) {
+      const [ax, az, ayaw] = newsstandAnchors[i];
+      const spot = findOpenSpot(ax + (nextRand() - 0.5) * 2.4, az + (nextRand() - 0.5) * 2.4, 1.55, 1.35);
+      if (!spot) continue;
+      const yaw = ayaw + (nextRand() - 0.5) * 0.35;
+      const col = addFixtureCollider(spot.x, spot.z, 1.05, 0.62, yaw, 'low', 1.15);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 1.45 });
+
+      const g = new THREE.Group();
+      g.position.set(spot.x, 0, spot.z);
+      g.rotation.y = -yaw;
+
+      const counter = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.05, 0.92, 1.1)), woodStallMat);
+      counter.position.set(0, 0.46, 0);
+      const glassCase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.88, 0.72, 0.88)), kioskGlassMat);
+      glassCase.position.set(0, 1.28, 0);
+      const roof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.26, 0.14, 1.34)), kioskFrameMat);
+      roof.position.set(0, 1.72, 0.04);
+      roof.rotation.x = 0.08;
+      const papers = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.42, 0.18, 0.62)), paperStackMat);
+      papers.position.set(0, 1.01, 0.12);
+
+      const ruinBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.9, 0.24, 1.05)), woodStallMat);
+      ruinBase.position.set(0, 0.12, 0);
+      ruinBase.visible = false;
+
+      g.add(counter, glassCase, roof, papers, ruinBase);
+      group.add(g);
+
+      const idx = newsstandStates.length;
+      newsstandStates.push({
+        x: spot.x,
+        z: spot.z,
+        yaw,
+        hp: 62,
+        destroyed: false,
+        colorHex: toneHex(0x88b4c8),
+        colliderId: col ? col.id : -1,
+        rootGroup: g,
+        intactParts: [counter, glassCase, roof, papers],
+        ruinParts: [ruinBase]
+      });
+      if (col) {
+        structureByColliderId.set(col.id, { kind: 'newsstand', index: idx, colorHex: toneHex(0x88b4c8) });
+      }
+    }
+
+    // B. Procedural Market / Flower Tents
+    const tentColors = [0x9c463a, 0x3b6275, 0x8e6b38];
+    const tentAnchors: [number, number, number][] = [
+      [14.8, 7.8, -0.35],
+      [-14.6, -12.4, 0.28],
+      [7.8, 14.2, -0.14]
+    ];
+    for (let i = 0; i < tentAnchors.length; i++) {
+      const [ax, az, ayaw] = tentAnchors[i];
+      const spot = findOpenSpot(ax + (nextRand() - 0.5) * 2.6, az + (nextRand() - 0.5) * 2.6, 1.75, 1.55);
+      if (!spot) continue;
+      const yaw = ayaw + (nextRand() - 0.5) * 0.4;
+      const col = addFixtureCollider(spot.x, spot.z, 1.15, 0.65, yaw, 'low', 0.92);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 1.6 });
+
+      const cHex = toneHex(tentColors[(i + (grid.seed % 3)) % tentColors.length]);
+      const canopyMat = trackMat(new THREE.MeshLambertMaterial({ color: cHex, side: THREE.DoubleSide }));
+      const g = new THREE.Group();
+      g.position.set(spot.x, 0, spot.z);
+      g.rotation.y = -yaw;
+
+      const table = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.2, 0.78, 1.1)), woodStallMat);
+      table.position.set(0, 0.39, 0);
+      const canopy = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.75, 0.56, 4)), canopyMat);
+      canopy.position.set(0, 2.38, 0);
+      canopy.rotation.y = Math.PI * 0.25;
+
+      const intact: THREE.Object3D[] = [table, canopy];
+      const postGeo = trackGeo(new THREE.BoxGeometry(0.09, 2.15, 0.09));
+      for (const sx of [-1.02, 1.02]) {
+        for (const sz of [-0.52, 0.52]) {
+          const post = new THREE.Mesh(postGeo, woodStallMat);
+          post.position.set(sx, 1.07, sz);
+          g.add(post);
+          intact.push(post);
+        }
+      }
+
+      const ruinPlank = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.15, 0.12, 0.95)), woodStallMat);
+      ruinPlank.position.set(0, 0.06, 0);
+      ruinPlank.rotation.y = 0.22;
+      ruinPlank.visible = false;
+
+      g.add(table, canopy, ruinPlank);
+      group.add(g);
+
+      const idx = marketTentStates.length;
+      marketTentStates.push({
+        x: spot.x,
+        z: spot.z,
+        yaw,
+        hp: 48,
+        destroyed: false,
+        colorHex: cHex,
+        colliderId: col ? col.id : -1,
+        rootGroup: g,
+        intactParts: intact,
+        ruinParts: [ruinPlank]
+      });
+      if (col) {
+        structureByColliderId.set(col.id, { kind: 'market_tent', index: idx, colorHex: cHex });
+      }
+    }
+
+    // C. Procedural Concrete Drainage Pipes & Terracotta Brick Piles
+    const pipeGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 2.1, 10));
+    pipeGeo.rotateZ(Math.PI * 0.5);
+    const pipeAnchors: [number, number, number][] = [
+      [-9.2, 6.2, 0.42],
+      [9.4, -6.5, -0.38],
+      [0.5, 13.8, 0.05]
+    ];
+    for (let i = 0; i < pipeAnchors.length; i++) {
+      const [ax, az, ayaw] = pipeAnchors[i];
+      const spot = findOpenSpot(ax + (nextRand() - 0.5) * 2.2, az + (nextRand() - 0.5) * 2.2, 1.35, 1.15);
+      if (!spot) continue;
+      const yaw = ayaw + (nextRand() - 0.5) * 0.3;
+      const isPipes = i % 2 === 0;
+      const col = addFixtureCollider(spot.x, spot.z, 1.05, 0.52, yaw, 'low', 0.92);
+      placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 1.25 });
+
+      const g = new THREE.Group();
+      g.position.set(spot.x, 0, spot.z);
+      g.rotation.y = -yaw;
+
+      if (isPipes) {
+        const p1 = new THREE.Mesh(pipeGeo, pipeConcreteMat);
+        p1.position.set(0, 0.32, -0.34);
+        const p2 = new THREE.Mesh(pipeGeo, pipeConcreteMat);
+        p2.position.set(0, 0.32, 0.34);
+        const p3 = new THREE.Mesh(pipeGeo, pipeConcreteMat);
+        p3.position.set(0, 0.86, 0);
+        g.add(p1, p2, p3);
+        group.add(g);
+
+        const idx = concretePipeStates.length;
+        concretePipeStates.push({
+          x: spot.x,
+          z: spot.z,
+          yaw,
+          hp: 145,
+          destroyed: false,
+          colorHex: toneHex(0x8d9398),
+          colliderId: col ? col.id : -1,
+          rootGroup: g,
+          intactParts: [p3],
+          ruinParts: []
+        });
+        if (col) {
+          structureByColliderId.set(col.id, { kind: 'concrete_pipe', index: idx, colorHex: toneHex(0x8d9398) });
+        }
+      } else {
+        const b1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.75, 0.44, 0.92)), brickMat);
+        b1.position.set(0, 0.22, 0);
+        const b2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.42, 0.4, 0.78)), brickMat);
+        b2.position.set(0.06, 0.64, -0.04);
+        b2.rotation.y = 0.08;
+        g.add(b1, b2);
+        group.add(g);
+
+        const idx = brickPileStates.length;
+        brickPileStates.push({
+          x: spot.x,
+          z: spot.z,
+          yaw,
+          hp: 85,
+          destroyed: false,
+          colorHex: toneHex(0x9a4a38),
+          colliderId: col ? col.id : -1,
+          rootGroup: g,
+          intactParts: [b2],
+          ruinParts: []
+        });
+        if (col) {
+          structureByColliderId.set(col.id, { kind: 'brick_pile', index: idx, colorHex: toneHex(0x9a4a38) });
+        }
+      }
+    }
+  }
+
   const hitTree = (treeIdx: number, dirX: number, dirZ: number) => {
     const ts = treeStates[treeIdx];
     if (!ts) return;
@@ -4165,6 +4388,62 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           trashBagMeshRef.instanceMatrix.needsUpdate = true;
         }
         if (tb.colliderId >= 0) spatialHash.disableCollider(tb.colliderId);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'newsstand') {
+      const ns = newsstandStates[binding.index];
+      const out = makeDefaultStructHit('newsstand', ns ? ns.colorHex : 0x88b4c8);
+      if (!ns || ns.destroyed) return out;
+      ns.hp -= damage;
+      if (ns.hp <= 0) {
+        ns.destroyed = true;
+        out.destroyed = true;
+        for (const p of ns.intactParts) p.visible = false;
+        for (const p of ns.ruinParts) p.visible = true;
+        if (ns.colliderId >= 0) spatialHash.disableCollider(ns.colliderId);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'market_tent') {
+      const mt = marketTentStates[binding.index];
+      const out = makeDefaultStructHit('market_tent', mt ? mt.colorHex : 0x9c463a);
+      if (!mt || mt.destroyed) return out;
+      mt.hp -= damage;
+      if (mt.hp <= 0) {
+        mt.destroyed = true;
+        out.destroyed = true;
+        for (const p of mt.intactParts) p.visible = false;
+        for (const p of mt.ruinParts) p.visible = true;
+        if (mt.colliderId >= 0) spatialHash.disableCollider(mt.colliderId);
+      }
+      return out;
+    }
+
+    if (binding.kind === 'concrete_pipe') {
+      const cp = concretePipeStates[binding.index];
+      const out = makeDefaultStructHit('concrete_pipe', cp ? cp.colorHex : 0x8d9398);
+      if (!cp || cp.destroyed) return out;
+      cp.hp -= damage;
+      if (cp.hp <= 0) {
+        cp.destroyed = true;
+        out.destroyed = true;
+        for (const p of cp.intactParts) p.visible = false;
+      }
+      return out;
+    }
+
+    if (binding.kind === 'brick_pile') {
+      const bp = brickPileStates[binding.index];
+      const out = makeDefaultStructHit('brick_pile', bp ? bp.colorHex : 0x9a4a38);
+      if (!bp || bp.destroyed) return out;
+      bp.hp -= damage;
+      if (bp.hp <= 0) {
+        bp.destroyed = true;
+        out.destroyed = true;
+        for (const p of bp.intactParts) p.visible = false;
       }
       return out;
     }
