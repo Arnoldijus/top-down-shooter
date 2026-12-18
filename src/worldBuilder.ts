@@ -342,6 +342,34 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
   // 1. Baked Overcast Ground Plane
   const groundTex = bakeGroundTexture(grid);
+  if (!isHub && groundTex.image instanceof HTMLCanvasElement) {
+    const gCanvas = groundTex.image;
+    const gCtx = gCanvas.getContext('2d');
+    if (gCtx) {
+      const img = gCtx.getImageData(0, 0, gCanvas.width, gCanvas.height);
+      const d = img.data;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      const pxCount = Math.max(1, d.length >> 2);
+      for (let i = 0; i < d.length; i += 4) {
+        sumR += d[i];
+        sumG += d[i + 1];
+        sumB += d[i + 2];
+      }
+      const meanR = sumR / pxCount;
+      const meanG = sumG / pxCount;
+      const meanB = sumB / pxCount;
+      const keep = 0.64;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = Math.max(0, Math.min(255, Math.round(meanR + (d[i] - meanR) * keep)));
+        d[i + 1] = Math.max(0, Math.min(255, Math.round(meanG + (d[i + 1] - meanG) * keep)));
+        d[i + 2] = Math.max(0, Math.min(255, Math.round(meanB + (d[i + 2] - meanB) * keep)));
+      }
+      gCtx.putImageData(img, 0, 0);
+      groundTex.needsUpdate = true;
+    }
+  }
   const groundGeo = trackGeo(new THREE.PlaneGeometry(grid.worldSize, grid.worldSize));
   const groundMat = trackMat(
     grid.atmosphere === 'night_rain'

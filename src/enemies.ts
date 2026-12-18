@@ -442,6 +442,7 @@ export interface EnemyUnit {
   armor: ArmorPlates | null;
   bodyMats: THREE.MeshLambertMaterial[];
   baseColors: number[];
+  outlineMeshes: THREE.Mesh[];
 }
 
 export interface EnemyRayHit {
@@ -566,6 +567,7 @@ export class EnemyManager {
   private readonly bossCrestGeo: THREE.BoxGeometry;
   private readonly bossPauldronGeo: THREE.BoxGeometry;
   private readonly shadowMat: THREE.MeshBasicMaterial;
+  private readonly outlineMat: THREE.MeshBasicMaterial;
   private readonly iceMat: THREE.MeshLambertMaterial;
   private readonly flashMat: THREE.MeshBasicMaterial;
   private readonly glintMat: THREE.MeshBasicMaterial;
@@ -678,7 +680,7 @@ export class EnemyManager {
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
     this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
-    this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.56, 12));
+    this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.66, 12));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
@@ -696,10 +698,16 @@ export class EnemyManager {
 
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0x0b0e10,
+        color: 0x080a0c,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.64,
         depthWrite: false
+      })
+    );
+    this.outlineMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x0a0d11,
+        side: THREE.BackSide
       })
     );
     this.iceMat = this.trackMat(
@@ -1067,6 +1075,7 @@ export class EnemyManager {
     root.add(bodyPivot);
 
     const bodyMats: THREE.MeshLambertMaterial[] = [];
+    const outlineMeshes: THREE.Mesh[] = [];
     const baseColors: number[] = [];
     const makeMat = (hex: number) => {
       const m = new THREE.MeshLambertMaterial({ color: hex });
@@ -1128,7 +1137,7 @@ export class EnemyManager {
           ? 0x6c6548
           : sp.bossKind === 'budelis'
             ? 0x5b646d
-            : 0x626c70;
+            : 0x84939c;
 
     const makeFlatMat = (hex: number) => {
       const m = new THREE.MeshLambertMaterial({ color: hex, flatShading: true });
@@ -1174,15 +1183,15 @@ export class EnemyManager {
     if (sp.archetype === 'rusher' && !isBoss) {
       // SCULPTED FLAT-SHADED LOW-POLY RUSHER (Matched to turnaround reference)
       const rg = this.getRusherGeos();
-      const rShirtMat = makeFlatMat(0x8e2c2a);       // Weathered crimson tactical shirt
+      const rShirtMat = makeFlatMat(0xb63632);       // Weathered crimson tactical shirt
       const rShirtDarkMat = makeFlatMat(0x6e201f);   // Collar/cuff shadow crimson
       const rPantsMat = makeFlatMat(0x323532);       // Dark charcoal-olive cargo pants
       const rBootMat = makeFlatMat(0x1f2225);        // Dark combat boots & gloves
       const rHarnessMat = makeFlatMat(0x2c3034);     // Dark slate shoulder harness & belt
-      const rHelmetMat = makeFlatMat(0x454a50);      // Faceted dark charcoal helmet
+      const rHelmetMat = makeFlatMat(0x5f6872);      // Faceted dark charcoal helmet
       const rStrapMat = makeFlatMat(0x6e5842);       // Brown helmet goggle strap
       const rPouchMat = makeFlatMat(0x876e4e);       // Khaki-tan belt pouches
-      const rGoggleRedMat = makeFlatMat(0xd42622);   // Crimson-red tactical goggle lenses
+      const rGoggleRedMat = makeFlatMat(0xff3b30);   // Crimson-red tactical goggle lenses
       const rSkinMat = makeFlatMat(0xd19f80);        // Warm low-poly skin
       const rWrapMat = makeFlatMat(0x3b3835);        // Dark forearm wraps
       const rBladeMat = makeFlatMat(0x90969c);       // Weathered steel machete & knife blades
@@ -1261,6 +1270,10 @@ export class EnemyManager {
 
       const collarMesh = new THREE.Mesh(rg.collar, rShirtDarkMat);
       collarMesh.position.set(0, 0.56, 0);
+      const rChestOutline = new THREE.Mesh(rg.chest, this.outlineMat);
+      rChestOutline.scale.set(1.12, 1.07, 1.15);
+      chestMesh.add(rChestOutline);
+      outlineMeshes.push(rChestOutline);
       torsoGroup.add(waistMesh, chestMesh, collarMesh);
 
       // 4. Head, Faceted Dark Helmet, Brown Strap, Red Goggles & Half-Face Mask
@@ -1272,6 +1285,10 @@ export class EnemyManager {
 
       const helmetDome = new THREE.Mesh(rg.helmetDome, rHelmetMat);
       helmetDome.position.set(0, 0.23, -0.006);
+      const rHelmOutline = new THREE.Mesh(rg.helmetDome, this.outlineMat);
+      rHelmOutline.scale.set(1.11, 1.11, 1.11);
+      helmetDome.add(rHelmOutline);
+      outlineMeshes.push(rHelmOutline);
       const helmetSkirt = new THREE.Mesh(rg.helmetSkirt, rHelmetMat);
       helmetSkirt.position.set(0, 0.225, -0.012);
       const helmetStrap = new THREE.Mesh(rg.helmetStrap, rStrapMat);
@@ -1415,8 +1432,19 @@ export class EnemyManager {
       waistMesh.position.set(0, 0.11, 0);
       chestMesh = new THREE.Mesh(this.chestGeo, torsoMat);
       chestMesh.position.set(0, 0.38, 0.01);
-      const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, torsoMat);
+      const shoulderYokeMat = makeMat(
+        sp.archetype === 'trooper' ? 0x76826d : sp.archetype === 'grenadier' ? 0x8d8658 : jacketColor
+      );
+      const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, shoulderYokeMat);
       shoulderYoke.position.set(0, 0.52, 0);
+      const yokeOutline = new THREE.Mesh(this.shoulderYokeGeo, this.outlineMat);
+      yokeOutline.scale.set(1.09, 1.16, 1.16);
+      shoulderYoke.add(yokeOutline);
+      outlineMeshes.push(yokeOutline);
+      const chestOutline = new THREE.Mesh(this.chestGeo, this.outlineMat);
+      chestOutline.scale.set(1.1, 1.07, 1.14);
+      chestMesh.add(chestOutline);
+      outlineMeshes.push(chestOutline);
       const collarMesh = new THREE.Mesh(this.collarGeo, legMat);
       collarMesh.position.set(0, 0.59, 0);
       torsoGroup.add(waistMesh, chestMesh, shoulderYoke, collarMesh);
@@ -1426,6 +1454,10 @@ export class EnemyManager {
       neckMesh.position.set(0, 0.05, 0);
       const headMesh = new THREE.Mesh(this.headGeo, headMat);
       headMesh.position.set(0, 0.19, 0.01);
+      const headOutline = new THREE.Mesh(this.headGeo, this.outlineMat);
+      headOutline.scale.set(1.16, 1.14, 1.16);
+      headMesh.add(headOutline);
+      outlineMeshes.push(headOutline);
       headGroup.add(neckMesh, headMesh);
       if (!effectiveArmored && sp.archetype !== 'rusher') {
         const hairCap = new THREE.Mesh(this.hairCapGeo, gunMat);
@@ -1549,7 +1581,7 @@ export class EnemyManager {
           ? 0xf5a824
           : sp.bossKind === 'twin_grenadier'
             ? 0xd6892f
-            : 0xc29c3e;
+            : 0xe4b844;
       const packMesh = new THREE.Mesh(this.grenadierPackGeo, makeMat(packColor));
       if (sp.bossKind === 'pirotechnikas') {
         packMesh.scale.set(1.5, 1.48, 1.6);
@@ -1560,7 +1592,7 @@ export class EnemyManager {
       }
       torsoGroup.add(packMesh);
     } else if (sp.archetype === 'trooper') {
-      const helmetMesh = new THREE.Mesh(this.helmetGeo, makeMat(0x3f473c));
+      const helmetMesh = new THREE.Mesh(this.helmetGeo, makeMat(0x7c8a72));
       helmetMesh.position.set(0, 0.24, 0);
       headGroup.add(helmetMesh);
     }
@@ -1921,7 +1953,8 @@ export class EnemyManager {
       shadowMesh,
       armor,
       bodyMats,
-      baseColors
+      baseColors,
+      outlineMeshes
     };
   }
 
@@ -2483,6 +2516,9 @@ export class EnemyManager {
     e.telegraphLean = 0;
     e.headGroup.rotation.set(0, 0, 0);
     e.chestMesh.scale.set(1, 1, 1);
+    for (let m = 0; m < e.outlineMeshes.length; m++) {
+      e.outlineMeshes[m].visible = false;
+    }
     for (let m = 0; m < e.bodyMats.length; m++) {
       e.bodyMats[m].color.setHex(e.baseColors[m]);
       e.bodyMats[m].emissive.setHex(0x000000);

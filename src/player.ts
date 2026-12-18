@@ -456,13 +456,13 @@ export class PlayerController {
       return m;
     };
 
-    const shadowGeo = addGeo(new THREE.CircleGeometry(0.56, 12));
+    const shadowGeo = addGeo(new THREE.CircleGeometry(0.66, 12));
     shadowGeo.rotateX(-Math.PI * 0.5);
     const shadowMat = addMat(
       new THREE.MeshBasicMaterial({
-        color: 0x0b0e10,
+        color: 0x080a0c,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.64,
         depthWrite: false
       })
     );
@@ -483,14 +483,14 @@ export class PlayerController {
     const pelvisMat = makeFlatMat(0x323638);       // Dark charcoal pelvis & lower waist
     const beltMat = makeFlatMat(0x272a2d);         // Tactical belt
     const buckleMat = makeFlatMat(0x4e5357);       // Belt buckle
-    const chestMat = makeFlatMat(0x787e5c);        // Medium olive-sage plate carrier
+    const chestMat = makeFlatMat(0x8c946d);        // Medium olive-sage plate carrier
     const chestShadeMat = makeFlatMat(0x63694c);   // Lower chest bevel plate
-    const yokeMat = makeFlatMat(0xa0a682);         // Pale sage-olive shoulder yoke & pauldrons
+    const yokeMat = makeFlatMat(0xbec69c);         // Pale sage-olive shoulder yoke & pauldrons
     const upperArmMat = makeFlatMat(0x7d8460);     // Olive-sage upper arms
     const forearmMat = makeFlatMat(0x43484d);      // Dark charcoal forearms
     const jointDarkMat = makeFlatMat(0x232629);    // Shoulder/elbow inner joints & collar
     const gloveMat = makeFlatMat(0x24272b);        // Tactical gloves
-    const helmetMat = makeFlatMat(0x646e57);       // Faceted olive-grey ballistic helmet
+    const helmetMat = makeFlatMat(0x849274);       // Faceted olive-grey ballistic helmet
     const nvgMat = makeFlatMat(0xa19476);          // Khaki-tan NVG shroud frame
     const nvgRecessMat = makeFlatMat(0x3b4235);    // Recessed inner NVG slot
     const goggleFrameMat = makeFlatMat(0x464e55);  // Slate-grey goggle frame
@@ -602,6 +602,10 @@ export class PlayerController {
     frontLowerPlate.rotation.x = 0.22;
 
     this.chestMesh.add(frontUpperPlate, frontLowerPlate);
+    const outlineMat = addMat(new THREE.MeshBasicMaterial({ color: 0x090c10, side: THREE.BackSide }));
+    const chestOutline = new THREE.Mesh(chestCoreGeo, outlineMat);
+    chestOutline.scale.set(1.12, 1.07, 1.14);
+    this.chestMesh.add(chestOutline);
     this.torsoGroup.add(this.chestMesh);
 
     // Pale sage-olive shoulder yoke & flared angled pauldrons (key top-down silhouette!)
@@ -634,6 +638,9 @@ export class PlayerController {
     strapR.position.set(-0.145, 0.055, -0.01);
 
     shoulderYoke.add(leftPauldron, rightPauldron, leftSock, rightSock, strapL, strapR);
+    const yokeOutline = new THREE.Mesh(yokeGeo, outlineMat);
+    yokeOutline.scale.set(1.09, 1.14, 1.14);
+    shoulderYoke.add(yokeOutline);
     this.torsoGroup.add(shoulderYoke);
 
     // Dark collar ring
@@ -692,6 +699,9 @@ export class PlayerController {
     domeGeo.scale(0.98, 0.96, 1.04);
     const helmetDome = new THREE.Mesh(domeGeo, helmetMat);
     helmetDome.position.set(0, 0.235, -0.008);
+    const domeOutline = new THREE.Mesh(domeGeo, outlineMat);
+    domeOutline.scale.set(1.11, 1.11, 1.11);
+    helmetDome.add(domeOutline);
 
     // Flared lower helmet ear/nape skirt
     const skirtGeo = addGeo(new THREE.CylinderGeometry(0.204, 0.222, 0.09, 10));
