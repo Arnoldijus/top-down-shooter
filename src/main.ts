@@ -2185,9 +2185,13 @@ function getMoveInput(): { moveX: number; moveZ: number } {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) inRight -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) inRight += 1;
   }
-  // Rotate screen-space WASD to match angled isometric camera (NE at top)
-  const moveX = inRight * 0.848 + inUp * 0.53;
-  const moveZ = inRight * 0.53 - inUp * 0.848;
+  // Dynamically align WASD to the active camera angle so controls never desync
+  const camBack = pixelRenderer.getCamForwardXZ();
+  const len = Math.hypot(camBack.x, camBack.z) || 1;
+  const bx = camBack.x / len;
+  const bz = camBack.z / len;
+  const moveX = inRight * bz - inUp * bx;
+  const moveZ = -inRight * bx - inUp * bz;
   return { moveX, moveZ };
 }
 

@@ -38,10 +38,10 @@ export class PixelRenderer {
   private readonly ndc = new THREE.Vector2();
   private readonly hitVec = new THREE.Vector3();
 
-  // Angled isometric 2.5D camera (NW at top, Hades 2 style) for wider arena readability
-  private readonly camOffsetX = 9.54;
+  // Angled isometric 2.5D camera (40 deg, NE at top, Hades 2 style) for wider arena readability
+  private readonly camOffsetX = -11.6;
   private readonly camOffsetY = 20.4;
-  private readonly camOffsetZ = 15.26;
+  private readonly camOffsetZ = 13.8;
 
   constructor(mount: HTMLElement, renderHeight: number, statusCb: RendererStatusCallback) {
     this.mount = mount;
@@ -394,7 +394,7 @@ export class PixelRenderer {
   }
 
   getCamForwardXZ(): { x: number; z: number } {
-    return { x: 0.53, z: 0.848 };
+    return { x: -0.644, z: 0.765 };
   }
 
   isContextLost(): boolean {
