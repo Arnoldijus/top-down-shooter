@@ -2277,7 +2277,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const [ax, az, ayaw] = binAnchors[i];
       const spot = findOpenSpot(ax, az, 0.72, 0.55);
       if (!spot) continue;
-      const col = addFixtureCollider(spot.x, spot.z, 0.36, 0.36, 0, 'low', 0.94);
+      const col = addFixtureCollider(spot.x, spot.z, 0.36, 0.36, 0, 'low', 0.94, true);
       placedFixtureSpots.push({ x: spot.x, z: spot.z, r: 0.55 });
       validBins.push({
         x: spot.x,
@@ -2292,7 +2292,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       if (!spatialHash.isWalkableCell(sc.x, sc.z) || spatialHash.isPointBlocked(sc.x, sc.z, 0.42)) {
         continue;
       }
-      const col = addFixtureCollider(sc.x, sc.z, 0.36, 0.36, 0, 'low', 0.94);
+      const col = addFixtureCollider(sc.x, sc.z, 0.36, 0.36, 0, 'low', 0.94, true);
       placedFixtureSpots.push({ x: sc.x, z: sc.z, r: 0.55 });
       validBins.push({
         x: sc.x,
@@ -2833,7 +2833,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       let ri = 0;
       for (let pi = 0; pi < pitSpecs.length; pi++) {
         const pit = pitSpecs[pi];
-        const col = addFixtureCollider(pit.x, pit.z, pit.pw * 0.48, pit.pd * 0.48, pit.yaw, 'low', 0.24);
+        const col = addFixtureCollider(pit.x, pit.z, pit.pw * 0.48, pit.pd * 0.48, pit.yaw, 'low', 0.24, true);
         if (col) {
           structureByColliderId.set(col.id, {
             kind: 'roadwork_pit',
@@ -3084,7 +3084,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       sMesh.frustumCulled = false;
       for (let i = 0; i < slabSpecs.length; i++) {
         const sl = slabSpecs[i];
-        const col = addFixtureCollider(sl.x, sl.z, 0.52, 0.42, sl.yaw, 'low', 0.48);
+        const col = addFixtureCollider(sl.x, sl.z, 0.52, 0.42, sl.yaw, 'low', 0.48, true);
         if (col) {
           structureByColliderId.set(col.id, {
             kind: 'concrete',
@@ -3325,7 +3325,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       group.add(botMesh);
     }
 
-    const tableSpecs = grid.cafeItems.filter((c) => c.kind === 'table');
+    const tableSpecs = grid.cafeItems.filter((c, i) => c.kind === 'table' && i % 2 === 0);
     if (tableSpecs.length > 0) {
       const topGeo = trackGeo(new THREE.CylinderGeometry(0.46, 0.46, 0.06, 10));
       topGeo.translate(0, 0.74, 0);
@@ -3342,7 +3342,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < tableSpecs.length; i++) {
         const ts = tableSpecs[i];
-        const col = addFixtureCollider(ts.x, ts.z, 0.44, 0.44, ts.yaw, 'low', 0.78);
+        const col = addFixtureCollider(ts.x, ts.z, 0.44, 0.44, ts.yaw, 'low', 0.78, true);
         placedFixtureSpots.push({ x: ts.x, z: ts.z, r: 0.55 });
 
         dummy.position.set(ts.x, 0, ts.z);
@@ -3390,7 +3390,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       group.add(tTopMesh, tBaseMesh);
     }
 
-    const chairSpecs = grid.cafeItems.filter((c) => c.kind === 'chair');
+    const chairSpecs = grid.cafeItems.filter((c, i) => c.kind === 'chair' && i % 3 === 0);
     if (chairSpecs.length > 0) {
       const seatGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.06, 0.42));
       seatGeo.translate(0, 0.42, 0);
@@ -3468,7 +3468,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
       for (let i = 0; i < umbrellaSpecs.length; i++) {
         const umb = umbrellaSpecs[i];
-        const col = addFixtureCollider(umb.x, umb.z, 0.2, 0.2, umb.yaw, 'high', 2.25);
+        const col = addFixtureCollider(umb.x, umb.z, 0.2, 0.2, umb.yaw, 'high', 2.25, true);
         placedFixtureSpots.push({ x: umb.x, z: umb.z, r: 0.35 });
 
         dummy.position.set(umb.x, 0, umb.z);

@@ -887,6 +887,10 @@ export class EnemyManager {
       this.speedScratch.sprint = 3.1;
       this.speedScratch.tactical = 2.4;
     }
+    if (e.legWounded) {
+      this.speedScratch.sprint *= 0.62;
+      this.speedScratch.tactical *= 0.62;
+    }
     return this.speedScratch;
   }
 
@@ -4852,7 +4856,7 @@ export class EnemyManager {
         const mat = e.bodyMats[m];
         mat.color.setHex(e.baseColors[m]);
         if (e.hitFlashTimer > 0) {
-          mat.emissive.setHex(0x885c42);
+          mat.emissive.setHex(0xbcc6d0);
         } else if (e.finishable) {
           if (e.freezeTimer > 0) {
             mat.color.lerp(this.frostColor, 0.55);
@@ -4988,7 +4992,7 @@ export class EnemyManager {
         );
         e.x = moveOut.x;
         e.z = moveOut.z;
-        const drag = Math.max(0, 1 - dt * 8.5);
+        const drag = Math.max(0, 1 - dt * 6.8);
         e.stumbleVelX *= drag;
         e.stumbleVelZ *= drag;
       }
@@ -5203,7 +5207,7 @@ export class EnemyManager {
             e.sprinting = true;
             e.planted = false;
             e.crouchAmount += (0 - e.crouchAmount) * Math.min(1, dt * 14);
-            const lungeSpd = 10.2;
+            const lungeSpd = 11.4;
             e.vx = e.meleeLungeDirX * lungeSpd;
             e.vz = e.meleeLungeDirZ * lungeSpd;
             moveSpeed = lungeSpd;
@@ -5231,7 +5235,7 @@ export class EnemyManager {
               }
             }
             if (e.meleeLungeTimer <= 0) {
-              e.meleeCooldown = 1.0;
+              e.meleeCooldown = 1.15;
             }
           } else if (e.meleeWindupTimer > 0) {
             e.vx = 0;
@@ -5261,7 +5265,7 @@ export class EnemyManager {
             moveSpeed = 0;
             e.planted = true;
             e.sprinting = false;
-            e.meleeWindupTimer = 0.32;
+            e.meleeWindupTimer = 0.36;
             e.meleeLungeDirX = dirPX;
             e.meleeLungeDirZ = dirPZ;
             const desiredYaw = Math.atan2(dirPX, dirPZ);
@@ -5312,10 +5316,10 @@ export class EnemyManager {
               const sdx = e.x - o.x;
               const sdz = e.z - o.z;
               const sdSq = sdx * sdx + sdz * sdz;
-              if (sdSq > 0.001 && sdSq < 2.25) {
+              if (sdSq > 0.001 && sdSq < 3.4) {
                 const sd = Math.sqrt(sdSq);
-                targetVx += (sdx / sd) * (1.5 - sd) * 2.4;
-                targetVz += (sdz / sd) * (1.5 - sd) * 2.4;
+                targetVx += (sdx / sd) * (1.85 - sd) * 3.4;
+                targetVz += (sdz / sd) * (1.85 - sd) * 3.4;
               }
             }
 

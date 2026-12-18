@@ -404,7 +404,8 @@ export class PlayerController {
 
   // Crisp directional Dash (replaces combat roll; zero bullet time / hitstop)
   dashTimer = 0;
-  dashDuration = 0.22;
+  dashDuration = 0.21;
+  dashSprintTimer = 0;
   dashCooldownTimer = 0;
   dashIframeTimer = 0;
   private dashBufferTimer = 0;
@@ -1677,7 +1678,8 @@ export class PlayerController {
       this.dashDirZ = Math.cos(this.aimYaw);
     }
     this.dashTimer = this.dashDuration;
-    this.dashIframeTimer = 0.25;
+    this.dashSprintTimer = 0.42;
+    this.dashIframeTimer = 0.26;
     this.vaulting = this.ownLowCoverIds.size > 0;
     this.perfectDodgeTriggeredThisDash = false;
     this.dashCooldownTimer = Math.max(0.8, Math.min(30, settings.dashCooldown));
@@ -1692,7 +1694,7 @@ export class PlayerController {
     this.recoilBodyKick = 0;
     this.recoilBodyVel = 0;
     this.shoveAnimTimer = 0;
-    this.fireCooldown = Math.min(this.fireCooldown, this.dashDuration);
+    this.fireCooldown = 0;
     if (this.reloading) {
       const reloadProgress = 1 - this.reloadTimer / Math.max(0.01, this.reloadDuration);
       if (reloadProgress >= 0.75) {
@@ -1951,7 +1953,7 @@ export class PlayerController {
     }
 
     const turnSpeed =
-      this.weapon === 'pistol' ? settings.pistolTurnSpeed : settings.rifleTurnSpeed;
+      (this.weapon === 'pistol' ? settings.pistolTurnSpeed : settings.rifleTurnSpeed) * 3.2;
     const yawErr = wrapAngle(this.aimYaw - this.torsoYaw);
     const maxTurnStep = turnSpeed * dt;
     let actualTurnRate = 0;
@@ -1975,12 +1977,14 @@ export class PlayerController {
       this.ownLowCoverIds.clear();
     }
 
-    // 3. Movement with collision sliding (or crisp directional Dash burst)
+    // 3. Fluid Hades-style movement: sleek collision, dash-to-sprint momentum & distance-synced stride
     let speed = 0;
+    const prevMoveX = this.x;
+    const prevMoveZ = this.z;
     if (this.dashTimer > 0) {
       this.dashTimer = Math.max(0, this.dashTimer - dt);
       const frac = this.dashTimer / this.dashDuration;
-      const dashSpd = 12.5 + frac * 6.5;
+      const dashSpd = 11.5 + frac * 7.5;
       this.vx = this.dashDirX * dashSpd;
       this.vz = this.dashDirZ * dashSpd;
       speed = dashSpd;
@@ -1990,12 +1994,12 @@ export class PlayerController {
         this.z,
         this.x + this.vx * dt,
         this.z + this.vz * dt,
-        0.46,
+        0.37,
         this.moveOut
       );
       this.x = this.moveOut.x;
       this.z = this.moveOut.z;
-      this.walkPhase += dt * speed * 2.2;
+      this.walkPhase += Math.hypot(this.x - prevMoveX, this.z - prevMoveZ) * 2.2;
       this.legYaw = Math.atan2(this.dashDirX, this.dashDirZ);
 
       this.dashDustAccum += dt;
@@ -2018,15 +2022,25 @@ export class PlayerController {
       const inLen = Math.hypot(input.moveX, input.moveZ);
       const nx = inLen > 0.01 ? input.moveX / inLen : 0;
       const nz = inLen > 0.01 ? input.moveZ / inLen : 0;
-      const crouchMul = this.crouchAmount > 0.5 ? 0.68 : 1.0;
-      const weaponMul = this.weapon === 'rifle' ? 0.91 : 1.0;
-      const momentumMul = this.momentumTimer > 0 ? 1.15 : 1.0;
-      const firingMul = this.firingMoveTimer > 0 ? settings.firingSpeedMul : 1.0;
-      const maxSpd = settings.playerMoveSpeed * crouchMul * weaponMul * momentumMul * firingMul;
+      if (this.dashSprintTimer > 0) {
+        this.dashSprintTimer = inLen > 0.01 ? Math.max(0, this.dashSprintTimer - dt) : 0;
+      }
+      const dashSprintMul = 1.0 + 0.34 * (this.dashSprintTimer / 0.42);
+      const crouchMul = this.crouchAmount > 0.5 ? 0.72 : 1.0;
+      const weaponMul = this.weapon === 'rifle' ? 0.95 : 1.0;
+      const momentumMul = this.momentumTimer > 0 ? 1.18 : 1.0;
+      const firingMul =
+        this.firingMoveTimer > 0
+          ? this.weapon === 'pistol'
+            ? 0.96
+            : Math.max(0.86, settings.firingSpeedMul)
+          : 1.0;
+      const maxSpd =
+        settings.playerMoveSpeed * crouchMul * weaponMul * momentumMul * firingMul * dashSprintMul;
 
       const targetVx = nx * maxSpd;
       const targetVz = nz * maxSpd;
-      const accel = inLen > 0.01 ? 15.0 : 18.0;
+      const accel = inLen > 0.01 ? 26.0 : 24.0;
       this.vx += (targetVx - this.vx) * Math.min(1, dt * accel);
       this.vz += (targetVz - this.vz) * Math.min(1, dt * accel);
 
@@ -2037,28 +2051,29 @@ export class PlayerController {
           this.z,
           this.x + this.vx * dt,
           this.z + this.vz * dt,
-          0.46,
+          0.37,
           this.moveOut
         );
         this.x = this.moveOut.x;
         this.z = this.moveOut.z;
       }
-      if (inLen > 0.01 && speed > 0.18) {
+      const movedDist = Math.hypot(this.x - prevMoveX, this.z - prevMoveZ);
+      if (inLen > 0.01 && movedDist > 0.002) {
         const aimDirX = Math.sin(this.torsoYaw);
         const aimDirZ = Math.cos(this.torsoYaw);
-        const forwardDot = (this.vx * aimDirX + this.vz * aimDirZ) / speed;
+        const forwardDot = (this.vx * aimDirX + this.vz * aimDirZ) / Math.max(0.01, speed);
         const isBackpedaling = forwardDot < -0.25;
-        this.walkPhase += (isBackpedaling ? -1 : 1) * dt * speed * 2.8;
+        this.walkPhase += (isBackpedaling ? -1 : 1) * movedDist * 2.55;
 
         const moveYaw = Math.atan2(this.vx, this.vz);
         const desiredLegYaw = isBackpedaling ? wrapAngle(moveYaw + Math.PI) : moveYaw;
-        const relToTorso = Math.max(-0.78, Math.min(0.78, wrapAngle(desiredLegYaw - this.torsoYaw)));
+        const relToTorso = Math.max(-0.85, Math.min(0.85, wrapAngle(desiredLegYaw - this.torsoYaw)));
         const clampedLegYaw = wrapAngle(this.torsoYaw + relToTorso);
         const legErr = wrapAngle(clampedLegYaw - this.legYaw);
-        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 12));
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 16));
       } else {
         const legErr = wrapAngle(this.torsoYaw - this.legYaw);
-        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 8));
+        this.legYaw = wrapAngle(this.legYaw + legErr * Math.min(1, dt * 11));
       }
     }
 
@@ -2154,8 +2169,8 @@ export class PlayerController {
     this.idleBreathPhase += dt * 2.3;
     const relFwd = this.vx * Math.sin(this.torsoYaw) + this.vz * Math.cos(this.torsoYaw);
     const relLeft = this.vx * Math.cos(this.torsoYaw) - this.vz * Math.sin(this.torsoYaw);
-    const targetLeanFwd = Math.max(-1, Math.min(1, relFwd / 5.5)) * 0.14;
-    const targetLeanSide = Math.max(-1, Math.min(1, -relLeft / 5.5)) * 0.12;
+    const targetLeanFwd = Math.max(-1, Math.min(1, relFwd / 5.2)) * 0.19;
+    const targetLeanSide = Math.max(-1, Math.min(1, -relLeft / 5.2)) * 0.16;
     const leanAlpha = Math.min(1, dt * 11);
     this.moveLeanFwd += (targetLeanFwd - this.moveLeanFwd) * leanAlpha;
     this.moveLeanSide += (targetLeanSide - this.moveLeanSide) * leanAlpha;

@@ -38,9 +38,10 @@ export class PixelRenderer {
   private readonly ndc = new THREE.Vector2();
   private readonly hitVec = new THREE.Vector3();
 
-  // Closer, grounded 2.5D tactical camera for clear silhouette & combat readability
-  private readonly camOffsetY = 18.8;
-  private readonly camOffsetZ = 15.6;
+  // Angled isometric 2.5D camera (NW at top, Hades 2 style) for wider arena readability
+  private readonly camOffsetX = 9.54;
+  private readonly camOffsetY = 20.4;
+  private readonly camOffsetZ = 15.26;
 
   constructor(mount: HTMLElement, renderHeight: number, statusCb: RendererStatusCallback) {
     this.mount = mount;
@@ -304,7 +305,7 @@ export class PixelRenderer {
     this.kickVelX += dirX * strength * 24.0;
     this.kickVelZ += dirZ * strength * 24.0;
     // Clamp max kick offset so view remains crisp, punchy and readable
-    const maxOffset = 1.75;
+    const maxOffset = 1.15;
     this.kickX = Math.max(-maxOffset, Math.min(maxOffset, this.kickX + dirX * strength * 0.55));
     this.kickZ = Math.max(-maxOffset, Math.min(maxOffset, this.kickZ + dirZ * strength * 0.55));
   }
@@ -336,7 +337,7 @@ export class PixelRenderer {
       this.focusZ = desiredZ;
       this.initializedFocus = true;
     } else {
-      const alpha = 1 - Math.exp(-dt * 7.5);
+      const alpha = 1 - Math.exp(-dt * 6.5);
       this.focusX += (desiredX - this.focusX) * alpha;
       this.focusZ += (desiredZ - this.focusZ) * alpha;
     }
@@ -357,7 +358,7 @@ export class PixelRenderer {
   private applyCameraTransform(): void {
     const fx = this.focusX + this.kickX;
     const fz = this.focusZ + this.kickZ;
-    this.camera.position.set(fx, this.camOffsetY, fz + this.camOffsetZ);
+    this.camera.position.set(fx + this.camOffsetX, this.camOffsetY, fz + this.camOffsetZ);
     this.camera.lookAt(fx, 0.85, fz);
     this.camera.updateMatrixWorld();
   }
@@ -393,7 +394,7 @@ export class PixelRenderer {
   }
 
   getCamForwardXZ(): { x: number; z: number } {
-    return { x: 0, z: 1 };
+    return { x: 0.53, z: 0.848 };
   }
 
   isContextLost(): boolean {

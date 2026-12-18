@@ -2177,14 +2177,17 @@ let leftMouseDown = false;
 const aimWorld = { x: player.x, z: player.z + 6 };
 
 function getMoveInput(): { moveX: number; moveZ: number } {
-  let moveX = 0;
-  let moveZ = 0;
+  let inUp = 0;
+  let inRight = 0;
   if (gameState === 'PLAYING') {
-    if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ -= 1;
-    if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ += 1;
-    if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
-    if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) inUp += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) inUp -= 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) inRight -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) inRight += 1;
   }
+  // Rotate screen-space WASD to match angled isometric camera (NW at top)
+  const moveX = inRight * 0.848 - inUp * 0.53;
+  const moveZ = -inRight * 0.53 - inUp * 0.848;
   return { moveX, moveZ };
 }
 
