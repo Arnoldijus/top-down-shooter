@@ -469,13 +469,13 @@ export class PlayerController {
       sCtx.fillRect(0, 0, 32, 32);
     }
     const shadowTex = new THREE.CanvasTexture(shadowCanvas);
-    const shadowGeo = addGeo(new THREE.PlaneGeometry(0.84, 0.84));
+    const shadowGeo = addGeo(new THREE.PlaneGeometry(0.46, 0.46));
     shadowGeo.rotateX(-Math.PI * 0.5);
     const shadowMat = addMat(
       new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.56,
         depthWrite: false
       })
     );
@@ -982,6 +982,16 @@ export class PlayerController {
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
     this.applyStudioOverrides();
+    this.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        if (m === this.shadowMesh) return;
+        const mat = m.material as THREE.Material;
+        if (mat && (mat as THREE.MeshBasicMaterial).side === THREE.BackSide) return;
+        if (mat && (mat as THREE.MeshBasicMaterial).blending === THREE.AdditiveBlending) return;
+        m.castShadow = true;
+      }
+    });
   }
 
   private applyStudioOverrides(): void {

@@ -680,7 +680,7 @@ export class EnemyManager {
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
     this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
-    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.82, 0.82));
+    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.46, 0.46));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
@@ -713,7 +713,7 @@ export class EnemyManager {
       new THREE.MeshBasicMaterial({
         map: enShadowTex,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.54,
         depthWrite: false
       })
     );
@@ -1725,6 +1725,14 @@ export class EnemyManager {
       this.group.add(laserMesh);
     }
 
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        if (m === shadowMesh || m === muzzleFlashMesh || m === aimGlintMesh || m === iceOverlay) return;
+        if (m.material === this.outlineMat) return;
+        m.castShadow = true;
+      }
+    });
     this.group.add(root);
 
     const actLevel = Math.max(1, sp.actIndex ?? 1);

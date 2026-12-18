@@ -360,12 +360,22 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const meanR = sumR / pxCount;
       const meanG = sumG / pxCount;
       const meanB = sumB / pxCount;
-      const keep = 0.72;
-      const valMul = 0.84;
+      const keep = 0.74;
+      const valMul = 0.62;
+      const w = gCanvas.width;
       for (let i = 0; i < d.length; i += 4) {
-        const nr = (meanR + (d[i] - meanR) * keep) * valMul;
-        const ng = (meanG + (d[i + 1] - meanG) * keep) * (valMul * 1.01);
-        const nb = (meanB + (d[i + 2] - meanB) * keep) * (valMul * 1.05);
+        const px = (i >> 2) % w;
+        const py = (i >> 2) / w;
+        // Subtle organic rain-wet puddle variation across the plaza
+        const puddle =
+          0.5 +
+          0.5 *
+            Math.sin(px * 0.032 + Math.cos(py * 0.027) * 2.1) *
+            Math.cos(py * 0.035 - Math.sin(px * 0.021) * 1.8);
+        const wetDark = puddle > 0.68 ? 0.76 : 1.0;
+        const nr = (meanR + (d[i] - meanR) * keep) * valMul * 0.92 * wetDark;
+        const ng = (meanG + (d[i + 1] - meanG) * keep) * valMul * 0.98 * wetDark;
+        const nb = (meanB + (d[i + 2] - meanB) * keep) * valMul * 1.12 * wetDark;
         d[i] = Math.max(0, Math.min(255, Math.round(nr)));
         d[i + 1] = Math.max(0, Math.min(255, Math.round(ng)));
         d[i + 2] = Math.max(0, Math.min(255, Math.round(nb)));
@@ -376,18 +386,18 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   }
   const groundGeo = trackGeo(new THREE.PlaneGeometry(grid.worldSize, grid.worldSize));
   const groundMat = trackMat(
-    grid.atmosphere === 'night_rain'
+    !isHub
       ? new THREE.MeshPhongMaterial({
           map: groundTex,
-          specular: 0x4b6482,
-          shininess: 42
+          specular: grid.atmosphere === 'night_rain' ? 0x86b8ec : 0x5c84b2,
+          shininess: grid.atmosphere === 'night_rain' ? 78 : 54
         })
       : new THREE.MeshLambertMaterial({ map: groundTex })
   );
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.rotation.x = -Math.PI * 0.5;
   groundMesh.position.y = 0;
-  groundMesh.receiveShadow = false;
+  groundMesh.receiveShadow = true;
   group.add(groundMesh);
 
   const dummy = new THREE.Object3D();
@@ -460,6 +470,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   }
   wallMesh.instanceMatrix.needsUpdate = true;
   if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
+  wallMesh.castShadow = true;
+  wallMesh.receiveShadow = true;
   group.add(wallMesh);
 
   // 2b. Town Hall Portico Columns (Instanced + Occlusion Fading)
@@ -498,6 +510,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   }
   colMesh.instanceMatrix.needsUpdate = true;
   if (colMesh.instanceColor) colMesh.instanceColor.needsUpdate = true;
+  colMesh.castShadow = true;
+  colMesh.receiveShadow = true;
   group.add(colMesh);
 
   // 2c. Neoclassical Tiered Stone Fountain (progressively destructible upper bowls & spire)
@@ -709,28 +723,28 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     const gCtx = glowCanvas.getContext('2d');
     if (gCtx) {
       const grad = gCtx.createRadialGradient(32, 32, 1, 32, 32, 31);
-      grad.addColorStop(0, 'rgba(255, 224, 158, 0.22)');
-      grad.addColorStop(0.35, 'rgba(246, 200, 122, 0.10)');
-      grad.addColorStop(0.7, 'rgba(246, 200, 122, 0.03)');
-      grad.addColorStop(1, 'rgba(246, 200, 122, 0.0)');
+      grad.addColorStop(0, 'rgba(255, 196, 94, 0.44)');
+      grad.addColorStop(0.35, 'rgba(255, 162, 58, 0.22)');
+      grad.addColorStop(0.7, 'rgba(235, 132, 42, 0.07)');
+      grad.addColorStop(1, 'rgba(235, 132, 42, 0.0)');
       gCtx.fillStyle = grad;
       gCtx.fillRect(0, 0, 64, 64);
     }
     lampGlowTex = new THREE.CanvasTexture(glowCanvas);
-    const glowGeo = trackGeo(new THREE.PlaneGeometry(8.8, 8.8));
+    const glowGeo = trackGeo(new THREE.PlaneGeometry(11.0, 11.0));
     glowGeo.rotateX(-Math.PI * 0.5);
     const glowOpacity = isHub
-      ? 0.45
+      ? 0.55
       : grid.atmosphere === 'night_rain'
-        ? 0.52
+        ? 0.78
         : grid.atmosphere === 'heavy_fog'
-          ? 0.42
-          : 0.32;
+          ? 0.64
+          : 0.56;
     const glowScale = !isHub && grid.atmosphere === 'night_rain'
-      ? 1.35
+      ? 1.4
       : !isHub && grid.atmosphere === 'heavy_fog'
-        ? 1.18
-        : 1.0;
+        ? 1.24
+        : 1.14;
     const glowMat = trackMat(
       new THREE.MeshBasicMaterial({
         map: lampGlowTex,
@@ -759,7 +773,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         if (idx >= 0 && idx < lampSegs.length) pointLightLampSet.add(idx);
       }
     } else {
-      for (let k = 0; k < Math.min(2, rankedLampIndices.length); k++) {
+      for (let k = 0; k < Math.min(3, rankedLampIndices.length); k++) {
         pointLightLampSet.add(rankedLampIndices[k].idx);
       }
     }
@@ -797,12 +811,12 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       let ptLight: THREE.PointLight | null = null;
       if (isLampLit && pointLightLampSet.has(i)) {
         ptLight = isHub
-          ? new THREE.PointLight(toneHex(0xffbd64), 2.75, 16.5, 1.45)
+          ? new THREE.PointLight(toneHex(0xffb854), 3.4, 18.0, 1.35)
           : new THREE.PointLight(
-              toneHex(grid.atmosphere === 'night_rain' ? 0xffc978 : 0xffcf82),
-              grid.atmosphere === 'night_rain' ? 3.2 : 1.45,
-              grid.atmosphere === 'night_rain' ? 17.5 : 12.0,
-              1.65
+              toneHex(grid.atmosphere === 'night_rain' ? 0xffaa3b : 0xffb84d),
+              grid.atmosphere === 'night_rain' ? 4.8 : 3.2,
+              grid.atmosphere === 'night_rain' ? 21.0 : 17.5,
+              1.45
             );
         ptLight.castShadow = false;
         ptLight.position.set(lp.x, lp.h + 0.05, lp.z);
@@ -964,6 +978,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         instanceIndices: indices
       };
     }
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     group.add(mesh);
@@ -1019,6 +1035,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         instanceIndices: indices
       };
     }
+    drumMesh.castShadow = true;
+    drumMesh.receiveShadow = true;
     drumMesh.instanceMatrix.needsUpdate = true;
     if (drumMesh.instanceColor) drumMesh.instanceColor.needsUpdate = true;
     group.add(drumMesh);
@@ -1050,6 +1068,8 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
         instanceIndices: [i]
       };
     }
+    jerseyMesh.castShadow = true;
+    jerseyMesh.receiveShadow = true;
     jerseyMesh.instanceMatrix.needsUpdate = true;
     if (jerseyMesh.instanceColor) jerseyMesh.instanceColor.needsUpdate = true;
     group.add(jerseyMesh);
@@ -1259,6 +1279,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   carWheelMesh.instanceMatrix.needsUpdate = true;
   carHeadlightMesh.instanceMatrix.needsUpdate = true;
   carBeamMesh.instanceMatrix.needsUpdate = true;
+  carChassisMesh.castShadow = true;
+  carChassisMesh.receiveShadow = true;
+  carWheelMesh.castShadow = true;
   group.add(carChassisMesh, carGlassMesh, carWheelMesh, carHeadlightMesh, carBeamMesh);
 
   // 5. Ornamental Plaza Trees (Canopy Occlusion Fade)
@@ -1459,6 +1482,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
   if (treeTrunkMesh.instanceColor) treeTrunkMesh.instanceColor.needsUpdate = true;
   if (broadCanopyMesh.instanceColor) broadCanopyMesh.instanceColor.needsUpdate = true;
   if (coniferCanopyMesh.instanceColor) coniferCanopyMesh.instanceColor.needsUpdate = true;
+  treeTrunkMesh.castShadow = true;
+  broadCanopyMesh.castShadow = true;
+  coniferCanopyMesh.castShadow = true;
   group.add(treeTrunkMesh, broadCanopyMesh, coniferCanopyMesh);
 
   const canopyProxies: CanopyFadeProxy[] = [];
