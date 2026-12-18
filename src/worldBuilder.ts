@@ -360,11 +360,15 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const meanR = sumR / pxCount;
       const meanG = sumG / pxCount;
       const meanB = sumB / pxCount;
-      const keep = 0.64;
+      const keep = 0.72;
+      const valMul = 0.84;
       for (let i = 0; i < d.length; i += 4) {
-        d[i] = Math.max(0, Math.min(255, Math.round(meanR + (d[i] - meanR) * keep)));
-        d[i + 1] = Math.max(0, Math.min(255, Math.round(meanG + (d[i + 1] - meanG) * keep)));
-        d[i + 2] = Math.max(0, Math.min(255, Math.round(meanB + (d[i + 2] - meanB) * keep)));
+        const nr = (meanR + (d[i] - meanR) * keep) * valMul;
+        const ng = (meanG + (d[i + 1] - meanG) * keep) * (valMul * 1.01);
+        const nb = (meanB + (d[i + 2] - meanB) * keep) * (valMul * 1.05);
+        d[i] = Math.max(0, Math.min(255, Math.round(nr)));
+        d[i + 1] = Math.max(0, Math.min(255, Math.round(ng)));
+        d[i + 2] = Math.max(0, Math.min(255, Math.round(nb)));
       }
       gCtx.putImageData(img, 0, 0);
       groundTex.needsUpdate = true;
@@ -3611,9 +3615,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
 
     // A. Procedural Newsstands / Book Kiosks
     const newsstandAnchors: [number, number, number][] = [
-      [-15.8, 3.2, 0.18],
-      [15.8, -3.2, -0.22],
-      [-7.5, 14.5, 0.08]
+      [-11.8, 2.8, 0.18],
+      [12.2, -2.6, -0.22],
+      [-6.5, 11.2, 0.08]
     ];
     for (let i = 0; i < newsstandAnchors.length; i++) {
       const [ax, az, ayaw] = newsstandAnchors[i];
@@ -3665,9 +3669,9 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
     // B. Procedural Market / Flower Tents
     const tentColors = [0x9c463a, 0x3b6275, 0x8e6b38];
     const tentAnchors: [number, number, number][] = [
-      [14.8, 7.8, -0.35],
-      [-14.6, -12.4, 0.28],
-      [7.8, 14.2, -0.14]
+      [11.4, 6.2, -0.35],
+      [-11.8, -10.2, 0.28],
+      [6.4, 11.0, -0.14]
     ];
     for (let i = 0; i < tentAnchors.length; i++) {
       const [ax, az, ayaw] = tentAnchors[i];

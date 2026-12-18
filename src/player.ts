@@ -456,13 +456,26 @@ export class PlayerController {
       return m;
     };
 
-    const shadowGeo = addGeo(new THREE.CircleGeometry(0.66, 12));
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 32;
+    shadowCanvas.height = 32;
+    const sCtx = shadowCanvas.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createRadialGradient(16, 16, 2, 16, 16, 15);
+      grad.addColorStop(0, 'rgba(6, 9, 14, 0.72)');
+      grad.addColorStop(0.58, 'rgba(6, 9, 14, 0.36)');
+      grad.addColorStop(1, 'rgba(6, 9, 14, 0.0)');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 32, 32);
+    }
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    const shadowGeo = addGeo(new THREE.PlaneGeometry(0.84, 0.84));
     shadowGeo.rotateX(-Math.PI * 0.5);
     const shadowMat = addMat(
       new THREE.MeshBasicMaterial({
-        color: 0x080a0c,
+        map: shadowTex,
         transparent: true,
-        opacity: 0.64,
+        opacity: 0.92,
         depthWrite: false
       })
     );
@@ -604,7 +617,7 @@ export class PlayerController {
     this.chestMesh.add(frontUpperPlate, frontLowerPlate);
     const outlineMat = addMat(new THREE.MeshBasicMaterial({ color: 0x090c10, side: THREE.BackSide }));
     const chestOutline = new THREE.Mesh(chestCoreGeo, outlineMat);
-    chestOutline.scale.set(1.12, 1.07, 1.14);
+    chestOutline.scale.set(1.07, 1.04, 1.08);
     this.chestMesh.add(chestOutline);
     this.torsoGroup.add(this.chestMesh);
 
@@ -639,7 +652,7 @@ export class PlayerController {
 
     shoulderYoke.add(leftPauldron, rightPauldron, leftSock, rightSock, strapL, strapR);
     const yokeOutline = new THREE.Mesh(yokeGeo, outlineMat);
-    yokeOutline.scale.set(1.09, 1.14, 1.14);
+    yokeOutline.scale.set(1.06, 1.08, 1.08);
     shoulderYoke.add(yokeOutline);
     this.torsoGroup.add(shoulderYoke);
 
@@ -700,7 +713,7 @@ export class PlayerController {
     const helmetDome = new THREE.Mesh(domeGeo, helmetMat);
     helmetDome.position.set(0, 0.235, -0.008);
     const domeOutline = new THREE.Mesh(domeGeo, outlineMat);
-    domeOutline.scale.set(1.11, 1.11, 1.11);
+    domeOutline.scale.set(1.07, 1.07, 1.07);
     helmetDome.add(domeOutline);
 
     // Flared lower helmet ear/nape skirt

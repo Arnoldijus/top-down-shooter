@@ -553,7 +553,7 @@ export class EnemyManager {
   private readonly shoulderPlateGeo: THREE.BoxGeometry;
   private readonly helmetGeo: THREE.CylinderGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
-  private readonly shadowGeo: THREE.CircleGeometry;
+  private readonly shadowGeo: THREE.PlaneGeometry;
   private readonly flowDirScratch = { x: 0, z: 0 };
   private readonly rusherShoulderGeo: THREE.BoxGeometry;
   private readonly rusherHoodGeo: THREE.CylinderGeometry;
@@ -680,7 +680,7 @@ export class EnemyManager {
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
     this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
-    this.shadowGeo = this.trackGeo(new THREE.CircleGeometry(0.66, 12));
+    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.82, 0.82));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
@@ -696,11 +696,24 @@ export class EnemyManager {
     this.bossCrestGeo = this.trackGeo(new THREE.BoxGeometry(0.15, 0.24, 0.36));
     this.bossPauldronGeo = this.trackGeo(new THREE.BoxGeometry(0.7, 0.2, 0.38));
 
+    const enShadowCanvas = document.createElement('canvas');
+    enShadowCanvas.width = 32;
+    enShadowCanvas.height = 32;
+    const esCtx = enShadowCanvas.getContext('2d');
+    if (esCtx) {
+      const grad = esCtx.createRadialGradient(16, 16, 2, 16, 16, 15);
+      grad.addColorStop(0, 'rgba(6, 9, 14, 0.70)');
+      grad.addColorStop(0.58, 'rgba(6, 9, 14, 0.34)');
+      grad.addColorStop(1, 'rgba(6, 9, 14, 0.0)');
+      esCtx.fillStyle = grad;
+      esCtx.fillRect(0, 0, 32, 32);
+    }
+    const enShadowTex = new THREE.CanvasTexture(enShadowCanvas);
     this.shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0x080a0c,
+        map: enShadowTex,
         transparent: true,
-        opacity: 0.64,
+        opacity: 0.9,
         depthWrite: false
       })
     );
@@ -1271,7 +1284,7 @@ export class EnemyManager {
       const collarMesh = new THREE.Mesh(rg.collar, rShirtDarkMat);
       collarMesh.position.set(0, 0.56, 0);
       const rChestOutline = new THREE.Mesh(rg.chest, this.outlineMat);
-      rChestOutline.scale.set(1.12, 1.07, 1.15);
+      rChestOutline.scale.set(1.07, 1.04, 1.09);
       chestMesh.add(rChestOutline);
       outlineMeshes.push(rChestOutline);
       torsoGroup.add(waistMesh, chestMesh, collarMesh);
@@ -1286,7 +1299,7 @@ export class EnemyManager {
       const helmetDome = new THREE.Mesh(rg.helmetDome, rHelmetMat);
       helmetDome.position.set(0, 0.23, -0.006);
       const rHelmOutline = new THREE.Mesh(rg.helmetDome, this.outlineMat);
-      rHelmOutline.scale.set(1.11, 1.11, 1.11);
+      rHelmOutline.scale.set(1.07, 1.07, 1.07);
       helmetDome.add(rHelmOutline);
       outlineMeshes.push(rHelmOutline);
       const helmetSkirt = new THREE.Mesh(rg.helmetSkirt, rHelmetMat);
@@ -1438,11 +1451,11 @@ export class EnemyManager {
       const shoulderYoke = new THREE.Mesh(this.shoulderYokeGeo, shoulderYokeMat);
       shoulderYoke.position.set(0, 0.52, 0);
       const yokeOutline = new THREE.Mesh(this.shoulderYokeGeo, this.outlineMat);
-      yokeOutline.scale.set(1.09, 1.16, 1.16);
+      yokeOutline.scale.set(1.06, 1.09, 1.09);
       shoulderYoke.add(yokeOutline);
       outlineMeshes.push(yokeOutline);
       const chestOutline = new THREE.Mesh(this.chestGeo, this.outlineMat);
-      chestOutline.scale.set(1.1, 1.07, 1.14);
+      chestOutline.scale.set(1.06, 1.04, 1.08);
       chestMesh.add(chestOutline);
       outlineMeshes.push(chestOutline);
       const collarMesh = new THREE.Mesh(this.collarGeo, legMat);
@@ -1455,7 +1468,7 @@ export class EnemyManager {
       const headMesh = new THREE.Mesh(this.headGeo, headMat);
       headMesh.position.set(0, 0.19, 0.01);
       const headOutline = new THREE.Mesh(this.headGeo, this.outlineMat);
-      headOutline.scale.set(1.16, 1.14, 1.16);
+      headOutline.scale.set(1.09, 1.08, 1.09);
       headMesh.add(headOutline);
       outlineMeshes.push(headOutline);
       headGroup.add(neckMesh, headMesh);
