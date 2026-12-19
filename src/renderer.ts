@@ -5,6 +5,22 @@ export interface RendererStatusCallback {
   onStatusChange: (ok: boolean, message: string) => void;
 }
 
+export interface VisualOverrides {
+  brightness: number; // 0.5 .. 2.4 (default 1.22)
+  ambient: number;    // 0.4 .. 2.4 (default 1.15)
+  contrast: number;   // 0.75 .. 1.6 (default 1.08)
+  saturation: number; // 0.0 .. 1.8 (default 1.16)
+  shadows: boolean;   // default true
+}
+
+export const DEFAULT_VISUAL_OVERRIDES: VisualOverrides = {
+  brightness: 1.22,
+  ambient: 1.15,
+  contrast: 1.08,
+  saturation: 1.16,
+  shadows: true
+};
+
 const POST_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -35,7 +51,7 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
-    // 1. Sample linear HDR-like render target
+    // 1. Sample linear render target
     vec3 c = texture2D(tDiffuse, vUv).rgb;
     vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, uTexelSize.y)).rgb;
     vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, uTexelSize.y)).rgb;
@@ -43,32 +59,37 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
     vec3 w = texture2D(tDiffuse, vUv - vec2(uTexelSize.x, 0.0)).rgb;
     vec3 blur = (n + s + e + w) * 0.25;
 
-    // 2. Subtle linear sharpen & soft bloom on bright lamps / gunshots
+    // 2. Subtle crispness + warm halation on lamps/gunshots
     if (uSharpen > 0.001) {
       c = max(c + (c - blur) * uSharpen, vec3(0.0));
     }
-    vec3 bright = max(blur - vec3(0.75), vec3(0.0));
-    c += bright * 0.35;
+    vec3 bright = max(blur - vec3(0.78), vec3(0.0));
+    c += bright * 0.30;
 
     // 3. Exposure + ACES filmic tone-mapping in LINEAR space
     c *= uExposure;
     c = acesFilm(c);
 
-    // 4. Convert LINEAR -> sRGB (crucial so midtones and shadows stay readable!)
+    // 4. Convert LINEAR -> sRGB
     c = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
 
-    // 5. Gentle sRGB contrast & Max Payne split-tone grading (cool shadows, warm highlights)
-    c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
+    // 5. Luminance-preserving noir split-toning (cool blue shadows, warm amber highlights, ZERO darkening)
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    c *= mix(uShadowTint, uHighlightTint, smoothstep(0.18, 0.82, luma));
+    vec3 shNorm = uShadowTint / max(0.001, dot(uShadowTint, vec3(0.2126, 0.7152, 0.0722)));
+    vec3 hiNorm = uHighlightTint / max(0.001, dot(uHighlightTint, vec3(0.2126, 0.7152, 0.0722)));
+    vec3 grade = mix(shNorm, hiNorm, smoothstep(0.18, 0.78, luma));
+    c *= mix(vec3(1.0), grade, 0.42);
 
-    // 6. Saturation control
+    // 6. Clean contrast around mid-grey
+    c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
+
+    // 7. Saturation
     float l2 = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l2), c, uSaturation);
 
-    // 7. Subtle noir edge vignette
-    vec2 dist = (vUv - 0.5) * vec2(1.12, 1.0);
-    float vig = 1.0 - smoothstep(0.42, 0.96, length(dist)) * uVignette;
+    // 8. Soft edge vignette
+    vec2 dist = (vUv - 0.5) * vec2(1.10, 1.0);
+    float vig = 1.0 - smoothstep(0.46, 0.98, length(dist)) * uVignette;
     c *= vig;
 
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -94,8 +115,19 @@ export class PixelRenderer {
   private focusZ = 0;
   private initializedFocus = false;
 
-  // Relative offset of shadow-casting directional light from camera focus
-  private readonly dirLightOffset = new THREE.Vector3(18, 28, 12);
+  // High-angle shadow offset so perimeter buildings never cast giant black shadows over the plaza
+  private readonly dirLightOffset = new THREE.Vector3(14, 46, 12);
+
+  // Base atmosphere values (multiplied by user VisualOverrides sliders)
+  private baseExposure = 1.28;
+  private baseContrast = 1.08;
+  private baseSaturation = 1.14;
+  private baseHemiIntensity = 1.12;
+  private baseDirIntensity = 1.85;
+  private baseRimIntensity = 0.82;
+  private isMonoAtmosphere = false;
+
+  private visualOverrides: VisualOverrides = { ...DEFAULT_VISUAL_OVERRIDES };
 
   // Smooth directional camera kickback (no chaotic random shake)
   private kickX = 0;
@@ -132,36 +164,36 @@ export class PixelRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.BasicShadowMap;
-    this.renderer.setClearColor(0x0f1826, 1);
+    this.renderer.setClearColor(0x162234, 1);
     mount.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0f1826);
-    this.scene.fog = new THREE.Fog(0x0f1826, 36, 82);
+    this.scene.background = new THREE.Color(0x162234);
+    this.scene.fog = new THREE.Fog(0x162234, 40, 88);
 
-    // Cold Vilnius Noir 3-Point Rig: Readable Cool Fill + Crisp Key Shadow + Back Rim
-    const hemi = new THREE.HemisphereLight(0x6e95c4, 0x1b2434, 0.72);
+    // Cold Vilnius Noir 3-Point Rig: Readable Cool Fill + High-Angle Crisp Shadow Key + Back Rim
+    const hemi = new THREE.HemisphereLight(0x8cb4e0, 0x384658, 1.12);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
-    const dir = new THREE.DirectionalLight(0xdceaff, 1.65);
-    dir.position.set(18, 28, 12);
+    const dir = new THREE.DirectionalLight(0xe6f0ff, 1.85);
+    dir.position.set(14, 46, 12);
     dir.castShadow = true;
     dir.shadow.mapSize.set(1024, 1024);
-    dir.shadow.camera.near = 4;
-    dir.shadow.camera.far = 92;
+    dir.shadow.camera.near = 6;
+    dir.shadow.camera.far = 110;
     dir.shadow.camera.left = -26;
     dir.shadow.camera.right = 26;
     dir.shadow.camera.top = 26;
     dir.shadow.camera.bottom = -26;
-    dir.shadow.bias = -0.0008;
-    dir.shadow.normalBias = 0.035;
+    dir.shadow.bias = -0.0006;
+    dir.shadow.normalBias = 0.03;
     this.scene.add(dir);
     this.scene.add(dir.target);
     this.dirLight = dir;
 
-    const rim = new THREE.DirectionalLight(0x68b0ff, 0.8);
-    rim.position.set(-24, 15, -22);
+    const rim = new THREE.DirectionalLight(0x7cc0ff, 0.82);
+    rim.position.set(-22, 18, -20);
     this.scene.add(rim);
     this.rimLight = rim;
 
@@ -173,13 +205,13 @@ export class PixelRenderer {
       uniforms: {
         tDiffuse: { value: this.renderTarget.texture },
         uTexelSize: { value: new THREE.Vector2(1 / this.renderTarget.width, 1 / this.renderTarget.height) },
-        uExposure: { value: 1.15 },
+        uExposure: { value: 1.56 },
         uContrast: { value: 1.12 },
-        uSaturation: { value: 1.16 },
-        uVignette: { value: 0.34 },
+        uSaturation: { value: 1.2 },
+        uVignette: { value: 0.24 },
         uSharpen: { value: 0.22 },
-        uShadowTint: { value: new THREE.Color(0x88a4cc) },
-        uHighlightTint: { value: new THREE.Color(0xfff0d4) }
+        uShadowTint: { value: new THREE.Color(0x7ca6dc) },
+        uHighlightTint: { value: new THREE.Color(0xfff0d0) }
       },
       vertexShader: POST_VERTEX_SHADER,
       fragmentShader: POST_FRAGMENT_SHADER,
@@ -192,6 +224,29 @@ export class PixelRenderer {
 
     this.setupContextListeners();
     this.resize();
+    this.syncVisualUniforms();
+  }
+
+  setVisualOverrides(overrides: Partial<VisualOverrides>): void {
+    this.visualOverrides = { ...this.visualOverrides, ...overrides };
+    this.syncVisualUniforms();
+  }
+
+  getVisualOverrides(): VisualOverrides {
+    return { ...this.visualOverrides };
+  }
+
+  private syncVisualUniforms(): void {
+    const ov = this.visualOverrides;
+    this.quadMat.uniforms.uExposure.value = this.baseExposure * ov.brightness;
+    this.quadMat.uniforms.uContrast.value = this.baseContrast * (ov.contrast / 1.08);
+    this.quadMat.uniforms.uSaturation.value = this.isMonoAtmosphere ? 0.0 : this.baseSaturation * (ov.saturation / 1.16);
+    this.hemiLight.intensity = this.baseHemiIntensity * ov.ambient;
+    this.dirLight.intensity = this.baseDirIntensity * (0.85 + 0.15 * ov.ambient);
+    this.rimLight.intensity = this.baseRimIntensity * (0.8 + 0.2 * ov.ambient);
+    this.renderer.shadowMap.enabled = ov.shadows;
+    this.dirLight.castShadow = ov.shadows;
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private createTarget(viewW: number, viewH: number): THREE.WebGLRenderTarget {
@@ -233,188 +288,185 @@ export class PixelRenderer {
   }
 
   applyAtmosphere(atmosphere: AtmosphereId, isHub: boolean): void {
-    let bgHex = 0x0f1826;
-    let fogNear = 36;
-    let fogFar = 82;
-    let exposure = 1.15;
-    let contrast = 1.12;
-    let saturation = 1.16;
-    let vignette = 0.34;
-    let shadowTint = 0x88a4cc;
-    let highlightTint = 0xfff0d4;
+    let bgHex = 0x162234;
+    let fogNear = 40;
+    let fogFar = 88;
+    let vignette = 0.24;
+    let shadowTint = 0x7ca6dc;
+    let highlightTint = 0xfff0d0;
+
+    this.isMonoAtmosphere = atmosphere === 'monochrome';
 
     if (isHub) {
-      bgHex = atmosphere === 'monochrome' ? 0x101215 : 0x0d131d;
-      fogNear = 36;
-      fogFar = 80;
-      exposure = 1.18;
-      contrast = 1.1;
-      saturation = atmosphere === 'monochrome' ? 0.0 : 1.14;
-      vignette = 0.32;
-      shadowTint = 0x8ea6c8;
+      bgHex = this.isMonoAtmosphere ? 0x14161a : 0x121926;
+      fogNear = 38;
+      fogFar = 84;
+      this.baseExposure = 1.32;
+      this.baseContrast = 1.06;
+      this.baseSaturation = 1.12;
+      vignette = 0.24;
+      shadowTint = 0x86a4cc;
       highlightTint = 0xffe8c2;
 
-      this.hemiLight.color.setHex(0x6e8cb4);
-      this.hemiLight.groundColor.setHex(0x28221e);
-      this.hemiLight.intensity = 0.82;
-      this.dirLight.color.setHex(0xffdfa8);
-      this.dirLight.intensity = 1.45;
-      this.dirLightOffset.set(16, 26, 12);
-      this.rimLight.color.setHex(0x6fa4dc);
-      this.rimLight.intensity = 0.65;
-      this.rimLight.position.set(-20, 16, -18);
+      this.hemiLight.color.setHex(0x88a8cc);
+      this.hemiLight.groundColor.setHex(0x423830);
+      this.baseHemiIntensity = 1.18;
+      this.dirLight.color.setHex(0xffe2b0);
+      this.baseDirIntensity = 1.65;
+      this.dirLightOffset.set(12, 44, 10);
+      this.rimLight.color.setHex(0x7cb0e8);
+      this.baseRimIntensity = 0.72;
+      this.rimLight.position.set(-20, 18, -18);
     } else {
       switch (atmosphere) {
         case 'autumn':
-          bgHex = 0x18151d;
-          fogNear = 38;
-          fogFar = 82;
-          exposure = 1.16;
-          contrast = 1.12;
-          saturation = 1.24;
-          vignette = 0.34;
-          shadowTint = 0x8496c2;
-          highlightTint = 0xffe2b4;
-          this.hemiLight.color.setHex(0x7c8eb4);
-          this.hemiLight.groundColor.setHex(0x2a2022);
-          this.hemiLight.intensity = 0.72;
-          this.dirLight.color.setHex(0xffbe6e);
-          this.dirLight.intensity = 1.82;
-          this.dirLightOffset.set(24, 20, 12);
-          this.rimLight.color.setHex(0x6298dc);
-          this.rimLight.intensity = 0.78;
-          this.rimLight.position.set(-24, 15, -20);
+          bgHex = 0x221d26;
+          fogNear = 42;
+          fogFar = 90;
+          this.baseExposure = 1.32;
+          this.baseContrast = 1.08;
+          this.baseSaturation = 1.24;
+          vignette = 0.24;
+          shadowTint = 0x7d92c8;
+          highlightTint = 0xffe2b0;
+          this.hemiLight.color.setHex(0x98a8cc);
+          this.hemiLight.groundColor.setHex(0x4a3a36);
+          this.baseHemiIntensity = 1.14;
+          this.dirLight.color.setHex(0xffc982);
+          this.baseDirIntensity = 1.92;
+          this.dirLightOffset.set(15, 44, 10);
+          this.rimLight.color.setHex(0x74a8e8);
+          this.baseRimIntensity = 0.82;
+          this.rimLight.position.set(-22, 18, -20);
           break;
         case 'night_rain':
-          bgHex = 0x0a1322;
-          fogNear = 34;
-          fogFar = 74;
-          exposure = 1.14;
-          contrast = 1.14;
-          saturation = 1.16;
-          vignette = 0.38;
-          shadowTint = 0x7c9ec8;
-          highlightTint = 0xffe6ba;
-          this.hemiLight.color.setHex(0x5a84ba);
-          this.hemiLight.groundColor.setHex(0x162236);
-          this.hemiLight.intensity = 0.68;
-          this.dirLight.color.setHex(0xa2ceff);
-          this.dirLight.intensity = 1.32;
-          this.dirLightOffset.set(-16, 26, 14);
-          this.rimLight.color.setHex(0x82c4ff);
-          this.rimLight.intensity = 0.85;
-          this.rimLight.position.set(24, 16, -22);
+          bgHex = 0x101c30;
+          fogNear = 38;
+          fogFar = 82;
+          this.baseExposure = 1.28;
+          this.baseContrast = 1.10;
+          this.baseSaturation = 1.16;
+          vignette = 0.28;
+          shadowTint = 0x729cd6;
+          highlightTint = 0xffe8ba;
+          this.hemiLight.color.setHex(0x78a4d8);
+          this.hemiLight.groundColor.setHex(0x283a52);
+          this.baseHemiIntensity = 1.02;
+          this.dirLight.color.setHex(0xb8dcff);
+          this.baseDirIntensity = 1.52;
+          this.dirLightOffset.set(-12, 46, 12);
+          this.rimLight.color.setHex(0x8cd0ff);
+          this.baseRimIntensity = 0.92;
+          this.rimLight.position.set(22, 18, -20);
           break;
         case 'snow':
-          bgHex = 0x203044;
-          fogNear = 36;
-          fogFar = 78;
-          exposure = 1.14;
-          contrast = 1.12;
-          saturation = 1.12;
-          vignette = 0.28;
-          shadowTint = 0x84a4ce;
-          highlightTint = 0xfff6e6;
-          this.hemiLight.color.setHex(0x8eb4dc);
-          this.hemiLight.groundColor.setHex(0x2b3a4e);
-          this.hemiLight.intensity = 0.8;
-          this.dirLight.color.setHex(0xf0f6ff);
-          this.dirLight.intensity = 1.65;
-          this.dirLightOffset.set(18, 28, 12);
-          this.rimLight.color.setHex(0x74beff);
-          this.rimLight.intensity = 0.82;
-          this.rimLight.position.set(-22, 16, -20);
-          break;
-        case 'heatwave':
-          bgHex = 0x241d18;
+          bgHex = 0x26384e;
           fogNear = 40;
           fogFar = 86;
-          exposure = 1.14;
-          contrast = 1.14;
-          saturation = 1.22;
-          vignette = 0.32;
-          shadowTint = 0x8a96ba;
+          this.baseExposure = 1.26;
+          this.baseContrast = 1.08;
+          this.baseSaturation = 1.12;
+          vignette = 0.20;
+          shadowTint = 0x7ea6d8;
+          highlightTint = 0xfff8ea;
+          this.hemiLight.color.setHex(0xa8c8ec);
+          this.hemiLight.groundColor.setHex(0x42546a);
+          this.baseHemiIntensity = 1.22;
+          this.dirLight.color.setHex(0xf2f8ff);
+          this.baseDirIntensity = 1.78;
+          this.dirLightOffset.set(14, 46, 10);
+          this.rimLight.color.setHex(0x88ccff);
+          this.baseRimIntensity = 0.84;
+          this.rimLight.position.set(-22, 18, -20);
+          break;
+        case 'heatwave':
+          bgHex = 0x2e251e;
+          fogNear = 44;
+          fogFar = 92;
+          this.baseExposure = 1.28;
+          this.baseContrast = 1.10;
+          this.baseSaturation = 1.22;
+          vignette = 0.22;
+          shadowTint = 0x8694be;
           highlightTint = 0xffebb8;
-          this.hemiLight.color.setHex(0x9c9eb6);
-          this.hemiLight.groundColor.setHex(0x36281e);
-          this.hemiLight.intensity = 0.74;
-          this.dirLight.color.setHex(0xffd894);
-          this.dirLight.intensity = 1.9;
-          this.dirLightOffset.set(18, 30, 8);
-          this.rimLight.color.setHex(0x6c9ed4);
-          this.rimLight.intensity = 0.65;
-          this.rimLight.position.set(-24, 15, -20);
+          this.hemiLight.color.setHex(0xb8b8cc);
+          this.hemiLight.groundColor.setHex(0x524032);
+          this.baseHemiIntensity = 1.16;
+          this.dirLight.color.setHex(0xffe0a2);
+          this.baseDirIntensity = 1.98;
+          this.dirLightOffset.set(14, 48, 8);
+          this.rimLight.color.setHex(0x7caee0);
+          this.baseRimIntensity = 0.72;
+          this.rimLight.position.set(-22, 18, -20);
           break;
         case 'heavy_fog':
-          bgHex = 0x1b2836;
-          fogNear = 28;
-          fogFar = 66;
-          exposure = 1.14;
-          contrast = 1.12;
-          saturation = 1.12;
-          vignette = 0.34;
-          shadowTint = 0x82a0c0;
-          highlightTint = 0xf6ecd8;
-          this.hemiLight.color.setHex(0x7a9ab8);
-          this.hemiLight.groundColor.setHex(0x222e3c);
-          this.hemiLight.intensity = 0.76;
-          this.dirLight.color.setHex(0xdceaf8);
-          this.dirLight.intensity = 1.5;
-          this.dirLightOffset.set(20, 26, 14);
-          this.rimLight.color.setHex(0x76b8e2);
-          this.rimLight.intensity = 0.8;
-          this.rimLight.position.set(-24, 16, -20);
+          bgHex = 0x243444;
+          fogNear = 32;
+          fogFar = 74;
+          this.baseExposure = 1.28;
+          this.baseContrast = 1.08;
+          this.baseSaturation = 1.12;
+          vignette = 0.24;
+          shadowTint = 0x7ea0c4;
+          highlightTint = 0xf8f0dc;
+          this.hemiLight.color.setHex(0x96b4ce);
+          this.hemiLight.groundColor.setHex(0x3a4858);
+          this.baseHemiIntensity = 1.18;
+          this.dirLight.color.setHex(0xe4f0fc);
+          this.baseDirIntensity = 1.68;
+          this.dirLightOffset.set(14, 44, 12);
+          this.rimLight.color.setHex(0x82c2ea);
+          this.baseRimIntensity = 0.82;
+          this.rimLight.position.set(-22, 18, -20);
           break;
         case 'monochrome':
-          bgHex = 0x111317;
-          fogNear = 36;
-          fogFar = 78;
-          exposure = 1.22;
-          contrast = 1.24;
-          saturation = 0.0;
-          vignette = 0.38;
-          shadowTint = 0x9aa0a8;
+          bgHex = 0x16191e;
+          fogNear = 40;
+          fogFar = 86;
+          this.baseExposure = 1.34;
+          this.baseContrast = 1.18;
+          this.baseSaturation = 0.0;
+          vignette = 0.28;
+          shadowTint = 0xa0a6ae;
           highlightTint = 0xffffff;
-          this.hemiLight.color.setHex(0x98a0aa);
-          this.hemiLight.groundColor.setHex(0x22252a);
-          this.hemiLight.intensity = 0.74;
+          this.hemiLight.color.setHex(0xb4bcc6);
+          this.hemiLight.groundColor.setHex(0x3a3e44);
+          this.baseHemiIntensity = 1.14;
           this.dirLight.color.setHex(0xffffff);
-          this.dirLight.intensity = 1.85;
-          this.dirLightOffset.set(20, 28, 12);
-          this.rimLight.color.setHex(0xd8e2ec);
-          this.rimLight.intensity = 0.85;
-          this.rimLight.position.set(-22, 16, -20);
+          this.baseDirIntensity = 1.92;
+          this.dirLightOffset.set(14, 46, 10);
+          this.rimLight.color.setHex(0xdce6f0);
+          this.baseRimIntensity = 0.85;
+          this.rimLight.position.set(-22, 18, -20);
           break;
         case 'overcast':
         default:
-          bgHex = 0x111c2b;
-          fogNear = 38;
-          fogFar = 82;
-          exposure = 1.16;
-          contrast = 1.14;
-          saturation = 1.18;
-          vignette = 0.34;
-          shadowTint = 0x82a2cc;
-          highlightTint = 0xffecd0;
-          this.hemiLight.color.setHex(0x7298c8);
-          this.hemiLight.groundColor.setHex(0x1e2838);
-          this.hemiLight.intensity = 0.74;
-          this.dirLight.color.setHex(0xe2eeff);
-          this.dirLight.intensity = 1.68;
-          this.dirLightOffset.set(20, 26, 12);
-          this.rimLight.color.setHex(0x72baff);
-          this.rimLight.intensity = 0.82;
-          this.rimLight.position.set(-24, 16, -20);
+          bgHex = 0x162234;
+          fogNear = 40;
+          fogFar = 88;
+          this.baseExposure = 1.28;
+          this.baseContrast = 1.08;
+          this.baseSaturation = 1.16;
+          vignette = 0.24;
+          shadowTint = 0x7ca6dc;
+          highlightTint = 0xfff0d0;
+          this.hemiLight.color.setHex(0x8cb4e0);
+          this.hemiLight.groundColor.setHex(0x384658);
+          this.baseHemiIntensity = 1.14;
+          this.dirLight.color.setHex(0xe6f0ff);
+          this.baseDirIntensity = 1.85;
+          this.dirLightOffset.set(14, 46, 12);
+          this.rimLight.color.setHex(0x7cc0ff);
+          this.baseRimIntensity = 0.82;
+          this.rimLight.position.set(-22, 18, -20);
           break;
       }
     }
 
-    this.quadMat.uniforms.uExposure.value = exposure;
-    this.quadMat.uniforms.uContrast.value = contrast;
-    this.quadMat.uniforms.uSaturation.value = saturation;
     this.quadMat.uniforms.uVignette.value = vignette;
     (this.quadMat.uniforms.uShadowTint.value as THREE.Color).setHex(shadowTint);
     (this.quadMat.uniforms.uHighlightTint.value as THREE.Color).setHex(highlightTint);
+    this.syncVisualUniforms();
 
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.setHex(bgHex);

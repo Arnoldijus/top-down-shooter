@@ -361,7 +361,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
       const meanG = sumG / pxCount;
       const meanB = sumB / pxCount;
       const keep = 0.76;
-      const valMul = 0.78;
+      const valMul = 0.92;
       const w = gCanvas.width;
       for (let i = 0; i < d.length; i += 4) {
         const px = (i >> 2) % w;
@@ -372,7 +372,7 @@ export function buildWorldScene(grid: WorldGrid, settings: GameSettings): BuiltW
           0.5 *
             Math.sin(px * 0.032 + Math.cos(py * 0.027) * 2.1) *
             Math.cos(py * 0.035 - Math.sin(px * 0.021) * 1.8);
-        const wetDark = puddle > 0.68 ? 0.86 : 1.0;
+        const wetDark = puddle > 0.68 ? 0.90 : 1.0;
         const nr = (meanR + (d[i] - meanR) * keep) * valMul * 0.94 * wetDark;
         const ng = (meanG + (d[i + 1] - meanG) * keep) * valMul * 0.99 * wetDark;
         const nb = (meanB + (d[i + 2] - meanB) * keep) * valMul * 1.08 * wetDark;
