@@ -538,6 +538,7 @@ export class PixelRenderer {
   snapFocus(x: number, z: number): void {
     this.focusX = x;
     this.focusZ = z;
+    this.playerLanternLight.position.set(x, 2.55, z);
     this.kickX = 0;
     this.kickZ = 0;
     this.kickVelX = 0;
@@ -576,6 +577,7 @@ export class PixelRenderer {
       offsetZ = (dz / dist) * lead;
     }
 
+    this.playerLanternLight.position.set(playerX, 2.55, playerZ);
     const desiredX = playerX + offsetX;
     const desiredZ = playerZ + offsetZ;
 
@@ -612,7 +614,6 @@ export class PixelRenderer {
     const texelStep = 52.0 / 1024.0;
     const sx = Math.round(this.focusX / texelStep) * texelStep;
     const sz = Math.round(this.focusZ / texelStep) * texelStep;
-    this.playerLanternLight.position.set(playerX, 2.55, playerZ);
     this.dirLight.position.set(
       sx + this.dirLightOffset.x,
       this.dirLightOffset.y,
