@@ -28,11 +28,11 @@ if (legacyRoot) {
 }
 document.body.style.margin = '0';
 document.body.style.overflow = 'hidden';
-document.body.style.background = '#181e27';
+document.body.style.background = '#202226';
 document.body.style.userSelect = 'none';
 
 // ============================================================================
-// 120 FPS CHROMEBOOK-SAFE RENDERER (WIDE HORDE-SCALE CAMERA)
+// 120 FPS CHROMEBOOK-SAFE RENDERER (ZERO SCREEN SHAKE, WARM VILNIUS LIGHT)
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -52,24 +52,24 @@ mount.innerHTML = '';
 mount.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const BG_HEX = 0x1a2029;
+const BG_HEX = 0x22252b;
 scene.background = new THREE.Color(BG_HEX);
-scene.fog = new THREE.Fog(BG_HEX, 84, 168);
+scene.fog = new THREE.Fog(BG_HEX, 86, 175);
 
 const camera = new THREE.PerspectiveCamera(
   38,
   window.innerWidth / Math.max(1, window.innerHeight),
   0.5,
-  205
+  210
 );
 const CAM_OFF_X = -17.0;
 const CAM_OFF_Y = 30.2;
 const CAM_OFF_Z = 20.4;
 
-const hemiLight = new THREE.HemisphereLight(0xa6b9d0, 0x2c323b, 1.15);
+const hemiLight = new THREE.HemisphereLight(0xc2cad6, 0x3b3936, 1.18);
 scene.add(hemiLight);
 
-const dirLight = new THREE.DirectionalLight(0xf4efe4, 1.68);
+const dirLight = new THREE.DirectionalLight(0xfff1dc, 1.72);
 dirLight.position.set(18, 52, 16);
 dirLight.castShadow = true;
 dirLight.shadow.mapSize.set(1024, 1024);
@@ -83,7 +83,7 @@ dirLight.shadow.bias = -0.0007;
 scene.add(dirLight);
 scene.add(dirLight.target);
 
-const playerLight = new THREE.PointLight(0xffd29a, 1.25, 24, 1.5);
+const playerLight = new THREE.PointLight(0xffd79e, 1.35, 24, 1.5);
 scene.add(playerLight);
 
 // ============================================================================
@@ -92,7 +92,7 @@ scene.add(playerLight);
 let meta: MetaSaveData = loadMetaSave();
 let worldSeed = Math.floor(Math.random() * 900000) + 10000;
 
-const world = new PhysicsWorld(worldSeed, meta.unlocks.worldRichness);
+const world = new PhysicsWorld(worldSeed, 0, meta.extraFuelMod);
 scene.add(world.group);
 
 const fx = new PhysicsFx();
@@ -120,8 +120,8 @@ interface XpShard {
 }
 const MAX_XP = 160;
 const xpMesh = new THREE.InstancedMesh(
-  new THREE.OctahedronGeometry(0.17, 0),
-  new THREE.MeshBasicMaterial({ color: 0xe6c882 }),
+  new THREE.OctahedronGeometry(0.18, 0),
+  new THREE.MeshBasicMaterial({ color: 0xf2cf72 }),
   MAX_XP
 );
 xpMesh.frustumCulled = false;
@@ -130,7 +130,7 @@ xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 scene.add(xpMesh);
 const xpShards: XpShard[] = [];
 for (let i = 0; i < MAX_XP; i++) {
-  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 6, magnet: false, phase: 0 });
+  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 10, magnet: false, phase: 0 });
 }
 let prevXpCount = 0;
 const xpMat = new THREE.Matrix4();
@@ -161,7 +161,7 @@ function spawnXp(x: number, z: number, amount: number): void {
 }
 
 // ============================================================================
-// MINIMAL-TEXT HUD (NUMBERS, BARS, ICONS)
+// MINIMAL-TEXT HUD
 // ============================================================================
 const uiRoot = document.createElement('div');
 uiRoot.style.cssText =
@@ -170,44 +170,47 @@ document.body.appendChild(uiRoot);
 
 const topHudEl = document.createElement('div');
 topHudEl.style.cssText =
-  'position:fixed;top:14px;left:50%;transform:translateX(-50%);padding:4px 12px;' +
-  'background:rgba(12,16,22,0.74);border:1px solid rgba(180,196,215,0.2);border-radius:4px;' +
-  'font-size:12px;letter-spacing:0.12em;color:#e0e8f0;display:none;';
+  'position:fixed;top:14px;left:50%;transform:translateX(-50%);padding:4px 14px;' +
+  'background:rgba(12,16,22,0.78);border:1px solid rgba(200,210,224,0.24);border-radius:4px;' +
+  'font-size:12px;letter-spacing:0.12em;color:#e6edf5;display:none;';
 uiRoot.appendChild(topHudEl);
 
 const bannerEl = document.createElement('div');
 bannerEl.style.cssText =
   'position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:5px 14px;' +
-  'background:rgba(18,14,14,0.88);border:1px solid rgba(232,125,74,0.65);border-radius:4px;' +
+  'background:rgba(18,14,14,0.9);border:1px solid rgba(232,125,74,0.7);border-radius:4px;' +
   'font-size:13px;font-weight:700;letter-spacing:0.16em;color:#ffd8a8;opacity:0;transition:opacity 0.2s;';
 uiRoot.appendChild(bannerEl);
 
 const bossBarWrap = document.createElement('div');
 bossBarWrap.style.cssText =
-  'position:fixed;top:46px;left:50%;transform:translateX(-50%);width:min(380px,64vw);display:none;';
+  'position:fixed;top:46px;left:50%;transform:translateX(-50%);width:min(400px,66vw);display:none;';
+const bossBarLabel = document.createElement('div');
+bossBarLabel.style.cssText = 'font-size:10px;letter-spacing:0.16em;color:#ff9e54;text-align:center;margin-bottom:3px;font-weight:700;';
+bossBarLabel.textContent = 'ARCHITEKTAS';
 const bossBarTrack = document.createElement('div');
-bossBarTrack.style.cssText = 'height:8px;background:rgba(10,13,18,0.88);border:1px solid rgba(232,155,74,0.5);border-radius:2px;overflow:hidden;';
+bossBarTrack.style.cssText = 'height:9px;background:rgba(10,13,18,0.9);border:1px solid rgba(255,140,66,0.65);border-radius:2px;overflow:hidden;';
 const bossBarFill = document.createElement('div');
-bossBarFill.style.cssText = 'height:100%;width:100%;background:#d86b3a;';
+bossBarFill.style.cssText = 'height:100%;width:100%;background:linear-gradient(90deg,#d84a2a,#ff9838);';
 bossBarTrack.appendChild(bossBarFill);
-bossBarWrap.appendChild(bossBarTrack);
+bossBarWrap.append(bossBarLabel, bossBarTrack);
 uiRoot.appendChild(bossBarWrap);
 
 const bottomLeft = document.createElement('div');
 bottomLeft.style.cssText =
-  'position:fixed;bottom:16px;left:20px;width:210px;display:flex;flex-direction:column;gap:5px;';
+  'position:fixed;bottom:16px;left:20px;width:214px;display:flex;flex-direction:column;gap:5px;';
 
 function makeBar(label: string, col: string): { row: HTMLDivElement; val: HTMLSpanElement; fill: HTMLDivElement } {
   const row = document.createElement('div');
   row.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
   const top = document.createElement('div');
-  top.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.08em;color:#a8b8c8;';
+  top.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.08em;color:#b8c6d4;';
   const l = document.createElement('span');
   l.textContent = label;
   const v = document.createElement('span');
   top.append(l, v);
   const tr = document.createElement('div');
-  tr.style.cssText = 'height:6px;background:rgba(10,13,18,0.85);border:1px solid rgba(255,255,255,0.14);border-radius:2px;overflow:hidden;';
+  tr.style.cssText = 'height:6px;background:rgba(10,13,18,0.85);border:1px solid rgba(255,255,255,0.16);border-radius:2px;overflow:hidden;';
   const fl = document.createElement('div');
   fl.style.cssText = `height:100%;width:100%;background:${col};transition:width 0.08s;`;
   tr.appendChild(fl);
@@ -215,11 +218,11 @@ function makeBar(label: string, col: string): { row: HTMLDivElement; val: HTMLSp
   return { row, val: v, fill: fl };
 }
 
-const hpUi = makeBar('HP', '#c23a3a');
+const hpUi = makeBar('HP', '#c93c3c');
 const braceUi = makeBar('TVIRTOVĖ', '#8ac6e8');
 const blastUi = makeBar('BANGA [RMB]', '#e6c882');
 const wepTagRow = document.createElement('div');
-wepTagRow.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.1em;color:#e8d6b2;margin-top:2px;';
+wepTagRow.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.1em;color:#f0dcb4;margin-top:2px;';
 const wepNameEl = document.createElement('span');
 const autoBadgeEl = document.createElement('span');
 autoBadgeEl.style.color = '#8ac6e8';
@@ -231,21 +234,22 @@ const bottomCenter = document.createElement('div');
 bottomCenter.style.cssText =
   'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:min(360px,50vw);text-align:center;';
 const lvlEl = document.createElement('div');
-lvlEl.style.cssText = 'font-size:10px;letter-spacing:0.12em;color:#b8c6d4;margin-bottom:3px;';
+lvlEl.style.cssText = 'font-size:10px;letter-spacing:0.12em;color:#cfdbe6;margin-bottom:3px;';
 const xpTrack = document.createElement('div');
-xpTrack.style.cssText = 'height:4px;background:rgba(10,13,18,0.85);border:1px solid rgba(255,255,255,0.14);border-radius:2px;overflow:hidden;';
+xpTrack.style.cssText = 'height:5px;background:rgba(10,13,18,0.85);border:1px solid rgba(255,255,255,0.16);border-radius:2px;overflow:hidden;';
 const xpFill = document.createElement('div');
-xpFill.style.cssText = 'height:100%;width:0%;background:#e2bd72;transition:width 0.12s;';
+xpFill.style.cssText = 'height:100%;width:0%;background:#e8c468;transition:width 0.12s;';
 xpTrack.appendChild(xpFill);
 bottomCenter.append(lvlEl, xpTrack);
 uiRoot.appendChild(bottomCenter);
 
+// Clear edge-of-screen compass indicators (icon + short label + distance)
 const compassPips: HTMLDivElement[] = [];
 for (let i = 0; i < 3; i++) {
   const el = document.createElement('div');
   el.style.cssText =
-    'position:fixed;left:0;top:0;display:none;padding:3px 7px;border-radius:4px;' +
-    'background:rgba(12,16,24,0.86);border:1px solid #f2b84b;font-size:10px;font-weight:700;' +
+    'position:fixed;left:0;top:0;display:none;padding:4px 8px;border-radius:4px;' +
+    'background:rgba(12,16,24,0.9);border:1px solid #f2b84b;font-size:10px;font-weight:700;' +
     'letter-spacing:0.06em;white-space:nowrap;transform:translate(-50%,-50%);';
   uiRoot.appendChild(el);
   compassPips.push(el);
@@ -254,36 +258,36 @@ for (let i = 0; i < 3; i++) {
 const poiPromptEl = document.createElement('div');
 poiPromptEl.style.cssText =
   'position:fixed;left:0;top:0;display:none;padding:4px 9px;border-radius:4px;' +
-  'background:rgba(12,16,22,0.92);border:1px solid #f2b84b;color:#fff4dc;' +
+  'background:rgba(12,16,22,0.94);border:1px solid #f2b84b;color:#fff4dc;' +
   'font-size:11px;font-weight:700;letter-spacing:0.08em;white-space:nowrap;';
 uiRoot.appendChild(poiPromptEl);
 
 const reticleEl = document.createElement('div');
 reticleEl.style.cssText =
   'position:fixed;left:0;top:0;width:16px;height:16px;transform:translate(-50%,-50%);' +
-  'border:1.5px solid rgba(242,230,200,0.85);border-radius:50%;display:none;';
+  'border:1.5px solid rgba(242,230,200,0.88);border-radius:50%;display:none;';
 uiRoot.appendChild(reticleEl);
 
 const dmgVignetteEl = document.createElement('div');
 dmgVignetteEl.style.cssText =
   'position:fixed;inset:0;opacity:0;pointer-events:none;' +
-  'background:radial-gradient(circle at 50% 50%, transparent 52%, rgba(150,24,24,0.75) 100%);';
+  'background:radial-gradient(circle at 50% 50%, transparent 52%, rgba(165,24,24,0.75) 100%);';
 uiRoot.appendChild(dmgVignetteEl);
 
 const modalOverlay = document.createElement('div');
 modalOverlay.style.cssText =
   'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
-  'background:rgba(9,12,18,0.78);backdrop-filter:blur(3px);pointer-events:auto;z-index:45;';
+  'background:rgba(9,12,18,0.80);backdrop-filter:blur(3px);pointer-events:auto;z-index:45;';
 const modalBox = document.createElement('div');
 modalBox.style.cssText =
-  'width:min(640px,90vw);padding:22px 24px;border-radius:6px;' +
-  'background:rgba(17,22,30,0.97);border:1px solid rgba(226,189,114,0.38);' +
+  'width:min(680px,92vw);padding:22px 24px;border-radius:6px;' +
+  'background:rgba(17,22,30,0.97);border:1px solid rgba(226,189,114,0.4);' +
   'box-shadow:0 20px 55px rgba(0,0,0,0.72);text-align:center;';
 modalOverlay.appendChild(modalBox);
 uiRoot.appendChild(modalOverlay);
 
 // ============================================================================
-// RUN STATE & SURPRISE HORDE EVENTS
+// RUN STATE
 // ============================================================================
 let state: RunState = 'MENU';
 let runTime = 0;
@@ -291,14 +295,14 @@ let kills = 0;
 let dataEarnedRun = 0;
 let level = 1;
 let xp = 0;
-let xpNext = 100;
+let xpNext = 75;
 let weaponEvolved = false;
 let climaxBossSpawned = false;
 let workshopsUsed = 0;
 let swarmTimer = 0.35;
-let phalanxTimer = 55.0;
-let ramTimer = 150.0;
-let surpriseTimer = 68.0;
+let phalanxTimer = 50.0;
+let ramTimer = 140.0;
+let surpriseTimer = 65.0;
 let surpriseCount = 0;
 let hitstopTimer = 0;
 let bannerTimer = 0;
@@ -307,10 +311,6 @@ let modalKeyHandlers: Array<() => void> = [];
 
 let camFocusX = 0;
 let camFocusZ = 0;
-let kickX = 0;
-let kickZ = 0;
-let kickVx = 0;
-let kickVz = 0;
 
 function showBanner(text: string, sec = 2.2): void {
   bannerEl.textContent = text;
@@ -318,13 +318,8 @@ function showBanner(text: string, sec = 2.2): void {
   bannerTimer = sec;
 }
 
-function addKick(dirX: number, dirZ: number, strength: number): void {
-  kickVx += dirX * strength * 22;
-  kickVz += dirZ * strength * 22;
-}
-
 // ============================================================================
-// MODALS (MENU, PAUSE [J], EVOLUTION, LEVEL-UP)
+// EXPANDED META SHOP + VISUAL SVG UPGRADE MODALS
 // ============================================================================
 function renderMetaMenu(titleText: string, statLine: string, isVictory = false): void {
   modalOverlay.style.display = 'flex';
@@ -336,28 +331,67 @@ function renderMetaMenu(titleText: string, statLine: string, isVictory = false):
   title.style.cssText = `font-size:20px;font-weight:700;letter-spacing:0.16em;color:${isVictory ? '#8fe0a4' : '#f0dcb4'};margin-bottom:6px;`;
   const sub = document.createElement('div');
   sub.textContent = statLine;
-  sub.style.cssText = 'font-size:12px;color:#9eb0c2;margin-bottom:16px;letter-spacing:0.08em;';
+  sub.style.cssText = 'font-size:12px;color:#9eb0c2;margin-bottom:14px;letter-spacing:0.08em;';
 
+  // 1. Unlockable Starting Weapon Selector
+  const wepRow = document.createElement('div');
+  wepRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;';
+
+  const weps: Array<{ form: WeaponForm; name: string; unlocked: boolean; cost: number }> = [
+    { form: 'pistol', name: 'PISTOLETAS', unlocked: true, cost: 0 },
+    { form: 'uzi', name: 'UZI', unlocked: meta.unlockedUzi, cost: 140 },
+    { form: 'rifle', name: 'RIFLE', unlocked: meta.unlockedRifle, cost: 200 }
+  ];
+
+  for (const w of weps) {
+    const selected = meta.selectedWeapon === w.form;
+    const canBuy = !w.unlocked && meta.dataPoints >= w.cost;
+    const btn = document.createElement('button');
+    btn.style.cssText =
+      `padding:8px 10px;border-radius:5px;font-family:inherit;font-size:11px;font-weight:700;cursor:${w.unlocked || canBuy ? 'pointer' : 'default'};` +
+      `background:${selected ? 'rgba(217,164,75,0.22)' : 'rgba(24,31,42,0.9)'};` +
+      `border:1px solid ${selected ? '#f2b84b' : w.unlocked ? '#6c7c8c' : canBuy ? '#8ac6e8' : 'rgba(255,255,255,0.12)'};` +
+      `color:${selected ? '#ffe49c' : w.unlocked ? '#dce4ec' : canBuy ? '#8ac6e8' : '#6c7c8c'};`;
+    btn.textContent = w.unlocked ? (selected ? `✓ ${w.name}` : w.name) : `${w.name} (${w.cost} D)`;
+    btn.addEventListener('click', () => {
+      if (w.unlocked) {
+        meta.selectedWeapon = w.form;
+        saveMetaSave(meta);
+        renderMetaMenu(titleText, `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`, isVictory);
+      } else if (canBuy) {
+        meta.dataPoints -= w.cost;
+        if (w.form === 'uzi') meta.unlockedUzi = true;
+        if (w.form === 'rifle') meta.unlockedRifle = true;
+        meta.selectedWeapon = w.form;
+        saveMetaSave(meta);
+        renderMetaMenu(titleText, `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`, isVictory);
+      }
+    });
+    wepRow.appendChild(btn);
+  }
+
+  // 2. 5-Tier Scaling Meta Upgrades + Plaza Fuel Modifier
   const metaGrid = document.createElement('div');
-  metaGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:18px;text-align:left;';
+  metaGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:16px;text-align:left;';
 
-  const metaItems: Array<{ key: keyof MetaSaveData['unlocks']; name: string; stat: string; max: number; cost: number }> = [
-    { key: 'baseVelocity', name: 'GREITIS', stat: '+12% KULKŲ GREITIS', max: 3, cost: 40 },
-    { key: 'baseBlast', name: 'BANGA [RMB]', stat: '-0.35s LAUKIMAS', max: 2, cost: 55 },
-    { key: 'baseHp', name: 'GYVYBĖS', stat: '+20 MAX HP', max: 3, cost: 35 },
-    { key: 'worldRichness', name: 'DIRBTUVĖS', stat: '+DAŽNESNĖS', max: 2, cost: 50 }
+  const costs5 = [45, 95, 165, 260, 400];
+  const metaItems: Array<{ key: keyof MetaSaveData['unlocks']; name: string; stat: string; max: number }> = [
+    { key: 'baseVelocity', name: 'GREITIS', stat: '+10% KULKŲ GREITIS', max: 5 },
+    { key: 'baseBlast', name: 'BANGA [RMB]', stat: '-0.26s LAUKIMAS', max: 5 },
+    { key: 'baseHp', name: 'GYVYBĖS', stat: '+20 MAX HP', max: 5 },
+    { key: 'magnetRange', name: 'MAGNETAS', stat: '+2.5m XP TRAUKA', max: 3 }
   ];
 
   for (const item of metaItems) {
     const cur = meta.unlocks[item.key];
     const maxed = cur >= item.max;
-    const price = item.cost * (cur + 1);
+    const price = costs5[Math.min(costs5.length - 1, cur)];
     const canBuy = !maxed && meta.dataPoints >= price;
 
     const card = document.createElement('button');
     card.disabled = !canBuy;
     card.style.cssText =
-      `padding:10px 12px;border-radius:5px;font-family:inherit;text-align:left;cursor:${canBuy ? 'pointer' : 'default'};` +
+      `padding:9px 11px;border-radius:5px;font-family:inherit;text-align:left;cursor:${canBuy ? 'pointer' : 'default'};` +
       `background:rgba(24,31,42,0.92);border:1px solid ${maxed ? '#5c7c66' : canBuy ? '#8ac6e8' : 'rgba(255,255,255,0.12)'};` +
       `color:#dce4ec;opacity:${maxed ? '0.85' : canBuy ? '1' : '0.5'};`;
     card.innerHTML =
@@ -375,14 +409,34 @@ function renderMetaMenu(titleText: string, statLine: string, isVictory = false):
     metaGrid.appendChild(card);
   }
 
+  // Plaza Modifier Toggle/Unlock (Extra Explosive Fuel Cisterns)
+  const fuelPrice = 110;
+  const canBuyFuel = !meta.extraFuelMod && meta.dataPoints >= fuelPrice;
+  const fuelBtn = document.createElement('button');
+  fuelBtn.disabled = !canBuyFuel && !meta.extraFuelMod;
+  fuelBtn.style.cssText =
+    `grid-column:span 2;padding:8px 12px;border-radius:5px;font-family:inherit;display:flex;justify-content:space-between;align-items:center;` +
+    `cursor:${canBuyFuel ? 'pointer' : 'default'};background:rgba(38,22,22,0.88);` +
+    `border:1px solid ${meta.extraFuelMod ? '#8fe0a4' : canBuyFuel ? '#e87d4a' : 'rgba(255,255,255,0.12)'};color:#f0dcb4;font-size:11px;font-weight:700;`;
+  fuelBtn.innerHTML = `<span>AIKŠTĖS MODIFIKATORIUS: DAUGIAU KURO CISTERNŲ</span><span>${meta.extraFuelMod ? 'AKTYVU' : `${fuelPrice} D`}</span>`;
+  if (canBuyFuel) {
+    fuelBtn.addEventListener('click', () => {
+      meta.dataPoints -= fuelPrice;
+      meta.extraFuelMod = true;
+      saveMetaSave(meta);
+      renderMetaMenu(titleText, `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`, isVictory);
+    });
+  }
+  metaGrid.appendChild(fuelBtn);
+
   const startBtn = document.createElement('button');
   startBtn.textContent = 'ŽAISTI';
   startBtn.style.cssText =
-    'padding:11px 38px;font-family:inherit;font-size:14px;font-weight:700;letter-spacing:0.16em;' +
+    'padding:11px 42px;font-family:inherit;font-size:14px;font-weight:700;letter-spacing:0.16em;' +
     'background:#d9a44b;color:#12161d;border:none;border-radius:4px;cursor:pointer;';
   startBtn.addEventListener('click', startNewRun);
 
-  modalBox.append(title, sub, metaGrid, startBtn);
+  modalBox.append(title, sub, wepRow, metaGrid, startBtn);
 }
 
 function togglePause(): void {
@@ -399,7 +453,7 @@ function togglePause(): void {
     title.style.cssText = 'font-size:22px;font-weight:700;letter-spacing:0.2em;color:#f0dcb4;margin-bottom:10px;';
 
     const keysInfo = document.createElement('div');
-    keysInfo.textContent = 'WASD · LMB/[T] Šaudyti · RMB Banga · SPACE Slydimas · E Dirbtuvė · J Pauzė';
+    keysInfo.textContent = 'WASD · LMB/[T] Šaudyti · RMB Banga · SPACE Slydimas (Perkrovai) · E Dirbtuvė · J Pauzė';
     keysInfo.style.cssText = 'font-size:11px;color:#9eb0c2;margin-bottom:20px;letter-spacing:0.06em;';
 
     const row = document.createElement('div');
@@ -486,7 +540,6 @@ function openLevelUpModal(): void {
   modalBox.innerHTML = '';
   modalKeyHandlers = [];
 
-  // Guarantee at least 1 Auto-Skill option early so the Halls-of-Torment arsenal builds fast!
   const skills = avail.filter((u) => u.tag === 'ĮGŪDIS');
   const pool = [...avail];
   const choices: UpgradeDef[] = [];
@@ -511,11 +564,13 @@ function openLevelUpModal(): void {
     const nextR = player.getRank(u.id) + 1;
     const btn = document.createElement('button');
     btn.style.cssText =
-      `padding:16px 12px;border-radius:5px;cursor:pointer;font-family:inherit;text-align:center;` +
-      `background:rgba(24,31,42,0.96);border:1px solid ${u.color};color:#ffffff;`;
+      `padding:14px 12px;border-radius:6px;cursor:pointer;font-family:inherit;text-align:center;` +
+      `background:rgba(22,28,38,0.97);border:1.5px solid ${u.color};color:#ffffff;` +
+      `display:flex;flex-direction:column;align-items:center;gap:6px;`;
     btn.innerHTML =
-      `<div style="font-size:10px;color:${u.color};margin-bottom:6px;">[${idx + 1}] ${u.tag} · ${nextR}/${u.maxRank}</div>` +
-      `<div style="font-size:14px;font-weight:700;margin-bottom:8px;">${u.name}</div>` +
+      `<div style="font-size:10px;font-weight:700;color:${u.color};">[${idx + 1}] ${u.tag} · ${nextR}/${u.maxRank}</div>` +
+      `<div>${u.svg}</div>` +
+      `<div style="font-size:13px;font-weight:700;">${u.name}</div>` +
       `<div style="font-size:10px;color:#c2d0de;">${u.stat}</div>`;
     const pick = () => {
       player.applyUpgrade(u.id);
@@ -532,7 +587,7 @@ function openLevelUpModal(): void {
 }
 
 function openWorkshopModal(poi: WorldPoi): void {
-  if (!weaponEvolved) {
+  if (!weaponEvolved && player.weaponForm === 'pistol') {
     world.markPoiUsed(poi);
     openWeaponEvolutionModal();
     return;
@@ -561,12 +616,14 @@ function openWorkshopModal(poi: WorldPoi): void {
   avail.forEach((w: WorkshopModDef, idx) => {
     const btn = document.createElement('button');
     btn.style.cssText =
-      'padding:16px 12px;border-radius:5px;cursor:pointer;font-family:inherit;text-align:center;' +
-      'background:rgba(32,28,22,0.96);border:1px solid #f2b84b;color:#ffffff;';
+      'padding:14px 12px;border-radius:6px;cursor:pointer;font-family:inherit;text-align:center;' +
+      'background:rgba(32,28,22,0.97);border:1.5px solid #f2b84b;color:#ffffff;' +
+      'display:flex;flex-direction:column;align-items:center;gap:6px;';
     btn.innerHTML =
-      `<div style="font-size:10px;color:#f2b84b;margin-bottom:6px;">[${idx + 1}]</div>` +
-      `<div style="font-size:14px;font-weight:700;margin-bottom:8px;">${w.name}</div>` +
-      `<div style="font-size:11px;color:#d6cbb8;">${w.stat}</div>`;
+      `<div style="font-size:10px;color:#f2b84b;font-weight:700;">[${idx + 1}]</div>` +
+      `<div>${w.svg}</div>` +
+      `<div style="font-size:13px;font-weight:700;">${w.name}</div>` +
+      `<div style="font-size:10px;color:#d6cbb8;">${w.stat}</div>`;
     const pick = () => {
       world.markPoiUsed(poi);
       workshopsUsed++;
@@ -585,30 +642,27 @@ function openWorkshopModal(poi: WorldPoi): void {
 }
 
 // ============================================================================
-// WEAPON FIRE, FUEL CISTERN CHAIN BLASTS & HALLS-OF-TORMENT AUTO-SKILLS
+// WEAPON FIRE, FUEL CISTERN CHAIN BLASTS & AUTO-SKILLS (ZERO SCREEN SHAKE!)
 // ============================================================================
 function handleFuelDetonation(box: WorldBox): void {
   const bx = box.x;
   const bz = box.z;
-  const rad = 8.4;
+  const rad = 9.2;
 
   fx.spawnShockRing(bx, bz, rad, 0xff7838, 0.34);
-  fx.spawnChips(bx, 1.1, bz, 0, 1, 24, 0xff9842, 10.5, 1.35);
-  fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 10.0, 0.12);
-  addKick(player.x - bx, player.z - bz, 0.55);
-  hitstopTimer = Math.max(hitstopTimer, 0.032);
+  fx.spawnChips(bx, 1.1, bz, 0, 1, 28, 0xff9842, 11.2, 1.4);
+  fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 10.5, 0.12);
+  hitstopTimer = Math.max(hitstopTimer, 0.028);
 
-  enemies.applyExplosion(bx, bz, rad, 22, 145, fx, enemyCbs, player);
+  enemies.applyExplosion(bx, bz, rad, 24, 165, fx, enemyCbs, player);
 
-  // Chain-detonate nearby fuel cisterns!
-  const chained = world.damageFuelInRadius(bx, bz, rad + 1.0);
+  const chained = world.damageFuelInRadius(bx, bz, rad + 1.2);
   for (const nb of chained) {
     if (nb.id !== box.id) handleFuelDetonation(nb);
   }
 }
 
 function stepAutoSkills(dt: number): void {
-  // 1. AUTOMATIC MORTAR (targets densest horde cluster!)
   const mortarRank = player.getRank('mortar');
   if (mortarRank > 0) {
     player.mortarTimer -= dt;
@@ -623,7 +677,6 @@ function stepAutoSkills(dt: number): void {
     }
   }
 
-  // 2. AUTOMATIC FLECHETTE BURST (fires piercing steel needles into closest approaching flank!)
   const flechRank = player.getRank('flechette');
   if (flechRank > 0) {
     player.flechetteTimer -= dt;
@@ -641,7 +694,7 @@ function stepAutoSkills(dt: number): void {
           dz / l,
           4 + flechRank * 2,
           18 + flechRank * 6,
-          30,
+          32,
           0x8ac6e8
         );
       } else {
@@ -650,7 +703,6 @@ function stepAutoSkills(dt: number): void {
     }
   }
 
-  // 3. AUTOMATIC RAIL STRIKE (punches straight through 40+ enemies & shields in a line!)
   const railRank = player.getRank('rail_strike');
   if (railRank > 0) {
     player.railTimer -= dt;
@@ -667,7 +719,7 @@ function stepAutoSkills(dt: number): void {
           dx / l,
           dz / l,
           28,
-          60 + railRank * 28,
+          64 + railRank * 28,
           player,
           fx,
           enemyCbs
@@ -678,7 +730,6 @@ function stepAutoSkills(dt: number): void {
     }
   }
 
-  // 4. AUTOMATIC FORTRESS SHOCK RING (360° kinetic wave bowling surrounding hordes backward!)
   const ringRank = player.getRank('shock_ring');
   if (ringRank > 0) {
     player.shockRingTimer -= dt;
@@ -700,38 +751,50 @@ function fireWeapon(): void {
   const form = player.weaponForm;
   const braceFrac = player.brace / 100;
   const isBracedFull = player.brace >= 85;
-  const rateMul = 1 + player.getRank('pierce') * 0.10 + braceFrac * 0.14;
+  const isOvercharged = player.overchargeTimer > 0;
+  const rateMul = 1 + player.getRank('pierce') * 0.10 + braceFrac * 0.14 + (isOvercharged ? 0.18 : 0);
   const isHeavyMod = player.hasWorkshop('heavy_caliber');
   const isTri = player.hasWorkshop('tri_fan');
 
   let baseInterval = form === 'pistol' ? 0.34 : form === 'uzi' ? 0.095 : 0.22;
-  let baseSpeed = form === 'pistol' ? 42 : form === 'uzi' ? 36 : 54;
+  let baseSpeed = form === 'pistol' ? 42 : form === 'uzi' ? 37 : 54;
   let baseDmg = form === 'pistol' ? 28 : form === 'uzi' ? 13 : 36;
-  let baseKb = form === 'pistol' ? 6.8 : form === 'uzi' ? 2.9 : 8.5;
+  let baseKb = form === 'pistol' ? 7.2 : form === 'uzi' ? 3.2 : 9.0;
   let basePierce = form === 'pistol' ? 2 : form === 'uzi' ? 2 : 4;
-  let baseSpread = (form === 'pistol' ? 0.015 : form === 'uzi' ? 0.068 : 0.014) * (1 - braceFrac * 0.5);
+  let baseSpread = (form === 'pistol' ? 0.015 : form === 'uzi' ? 0.065 : 0.014) * (1 - braceFrac * 0.5);
 
   if (isHeavyMod) {
     baseKb *= 1.45;
-    basePierce += 1;
-    baseDmg *= 1.18;
+    basePierce += 2;
+    baseDmg *= 1.22;
   }
   if (isTri) {
-    baseDmg *= 0.8;
+    baseDmg *= 0.85;
+  }
+  if (isOvercharged) {
+    baseDmg *= 1.65;
+    baseKb *= 1.4;
+    basePierce += 3;
   }
 
   player.fireCooldown = Math.max(0.055, baseInterval / rateMul);
-  player.muzzleTimer = 0.04;
+  player.muzzleTimer = 0.045;
   player.recoilKick = (form === 'uzi' ? 0.25 : form === 'rifle' ? 0.72 : 0.58) * (1 - braceFrac * 0.35);
 
   const muzzle = player.getMuzzleWorld();
   const ej = player.getEjectWorld();
   fx.spawnShell(ej.x, ej.y, ej.z, ej.ejectX, ej.ejectZ);
-  fx.triggerFlash(muzzle.x, muzzle.y, muzzle.z, isBracedFull ? 0xffe49c : 0xffd594, form === 'rifle' ? 5.8 : 4.0, 0.045);
+  fx.triggerFlash(
+    muzzle.x,
+    muzzle.y,
+    muzzle.z,
+    isOvercharged ? 0xff9e3d : form === 'uzi' ? 0x9ee2ff : 0xffd97d,
+    isOvercharged ? 7.2 : form === 'rifle' ? 6.0 : 4.2,
+    0.05
+  );
 
   const fwdX = Math.sin(player.yaw);
   const fwdZ = Math.cos(player.yaw);
-  addKick(-fwdX, -fwdZ, form === 'uzi' ? 0.04 : 0.11);
 
   if (isBracedFull) {
     player.braceShotCounter++;
@@ -744,11 +807,15 @@ function fireWeapon(): void {
     }
   }
 
-  const speed = baseSpeed * (1 + player.metaVelocityRank * 0.12 + braceFrac * 0.25);
+  const speed = baseSpeed * (1 + player.metaVelocityRank * 0.10 + braceFrac * 0.25);
   const kb = baseKb * (1 + braceFrac * 0.55);
   const pierce = basePierce + player.getRank('pierce') + (isBracedFull ? 1 : 0);
   const bounces = form === 'uzi' ? 2 : 1;
-  const col = isBracedFull ? 0xffe49c : form === 'rifle' ? 0xf7e3b5 : 0xf2e4c2;
+
+  // Distinct visual color & thickness per weapon + Overcharge state
+  const col = isOvercharged ? 0xff9e3d : form === 'uzi' ? 0x9ee2ff : form === 'rifle' ? 0xfff0b8 : 0xffd97d;
+  const sw = isOvercharged ? 1.55 : isHeavyMod || form === 'rifle' ? 1.35 : form === 'uzi' ? 0.92 : 1.1;
+  const sl = isOvercharged ? 1.85 : isHeavyMod || form === 'rifle' ? 1.65 : form === 'uzi' ? 0.9 : 1.15;
 
   if (isTri) {
     const offsets = [-0.14, 0, 0.14];
@@ -756,6 +823,7 @@ function fireWeapon(): void {
       const a = player.yaw + off + (Math.random() - 0.5) * baseSpread;
       ballistics.spawnBullet({
         isHeavy: isHeavyMod || form === 'rifle',
+        isOvercharged,
         x: muzzle.x,
         z: muzzle.z,
         dirX: Math.sin(a),
@@ -765,13 +833,16 @@ function fireWeapon(): void {
         knockback: kb * 0.85,
         pierceLeft: pierce,
         bouncesLeft: bounces,
-        color: col
+        color: col,
+        scaleW: sw,
+        scaleL: sl
       });
     }
   } else {
     const a = player.yaw + (Math.random() - 0.5) * baseSpread;
     ballistics.spawnBullet({
       isHeavy: isHeavyMod || form === 'rifle',
+      isOvercharged,
       x: muzzle.x,
       z: muzzle.z,
       dirX: Math.sin(a),
@@ -781,7 +852,9 @@ function fireWeapon(): void {
       knockback: kb,
       pierceLeft: pierce,
       bouncesLeft: bounces,
-      color: col
+      color: col,
+      scaleW: sw,
+      scaleL: sl
     });
   }
 }
@@ -796,38 +869,40 @@ function triggerKineticBlast(): void {
   const bx = player.x + fwdX * 1.2;
   const bz = player.z + fwdZ * 1.2;
 
-  fx.spawnShockRing(bx, bz, 5.4, 0xffe28a, 0.26);
-  fx.spawnChips(bx, 1.0, bz, fwdX, fwdZ, 14, 0xffe28a, 8.8, 1.1);
-  fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 7.5, 0.08);
-  addKick(-fwdX, -fwdZ, 0.45);
+  fx.spawnShockRing(bx, bz, 5.6, 0xffe28a, 0.26);
+  fx.spawnChips(bx, 1.0, bz, fwdX, fwdZ, 16, 0xffe28a, 9.2, 1.15);
+  fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 8.0, 0.08);
+
+  // RMB Kinetic Blast also detonates Fuel Cisterns in the blast cone!
+  const fuelHits = world.damageFuelInCone(player.x, player.z, fwdX, fwdZ, 9.0, 0.52);
+  for (const fb of fuelHits) handleFuelDetonation(fb);
 
   const hits = enemies.applyKineticBlast(player, fx, enemyCbs);
-  if (hits >= 4) hitstopTimer = Math.max(hitstopTimer, 0.025);
+  if (hits >= 5) hitstopTimer = Math.max(hitstopTimer, 0.022);
 }
 
 // ============================================================================
-// MASSIVE HORDE + SURPRISE EVENTS DIRECTOR (UP TO 550+ ENEMIES @ 120 FPS)
+// HORDE & CLIMAX ARENA LOCK DIRECTOR
 // ============================================================================
 const enemyCbs: EnemyCallbacks = {
   onPlayerDamaged: (dmg, dirX, dirZ) => {
     if (state !== 'PLAYING' || player.slideIframe > 0) return;
     player.hp = Math.max(0, player.hp - dmg);
     dmgFlash = Math.min(0.9, dmgFlash + 0.55);
-    addKick(dirX, dirZ, 0.32);
     fx.spawnChips(player.x, 1.0, player.z, -dirX, -dirZ, 6, 0xb8242a, 5.2, 0.9);
     if (player.hp <= 0) finishRun(false);
   },
   onEnemyKilled: (enemy) => {
     kills++;
-    const dataAmt = enemy.kind === 'boss' ? 150 : enemy.kind === 'ram' ? 6 : enemy.kind === 'shield' ? 3 : 1;
+    const dataAmt = enemy.kind === 'boss' ? 160 : enemy.kind === 'ram' ? 6 : enemy.kind === 'shield' ? 3 : 1;
     dataEarnedRun += dataAmt;
-    // Drop XP shards cleanly (always for elites, 50% for massive swarmers to keep XP crisp)
     if (enemy.kind !== 'swarm' || kills % 2 === 0) {
-      const xpAmt = enemy.kind === 'boss' ? 160 : enemy.kind === 'ram' ? 32 : enemy.kind === 'shield' ? 16 : 8;
+      const xpAmt = enemy.kind === 'boss' ? 180 : enemy.kind === 'ram' ? 38 : enemy.kind === 'shield' ? 20 : 11;
       spawnXp(enemy.x, enemy.z, xpAmt);
     }
     if (enemy.kind === 'boss') {
       world.clearTemporaryWalls();
+      world.unlockArena();
       finishRun(true);
     }
   },
@@ -836,7 +911,7 @@ const enemyCbs: EnemyCallbacks = {
 
 function startNewRun(): void {
   worldSeed = ((worldSeed * 1664525 + 1013904223) >>> 0) || 1337;
-  world.reset(worldSeed, meta.unlocks.worldRichness);
+  world.reset(worldSeed, 0, meta.extraFuelMod);
   fx.clear();
   ballistics.clear();
   enemies.clear();
@@ -849,23 +924,19 @@ function startNewRun(): void {
   dataEarnedRun = 0;
   level = 1;
   xp = 0;
-  xpNext = 95;
-  weaponEvolved = false;
+  xpNext = 75;
+  weaponEvolved = meta.selectedWeapon !== 'pistol';
   climaxBossSpawned = false;
   workshopsUsed = 0;
   swarmTimer = 0.3;
-  phalanxTimer = 50.0;
-  ramTimer = 145.0;
-  surpriseTimer = 65.0;
+  phalanxTimer = 48.0;
+  ramTimer = 140.0;
+  surpriseTimer = 64.0;
   surpriseCount = 0;
   hitstopTimer = 0;
   dmgFlash = 0;
   camFocusX = 0;
   camFocusZ = 0;
-  kickX = 0;
-  kickZ = 0;
-  kickVx = 0;
-  kickVz = 0;
 
   modalOverlay.style.display = 'none';
   state = 'PLAYING';
@@ -883,8 +954,8 @@ function finishRun(victory: boolean): void {
   saveMetaSave(meta);
 
   renderMetaMenu(
-    victory ? 'PERGALĖ' : 'KRITAI',
-    `${formatMMSS(runTime)} · ☠ ${kills} · +${dataEarnedRun} D · IŠ VISO: ${meta.dataPoints} D`,
+    victory ? 'PERGALĖ · +1' : 'KRITAI',
+    `${formatMMSS(runTime)} · ☠ ${kills} · +${dataEarnedRun} D · DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`,
     victory
   );
 }
@@ -904,95 +975,105 @@ function findNearestPoi(maxDist: number): WorldPoi | null {
   return best;
 }
 
+function triggerBossClimax(bx: number, bz: number, diff: number): void {
+  if (climaxBossSpawned) return;
+  climaxBossSpawned = true;
+  world.lockArena(player.x, player.z, 26);
+  enemies.spawn('boss', bx, bz, diff);
+  showBanner('ARCHITEKTAS · ARENA UŽDARYTA', 3.4);
+}
+
 function stepHordeDirector(dt: number): void {
   const diff = 1 + runTime / 340;
 
   if (runTime >= BOSS_CLIMAX_SECONDS && !climaxBossSpawned) {
-    climaxBossSpawned = true;
     const ang = player.yaw;
-    enemies.spawn('boss', player.x + Math.sin(ang) * 22, player.z + Math.cos(ang) * 22, diff);
-    showBanner('ARCHITEKTAS', 3.0);
+    triggerBossClimax(player.x + Math.sin(ang) * 18, player.z + Math.cos(ang) * 18, diff);
   }
 
-  // SURPRISE EVENTS (Avalanche of 120-180, Shield Encirclement Ring, Ram Stampede!)
-  surpriseTimer -= dt;
-  if (surpriseTimer <= 0) {
-    surpriseTimer = Math.max(55, 76 - runTime / 45);
-    const kindIdx = surpriseCount++ % 3;
-    if (kindIdx === 0) {
-      const count = Math.min(180, 95 + Math.floor(runTime * 0.22));
-      enemies.spawnAvalanche(player.x, player.z, Math.random() * Math.PI * 2, count, diff, world);
-      showBanner(`LAVINA · +${count}`, 2.6);
-    } else if (kindIdx === 1) {
-      const ringCount = Math.min(20, 12 + Math.floor(runTime / 90));
-      enemies.spawnShieldRing(player.x, player.z, ringCount, 22, diff, world);
-      showBanner('SKYDŲ APSUPTIS', 2.6);
-    } else {
-      const ramCount = Math.min(6, 3 + Math.floor(runTime / 150));
-      const baseA = Math.random() * Math.PI * 2;
-      for (let r = 0; r < ramCount; r++) {
-        const a = baseA + (r - (ramCount - 1) * 0.5) * 0.22;
-        const rx = player.x + Math.sin(a) * 27;
-        const rz = player.z + Math.cos(a) * 27;
-        if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
+  // Surprise events (skip once Boss Arena is locked so Boss stays the clear focus!)
+  if (!climaxBossSpawned) {
+    surpriseTimer -= dt;
+    if (surpriseTimer <= 0) {
+      surpriseTimer = Math.max(55, 76 - runTime / 45);
+      const kindIdx = surpriseCount++ % 3;
+      if (kindIdx === 0) {
+        const count = Math.min(180, 95 + Math.floor(runTime * 0.22));
+        enemies.spawnAvalanche(player.x, player.z, Math.random() * Math.PI * 2, count, diff, world);
+        showBanner(`LAVINA · +${count}`, 2.6);
+      } else if (kindIdx === 1) {
+        const ringCount = Math.min(20, 12 + Math.floor(runTime / 90));
+        enemies.spawnShieldRing(player.x, player.z, ringCount, 22, diff, world);
+        showBanner('SKYDŲ APSUPTIS', 2.6);
+      } else {
+        const ramCount = Math.min(6, 3 + Math.floor(runTime / 150));
+        const baseA = Math.random() * Math.PI * 2;
+        for (let r = 0; r < ramCount; r++) {
+          const a = baseA + (r - (ramCount - 1) * 0.5) * 0.22;
+          const rx = player.x + Math.sin(a) * 27;
+          const rz = player.z + Math.cos(a) * 27;
+          if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
+        }
+        enemies.spawnAvalanche(player.x, player.z, baseA, 55, diff, world);
+        showBanner('TARANŲ ŠTURMAS', 2.6);
       }
-      enemies.spawnAvalanche(player.x, player.z, baseA, 55, diff, world);
-      showBanner('TARANŲ ŠTURMAS', 2.6);
     }
   }
 
   const living = enemies.getLivingCount();
+  const targetMax = climaxBossSpawned ? 90 : Math.min(520, 45 + Math.floor(runTime * 0.85));
 
-  // 1. Massive liquid swarm streams (scales smoothly from 45 up to 520 active enemies!)
   swarmTimer -= dt;
-  const targetMax = Math.min(520, 45 + Math.floor(runTime * 0.85));
   if (swarmTimer <= 0 && living < targetMax) {
-    const batch = runTime < 45 ? 14 : runTime < 150 ? 24 : 34;
+    const batch = climaxBossSpawned ? 8 : runTime < 45 ? 14 : runTime < 150 ? 24 : 34;
     const baseAng = Math.random() * Math.PI * 2;
-    const dist = 28 + Math.random() * 6;
-    const cx = player.x + Math.sin(baseAng) * dist;
-    const cz = player.z + Math.cos(baseAng) * dist;
+    const dist = climaxBossSpawned ? 21 : 28 + Math.random() * 6;
+    const cx = (climaxBossSpawned ? world.arenaCenterX : player.x) + Math.sin(baseAng) * dist;
+    const cz = (climaxBossSpawned ? world.arenaCenterZ : player.z) + Math.cos(baseAng) * dist;
 
     for (let k = 0; k < batch; k++) {
-      const sx = cx + (Math.random() - 0.5) * 11;
-      const sz = cz + (Math.random() - 0.5) * 11;
+      const sx = cx + (Math.random() - 0.5) * 10;
+      const sz = cz + (Math.random() - 0.5) * 10;
       if (world.isPointBlocked(sx, sz, 0.45)) continue;
       enemies.spawn('swarm', sx, sz, diff);
     }
-    swarmTimer = Math.max(1.0, 2.2 - runTime / 450);
+    swarmTimer = climaxBossSpawned ? 3.2 : Math.max(1.0, 2.2 - runTime / 450);
   }
 
-  // 2. Frequent Shield Phalanxes with swarmers pushing behind them!
-  phalanxTimer -= dt;
-  if (phalanxTimer <= 0 && living < targetMax + 30) {
-    const phCount = runTime < 180 ? 5 : runTime < 360 ? 7 : 9;
-    const ang = Math.random() * Math.PI * 2;
-    const dist = 29;
-    enemies.spawnShieldPhalanx(
-      player.x + Math.sin(ang) * dist,
-      player.z + Math.cos(ang) * dist,
-      player.x,
-      player.z,
-      phCount,
-      diff,
-      world
-    );
-    phalanxTimer = Math.max(6.5, 12.5 - runTime / 90);
-  }
+  if (!climaxBossSpawned) {
+    phalanxTimer -= dt;
+    if (phalanxTimer <= 0 && living < targetMax + 30) {
+      const phCount = runTime < 180 ? 5 : runTime < 360 ? 7 : 9;
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 29;
+      enemies.spawnShieldPhalanx(
+        player.x + Math.sin(ang) * dist,
+        player.z + Math.cos(ang) * dist,
+        player.x,
+        player.z,
+        phCount,
+        diff,
+        world
+      );
+      phalanxTimer = Math.max(6.5, 12.5 - runTime / 90);
+    }
 
-  // 3. Heavy Battering Rams
-  ramTimer -= dt;
-  if (ramTimer <= 0 && living < targetMax + 15) {
-    const ang = Math.random() * Math.PI * 2;
-    const rx = player.x + Math.sin(ang) * 29;
-    const rz = player.z + Math.cos(ang) * 29;
-    if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
-    ramTimer = Math.max(8.5, 16.0 - runTime / 75);
+    ramTimer -= dt;
+    if (ramTimer <= 0 && living < targetMax + 15) {
+      const ang = Math.random() * Math.PI * 2;
+      const rx = player.x + Math.sin(ang) * 29;
+      const rz = player.z + Math.cos(ang) * 29;
+      if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
+      ramTimer = Math.max(8.5, 16.0 - runTime / 75);
+    }
   }
 }
 
 function updateXp(dt: number): void {
   let c = 0;
+  const magR = 9.5 + player.metaMagnetRank * 2.5;
+  const magRSq = magR * magR;
+
   for (let i = 0; i < xpShards.length; i++) {
     const s = xpShards[i];
     if (!s.active) continue;
@@ -1000,18 +1081,19 @@ function updateXp(dt: number): void {
     const dx = player.x - s.x;
     const dz = player.z - s.z;
     const dSq = dx * dx + dz * dz;
-    if (dSq < 6.8 * 6.8) s.magnet = true;
+    if (dSq < magRSq) s.magnet = true;
     if (s.magnet) {
       const d = Math.sqrt(dSq) || 0.001;
-      s.x += (dx / d) * 18.0 * dt;
-      s.z += (dz / d) * 18.0 * dt;
-      if (dSq < 0.85 * 0.85) {
+      s.x += (dx / d) * 20.0 * dt;
+      s.z += (dz / d) * 20.0 * dt;
+      if (dSq < 0.9 * 0.9) {
         s.active = false;
         xp += s.xp;
         if (xp >= xpNext) {
           xp -= xpNext;
           level++;
-          xpNext = Math.round(95 + (level - 1) * 135 + (level - 1) * (level - 1) * 42);
+          // Smooth, snappy early & mid-game progression curve!
+          xpNext = Math.round(75 + (level - 1) * 72 + (level - 1) * (level - 1) * 14);
           if (level === 3 && !weaponEvolved) openWeaponEvolutionModal();
           else openLevelUpModal();
         }
@@ -1099,14 +1181,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'KeyE' && !e.repeat) {
-    const poi = findNearestPoi(3.4);
+    const poi = findNearestPoi(3.6);
     if (poi) {
       if (poi.kind === 'workshop') openWorkshopModal(poi);
       else if (poi.kind === 'boss_beacon') {
         world.markPoiUsed(poi);
-        climaxBossSpawned = true;
-        enemies.spawn('boss', poi.x + 3.5, poi.z - 3.5, 1 + runTime / 280);
-        showBanner('ARCHITEKTAS', 3.0);
+        triggerBossClimax(poi.x + 3.5, poi.z - 3.5, 1 + runTime / 280);
       }
     }
     return;
@@ -1152,8 +1232,8 @@ function updateHud(): void {
   if (activeRun) {
     topHudEl.style.display = 'block';
     const rem = Math.max(0, BOSS_CLIMAX_SECONDS - runTime);
-    const clock = climaxBossSpawned ? formatMMSS(runTime) : formatMMSS(rem);
-    topHudEl.textContent = `${clock}  ·  ☠ ${kills}  ·  ⚔ ${enemies.getLivingCount()}`;
+    const status = climaxBossSpawned ? 'BOSAS · NUGALK' : formatMMSS(rem);
+    topHudEl.textContent = `${status}  ·  ☠ ${kills}  ·  ⚔ ${enemies.getLivingCount()}`;
   } else {
     topHudEl.style.display = 'none';
   }
@@ -1161,9 +1241,15 @@ function updateHud(): void {
   hpUi.val.textContent = `${Math.ceil(player.hp)}/${player.maxHp}`;
   hpUi.fill.style.width = `${Math.max(0, Math.min(100, (player.hp / player.maxHp) * 100)).toFixed(1)}%`;
 
-  braceUi.val.textContent = `${Math.round(player.brace)}%`;
-  braceUi.fill.style.width = `${Math.min(100, player.brace).toFixed(1)}%`;
-  braceUi.fill.style.background = player.brace >= 85 ? '#ffe28a' : '#8ac6e8';
+  if (player.overchargeTimer > 0) {
+    braceUi.val.textContent = 'PERKRAUTA!';
+    braceUi.fill.style.width = `${Math.min(100, (player.overchargeTimer / 2.4) * 100).toFixed(1)}%`;
+    braceUi.fill.style.background = '#ff9e3d';
+  } else {
+    braceUi.val.textContent = `${Math.round(player.brace)}%`;
+    braceUi.fill.style.width = `${Math.min(100, player.brace).toFixed(1)}%`;
+    braceUi.fill.style.background = player.brace >= 85 ? '#ffe28a' : '#8ac6e8';
+  }
 
   const blastFrac = player.blastCooldown <= 0 ? 1 : Math.max(0, 1 - player.blastCooldown / player.blastMaxCooldown);
   blastUi.val.textContent = player.blastCooldown <= 0 ? 'RDY' : `${player.blastCooldown.toFixed(1)}s`;
@@ -1179,6 +1265,7 @@ function updateHud(): void {
   const boss = enemies.getActiveBoss();
   if (boss && state === 'PLAYING') {
     bossBarWrap.style.display = 'block';
+    bossBarLabel.textContent = boss.bossPhase >= 2 ? 'ARCHITEKTAS · 2 FAZĖ' : 'ARCHITEKTAS';
     bossBarFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100).toFixed(1)}%`;
   } else {
     bossBarWrap.style.display = 'none';
@@ -1188,10 +1275,11 @@ function updateHud(): void {
   if (state === 'PLAYING') {
     reticleEl.style.left = `${mouseX}px`;
     reticleEl.style.top = `${mouseY}px`;
-    reticleEl.style.borderColor = player.brace >= 85 ? '#ffe28a' : 'rgba(242,230,200,0.85)';
+    reticleEl.style.borderColor =
+      player.overchargeTimer > 0 ? '#ff9e3d' : player.brace >= 85 ? '#ffe28a' : 'rgba(242,230,200,0.88)';
   }
 
-  const nearPoi = state === 'PLAYING' ? findNearestPoi(3.4) : null;
+  const nearPoi = state === 'PLAYING' ? findNearestPoi(3.6) : null;
   if (nearPoi) {
     projVec.set(nearPoi.x, 3.1, nearPoi.z).project(camera);
     const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
@@ -1205,7 +1293,7 @@ function updateHud(): void {
 
   const pois = state === 'PLAYING' ? world.getActivePois() : [];
   let pipIdx = 0;
-  const pad = 42;
+  const pad = 48;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
 
@@ -1213,7 +1301,7 @@ function updateHud(): void {
     const p = pois[i];
     if (p.kind === 'terminal') continue;
     const dist = Math.hypot(p.x - player.x, p.z - player.z);
-    if (dist > 72 || dist < 6) continue;
+    if (dist > 75 || dist < 6) continue;
     projVec.set(p.x, 2.0, p.z).project(camera);
     const onScreen =
       projVec.z >= -1 && projVec.z <= 1 && Math.abs(projVec.x) <= 0.92 && Math.abs(projVec.y) <= 0.92;
@@ -1235,7 +1323,8 @@ function updateHud(): void {
 
     const el = compassPips[pipIdx++];
     const col = p.kind === 'workshop' ? '#f2b84b' : '#e8564a';
-    el.textContent = `${p.kind === 'workshop' ? '⚒' : '☠'} ${Math.round(dist)}m`;
+    const tag = p.kind === 'workshop' ? '⚒ DIRBTUVĖ' : '☠ BOSAS';
+    el.textContent = `${tag} · ${Math.round(dist)}m`;
     el.style.borderColor = col;
     el.style.color = col;
     el.style.left = `${Math.round(ex)}px`;
@@ -1248,10 +1337,10 @@ function updateHud(): void {
 }
 
 // ============================================================================
-// MAIN LOOP (120 FPS READY EVEN WITH 550+ ENEMIES)
+// MAIN LOOP (120 FPS LOCKED, ZERO SCREEN SHAKE)
 // ============================================================================
 let lastTime = performance.now();
-renderMetaMenu('ORDA // VILNIUS', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
+renderMetaMenu('ROTUŠĖS AIKŠTĖ // ORDA', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
 world.update(0, 0, 0);
 
 function tick(now: number): void {
@@ -1270,10 +1359,9 @@ function tick(now: number): void {
 
   const onMortarLand = (mx: number, mz: number, rad: number, dmg: number) => {
     fx.spawnShockRing(mx, mz, rad, 0xe87d4a, 0.34);
-    fx.spawnChips(mx, 1.0, mz, 0, 1, 20, 0xffaa5c, 9.5, 1.25);
-    fx.triggerFlash(mx, 1.5, mz, 0xff9842, 9.0, 0.1);
-    addKick(player.x - mx, player.z - mz, 0.32);
-    enemies.applyExplosion(mx, mz, rad, 20, dmg, fx, enemyCbs, player);
+    fx.spawnChips(mx, 1.0, mz, 0, 1, 22, 0xffaa5c, 9.8, 1.3);
+    fx.triggerFlash(mx, 1.5, mz, 0xff9842, 9.5, 0.1);
+    enemies.applyExplosion(mx, mz, rad, 22, dmg, fx, enemyCbs, player);
     const chained = world.damageFuelInRadius(mx, mz, rad);
     for (const nb of chained) handleFuelDetonation(nb);
   };
@@ -1300,8 +1388,8 @@ function tick(now: number): void {
           enemies.queryCandidates(minX, maxX, minZ, maxZ, out),
         onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) =>
           enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs),
-        onBoxShattered: (box, dx, dz) => {
-          addKick(dx, dz, box.material === 'concrete' ? 0.2 : 0.1);
+        onBoxShattered: (_box, _dx, _dz) => {
+          // Zero screen shake!
         },
         onFuelDetonated: (box) => handleFuelDetonation(box)
       });
@@ -1314,10 +1402,11 @@ function tick(now: number): void {
     fx.update(dt);
   }
 
+  // 100% Rock-Steady Smooth Camera (ZERO screen shake, ZERO kickback!)
   const aimDx = aimWorld.x - player.x;
   const aimDz = aimWorld.z - player.z;
   const aimDist = Math.hypot(aimDx, aimDz);
-  const lead = state === 'PLAYING' && aimDist > 0.3 ? Math.min(2.8, aimDist * 0.14) : 0;
+  const lead = state === 'PLAYING' && aimDist > 0.3 ? Math.min(2.6, aimDist * 0.13) : 0;
   const desiredX = player.x + (aimDist > 0.3 ? (aimDx / aimDist) * lead : 0);
   const desiredZ = player.z + (aimDist > 0.3 ? (aimDz / aimDist) * lead : 0);
 
@@ -1325,17 +1414,8 @@ function tick(now: number): void {
   camFocusX += (desiredX - camFocusX) * alpha;
   camFocusZ += (desiredZ - camFocusZ) * alpha;
 
-  const ax = -220 * kickX - 24 * kickVx;
-  const az = -220 * kickZ - 24 * kickVz;
-  kickVx += ax * dt;
-  kickVz += az * dt;
-  kickX += kickVx * dt;
-  kickZ += kickVz * dt;
-
-  const fxCam = camFocusX + kickX;
-  const fzCam = camFocusZ + kickZ;
-  camera.position.set(fxCam + CAM_OFF_X, CAM_OFF_Y, fzCam + CAM_OFF_Z);
-  camera.lookAt(fxCam, 0.85, fzCam);
+  camera.position.set(camFocusX + CAM_OFF_X, CAM_OFF_Y, camFocusZ + CAM_OFF_Z);
+  camera.lookAt(camFocusX, 0.85, camFocusZ);
 
   const texel = 76 / 1024;
   const sx = Math.round(camFocusX / texel) * texel;
