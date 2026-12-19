@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EnemyManager, EnemyUnit } from './enemies';
 import { FxPoolManager } from './particles';
 import { PlayerController } from './player';
-import { PixelRenderer } from './renderer';
+import { DEFAULT_VISUAL_OVERRIDES, PixelRenderer, VisualOverrides } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
   ATMOSPHERE_LABELS,
@@ -2058,6 +2058,7 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
       startCombat: currentLocation === 'SQUARE' && (gameState === 'PLAYING' || gameState === 'PAUSED'),
       clearRunEchoes: false
     });
+
   },
   onSandboxSpawn: (archetype, count) => {
     if (currentLocation !== 'SQUARE') {
@@ -2177,6 +2178,163 @@ const settingsUI = new SettingsUI(settings, scarConfig, {
     exposeDebugState();
   }
 });
+
+// Live Visuals & Lighting Sliders injected directly into the J Engine Tuning panel (saved in localStorage)
+const VISUAL_STORAGE_KEY = 'vilnius_visual_overrides_v1';
+function loadVisualOverrides(): VisualOverrides {
+  try {
+    const raw = localStorage.getItem(VISUAL_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VISUAL_OVERRIDES };
+    const parsed = JSON.parse(raw) as Partial<VisualOverrides>;
+    return {
+      brightness: typeof parsed.brightness === 'number' ? parsed.brightness : DEFAULT_VISUAL_OVERRIDES.brightness,
+      ambient: typeof parsed.ambient === 'number' ? parsed.ambient : DEFAULT_VISUAL_OVERRIDES.ambient,
+      contrast: typeof parsed.contrast === 'number' ? parsed.contrast : DEFAULT_VISUAL_OVERRIDES.contrast,
+      saturation: typeof parsed.saturation === 'number' ? parsed.saturation : DEFAULT_VISUAL_OVERRIDES.saturation,
+      shadows: typeof parsed.shadows === 'boolean' ? parsed.shadows : DEFAULT_VISUAL_OVERRIDES.shadows
+    };
+  } catch {
+    return { ...DEFAULT_VISUAL_OVERRIDES };
+  }
+}
+
+const visualOverrides: VisualOverrides = loadVisualOverrides();
+pixelRenderer.setVisualOverrides(visualOverrides);
+
+function saveVisualOverrides(): void {
+  try {
+    localStorage.setItem(VISUAL_STORAGE_KEY, JSON.stringify(visualOverrides));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+(function mountVisualSlidersInSettingsPanel(): void {
+  const findSettingsPanel = (): HTMLElement | null => {
+    const direct =
+      document.getElementById('settings-panel') ||
+      document.getElementById('settings-drawer') ||
+      document.getElementById('tuning-panel');
+    if (direct) return direct;
+    const allEls = document.querySelectorAll<HTMLElement>('div, aside, section');
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (el.childElementCount >= 2 && el.textContent && el.textContent.includes('ENGINE TUNING')) {
+        if (el.querySelector('input[type="range"]')) {
+          return el;
+        }
+      }
+    }
+    const anyRange = document.querySelector<HTMLElement>('input[type="range"]');
+    return anyRange ? (anyRange.closest('aside, section, div') as HTMLElement | null) : null;
+  };
+
+  const panel = findSettingsPanel();
+  if (!panel) return;
+
+  const box = document.createElement('div');
+  box.id = 'visual-lighting-controls';
+  box.style.cssText =
+    'margin:8px 12px;padding:9px 11px;border:1px solid rgba(130,175,230,0.35);' +
+    'border-radius:6px;background:rgba(12,20,34,0.82);font-family:inherit;flex-shrink:0;';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText =
+    'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;' +
+    'font-size:11px;font-weight:700;letter-spacing:0.08em;color:#a8cef5;text-transform:uppercase;';
+  const title = document.createElement('span');
+  title.textContent = 'Visuals & Lighting';
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.textContent = 'Reset';
+  resetBtn.style.cssText =
+    'background:rgba(255,255,255,0.08);color:#d7e5f5;border:1px solid rgba(255,255,255,0.2);' +
+    'border-radius:4px;padding:2px 8px;font-size:10px;cursor:pointer;';
+  hdr.append(title, resetBtn);
+  box.appendChild(hdr);
+
+  const updaters: Array<() => void> = [];
+
+  const addSlider = (
+    label: string,
+    key: 'brightness' | 'ambient' | 'contrast' | 'saturation',
+    min: number,
+    max: number,
+    step: number
+  ) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'margin-bottom:5px;';
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;color:#d8e2ec;margin-bottom:2px;';
+    const lbl = document.createElement('span');
+    lbl.textContent = label;
+    const valEl = document.createElement('span');
+    valEl.style.color = '#8bc2ff';
+    top.append(lbl, valEl);
+
+    const inp = document.createElement('input');
+    inp.type = 'range';
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.step = String(step);
+    inp.value = String(visualOverrides[key]);
+    inp.style.cssText = 'width:100%;accent-color:#e8a848;cursor:pointer;';
+
+    const sync = () => {
+      inp.value = String(visualOverrides[key]);
+      valEl.textContent = visualOverrides[key].toFixed(2);
+    };
+    sync();
+    updaters.push(sync);
+
+    inp.addEventListener('input', () => {
+      visualOverrides[key] = parseFloat(inp.value);
+      valEl.textContent = visualOverrides[key].toFixed(2);
+      pixelRenderer.setVisualOverrides(visualOverrides);
+      saveVisualOverrides();
+    });
+
+    row.append(top, inp);
+    box.appendChild(row);
+  };
+
+  addSlider('Brightness (Šviesumas)', 'brightness', 0.6, 2.2, 0.02);
+  addSlider('Ambient Fill (Šešėlių šviesumas)', 'ambient', 0.5, 2.2, 0.05);
+  addSlider('Contrast (Kontrastas)', 'contrast', 0.8, 1.5, 0.02);
+  addSlider('Saturation (Spalvų sodrumas)', 'saturation', 0.0, 1.8, 0.04);
+
+  const shadowRow = document.createElement('label');
+  shadowRow.style.cssText =
+    'display:flex;align-items:center;gap:8px;font-size:11px;color:#d8e2ec;cursor:pointer;margin-top:4px;';
+  const shadowCb = document.createElement('input');
+  shadowCb.type = 'checkbox';
+  shadowCb.checked = visualOverrides.shadows;
+  const shadowTxt = document.createElement('span');
+  shadowTxt.textContent = 'Real-Time Shadows (Tikri šešėliai)';
+  shadowRow.append(shadowCb, shadowTxt);
+  box.appendChild(shadowRow);
+
+  updaters.push(() => {
+    shadowCb.checked = visualOverrides.shadows;
+  });
+
+  shadowCb.addEventListener('change', () => {
+    visualOverrides.shadows = shadowCb.checked;
+    pixelRenderer.setVisualOverrides(visualOverrides);
+    saveVisualOverrides();
+  });
+
+  resetBtn.addEventListener('click', () => {
+    Object.assign(visualOverrides, DEFAULT_VISUAL_OVERRIDES);
+    for (let i = 0; i < updaters.length; i++) updaters[i]();
+    pixelRenderer.setVisualOverrides(visualOverrides);
+    saveVisualOverrides();
+  });
+
+  // Insert directly into the panel (outside tab-rebuilt body so switching tabs keeps it visible)
+  panel.appendChild(box);
+})();
+
 
 // Input tracking
 const keys = new Set<string>();

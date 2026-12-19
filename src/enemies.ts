@@ -1725,14 +1725,8 @@ export class EnemyManager {
       this.group.add(laserMesh);
     }
 
-    root.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const m = obj as THREE.Mesh;
-        if (m === shadowMesh || m === muzzleFlashMesh || m === aimGlintMesh || m === iceOverlay) return;
-        if (m.material === this.outlineMat) return;
-        m.castShadow = true;
-      }
-    });
+    // Only cast shadow from primary torso mesh (Chromebook-safe: ~95% fewer shadow draw calls)
+    chestMesh.castShadow = true;
     this.group.add(root);
 
     const actLevel = Math.max(1, sp.actIndex ?? 1);
@@ -2422,6 +2416,7 @@ export class EnemyManager {
     impulse?: { dirX: number; dirZ: number; force: number; twistSign?: number }
   ): void {
     e.alive = false;
+    e.chestMesh.castShadow = false;
     e.finishable = false;
     e.finishableTimer = 0;
     e.executionLocked = false;
@@ -4727,12 +4722,29 @@ export class EnemyManager {
 
     this.leaderPositions.length = 0;
     let livingCount = 0;
+    let visibleCorpses = 0;
     for (let i = 0; i < this.enemies.length; i++) {
       const o = this.enemies[i];
       if (o.alive) {
         livingCount++;
         if (o.isSquadLeader) {
           this.leaderPositions.push({ x: o.x, z: o.z });
+        }
+      } else if (!o.corpseDecomposed && o.root.visible) {
+        visibleCorpses++;
+      }
+    }
+    const MAX_VISIBLE_CORPSES = 22;
+    if (visibleCorpses > MAX_VISIBLE_CORPSES) {
+      let toCull = visibleCorpses - MAX_VISIBLE_CORPSES;
+      for (let i = 0; i < this.enemies.length && toCull > 0; i++) {
+        const o = this.enemies[i];
+        if (!o.alive && !o.corpseDecomposed && o.ragdollSettled && o.root.visible) {
+          o.corpseDecomposed = true;
+          o.root.visible = false;
+          const moundScale = o.bossKind ? 1.4 : o.archetype === 'heavy' ? 1.2 : 0.95;
+          fx.spawnDustMound(o.x, o.z, moundScale);
+          toCull--;
         }
       }
     }

@@ -968,10 +968,7 @@ export class PlayerController {
     }
 
     // 3D Verticality: Town Hall portico steps elevation + vault arc over low cover
-    let baseElevation = 0;
-    if (this.z < -16.5 && Math.abs(this.x) < 12.5) {
-      baseElevation = Math.min(0.85, Math.max(0, (-16.5 - this.z) * 0.17));
-    }
+    const baseElevation = 0;
     const vaultArc =
       this.vaulting && this.dashTimer > 0
         ? Math.sin((this.dashTimer / this.dashDuration) * Math.PI) * 0.72
@@ -982,16 +979,7 @@ export class PlayerController {
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
     this.applyStudioOverrides();
-    this.root.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const m = obj as THREE.Mesh;
-        if (m === this.shadowMesh) return;
-        const mat = m.material as THREE.Material;
-        if (mat && (mat as THREE.MeshBasicMaterial).side === THREE.BackSide) return;
-        if (mat && (mat as THREE.MeshBasicMaterial).blending === THREE.AdditiveBlending) return;
-        m.castShadow = true;
-      }
-    });
+    this.chestMesh.castShadow = true;
   }
 
   private applyStudioOverrides(): void {
@@ -3125,10 +3113,7 @@ export class PlayerController {
   }
 
   private applyVisualPose(speed: number): void {
-    let baseElevation = 0;
-    if (this.z < -16.5 && Math.abs(this.x) < 12.5) {
-      baseElevation = Math.min(0.85, Math.max(0, (-16.5 - this.z) * 0.17));
-    }
+    const baseElevation = 0;
     const vaultArc =
       this.vaulting && this.dashTimer > 0
         ? Math.sin((this.dashTimer / this.dashDuration) * Math.PI) * 0.68
