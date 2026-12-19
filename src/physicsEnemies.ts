@@ -8,7 +8,7 @@ import {
 } from './physicsCombat';
 import { PhysicsWorld } from './physicsWorld';
 
-export type PhysicsEnemyKind = 'riot' | 'tether' | 'juggernaut' | 'boss';
+export type PhysicsEnemyKind = 'raider' | 'skirmisher' | 'riot' | 'tether' | 'juggernaut' | 'boss';
 
 interface ArmorPlates4 {
   hp: [number, number, number, number]; // 0: front, 1: back, 2: right, 3: left
@@ -34,10 +34,28 @@ export interface PhysicsEnemy {
   burnTimer: number;
   burnTick: number;
   walkPhase: number;
+  flankSign: number;
   actionTimer: number;
+
+  // Raider lunge state
+  subState: 'hunt' | 'windup' | 'lunge';
+  subTimer: number;
+  lungeDirX: number;
+  lungeDirZ: number;
+  lungeHitDone: boolean;
+
+  // 5-Stage Deforming Riot Shield (stages 1,2,3,4 -> 5 destroyed)
+  shieldHp: number;
+  shieldMaxHp: number;
+  shieldStage: number; // 0..3 visible, 4 = shattered/gone
+  shieldBroken: boolean;
+  shieldRecoil: number;
+
+  // Boss timers
   bossPhase: number;
   bossWallTimer: number;
   bossShockTimer: number;
+  bossSummonTimer: number;
 
   root: THREE.Group;
   body: THREE.Group;
@@ -61,6 +79,74 @@ function wrapAngle(a: number): number {
   return a;
 }
 
+/**
+ * Generates 4 progressively dented, crumpled, jagged shield geometries matching the 5-stage sketch:
+ * Stage 0 (1): Clean tall steel rectangle
+ * Stage 1 (2): Dented edges & warped top-right corner
+ * Stage 2 (3): Heavily battered, torn silhouette, narrower
+ * Stage 3 (4): Tiny mangled scrap of metal
+ * (Stage 4 / 5 = shattered & invisible)
+ */
+function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
+  if (stage === 0) {
+    return new THREE.BoxGeometry(0.98, 1.28, 0.11);
+  }
+  const shape = new THREE.Shape();
+  if (stage === 1) {
+    // Stage 2: first big dents & bent corner
+    shape.moveTo(-0.46, -0.60);
+    shape.lineTo(0.42, -0.58);
+    shape.lineTo(0.46, -0.10);
+    shape.lineTo(0.32, 0.16);
+    shape.lineTo(0.42, 0.44);
+    shape.lineTo(0.18, 0.60);
+    shape.lineTo(-0.36, 0.56);
+    shape.lineTo(-0.48, 0.12);
+    shape.lineTo(-0.38, -0.22);
+    shape.closePath();
+  } else if (stage === 2) {
+    // Stage 3: heavily crumpled & torn jagged steel
+    shape.moveTo(-0.34, -0.46);
+    shape.lineTo(0.24, -0.42);
+    shape.lineTo(0.36, -0.06);
+    shape.lineTo(0.18, 0.14);
+    shape.lineTo(0.28, 0.40);
+    shape.lineTo(-0.04, 0.46);
+    shape.lineTo(-0.28, 0.30);
+    shape.lineTo(-0.18, 0.04);
+    shape.lineTo(-0.36, -0.16);
+    shape.closePath();
+  } else {
+    // Stage 4: small battered scrap barely covering chest
+    shape.moveTo(-0.18, -0.32);
+    shape.lineTo(0.15, -0.24);
+    shape.lineTo(0.20, 0.08);
+    shape.lineTo(0.06, 0.30);
+    shape.lineTo(-0.16, 0.20);
+    shape.lineTo(-0.10, -0.04);
+    shape.closePath();
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.1,
+    bevelEnabled: false,
+    curveSegments: 1
+  });
+  geo.translate(0, 0, -0.05);
+
+  // Add subtle 3D crumple bend along Z so light catches the dents!
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const warp = Math.sin(vx * 6.5 + stage * 1.9) * Math.cos(vy * 5.2 + stage) * (0.045 * stage);
+    pos.setZ(i, vz + warp);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export class PhysicsEnemyManager {
   readonly group = new THREE.Group();
   readonly enemies: PhysicsEnemy[] = [];
@@ -68,12 +154,24 @@ export class PhysicsEnemyManager {
   private readonly moveOut = { x: 0, z: 0 };
   private readonly hitQueryScratch: EnemyHitQuery[] = [];
 
-  // Shared geometries
+  // Shared geometries (120 FPS Chromebook-safe even with 35+ enemies)
   private readonly shadowGeo: THREE.CircleGeometry;
   private readonly shadowMat: THREE.MeshBasicMaterial;
+
+  private readonly raiderBodyGeo = new THREE.BoxGeometry(0.42, 0.9, 0.28);
+  private readonly raiderHeadGeo = new THREE.SphereGeometry(0.15, 6, 5);
+
+  private readonly skirmBodyGeo = new THREE.BoxGeometry(0.44, 0.96, 0.28);
+  private readonly skirmGunGeo = new THREE.BoxGeometry(0.08, 0.09, 0.56);
+
   private readonly riotBodyGeo = new THREE.BoxGeometry(0.54, 1.08, 0.34);
   private readonly riotHeadGeo = new THREE.SphereGeometry(0.16, 7, 5);
-  private readonly riotShieldGeo = new THREE.BoxGeometry(0.95, 1.25, 0.1);
+  private readonly shieldStageGeos: [
+    THREE.BufferGeometry,
+    THREE.BufferGeometry,
+    THREE.BufferGeometry,
+    THREE.BufferGeometry
+  ];
 
   private readonly tetherBodyGeo = new THREE.CylinderGeometry(0.24, 0.34, 1.45, 6);
   private readonly tetherCoreGeo = new THREE.OctahedronGeometry(0.28, 0);
@@ -88,14 +186,20 @@ export class PhysicsEnemyManager {
   private readonly bossCrownGeo = new THREE.OctahedronGeometry(0.42, 0);
 
   constructor() {
-    this.shadowGeo = new THREE.CircleGeometry(0.5, 10);
+    this.shadowGeo = new THREE.CircleGeometry(0.48, 8);
     this.shadowGeo.rotateX(-Math.PI * 0.5);
     this.shadowMat = new THREE.MeshBasicMaterial({
       color: 0x05070a,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.48,
       depthWrite: false
     });
+    this.shieldStageGeos = [
+      createShieldStageGeometry(0),
+      createShieldStageGeometry(1),
+      createShieldStageGeometry(2),
+      createShieldStageGeometry(3)
+    ];
     this.gravityRingGeo = new THREE.RingGeometry(4.1, 4.3, 28);
     this.gravityRingGeo.rotateX(-Math.PI * 0.5);
   }
@@ -132,7 +236,7 @@ export class PhysicsEnemyManager {
           x: e.x,
           z: e.z,
           radius: e.radius,
-          hasFrontShield: e.kind === 'riot',
+          hasFrontShield: e.kind === 'riot' && !e.shieldBroken,
           yaw: e.yaw,
           isArmored: e.kind === 'juggernaut',
           gravityPullRadius: e.kind === 'tether' ? 4.4 : 0
@@ -143,7 +247,7 @@ export class PhysicsEnemyManager {
         q.x = e.x;
         q.z = e.z;
         q.radius = e.radius;
-        q.hasFrontShield = e.kind === 'riot';
+        q.hasFrontShield = e.kind === 'riot' && !e.shieldBroken;
         q.yaw = e.yaw;
         q.isArmored = e.kind === 'juggernaut';
         q.gravityPullRadius = e.kind === 'tether' ? 4.4 : 0;
@@ -180,28 +284,57 @@ export class PhysicsEnemyManager {
     let shieldMesh: THREE.Mesh | null = null;
     let gravityRing: THREE.Mesh | null = null;
     let plates: ArmorPlates4 | null = null;
-    let maxHp = 65;
-    let radius = 0.48;
+    let maxHp = 34;
+    let radius = 0.42;
+    let shieldMaxHp = 0;
 
-    if (kind === 'riot') {
-      maxHp = Math.round(62 * diffMul);
-      radius = 0.5;
+    if (kind === 'raider') {
+      // Unarmored, fast, aggressive flanker-lunger
+      maxHp = Math.round(30 * diffMul);
+      radius = 0.41;
+      const mBody = makeMat(0x6e3130);
+      const mHead = makeMat(0xcbb9a6);
+      const torso = new THREE.Mesh(this.raiderBodyGeo, mBody);
+      torso.position.y = 0.68;
+      torso.castShadow = true;
+      const head = new THREE.Mesh(this.raiderHeadGeo, mHead);
+      head.position.set(0, 1.24, 0.06);
+      body.add(torso, head);
+    } else if (kind === 'skirmisher') {
+      // Unarmored agile ranged shooter
+      maxHp = Math.round(36 * diffMul);
+      radius = 0.42;
+      const mBody = makeMat(0x525d4c);
+      const mHead = makeMat(0xc8b8a4);
+      const mGun = makeMat(0x23272c);
+      const torso = new THREE.Mesh(this.skirmBodyGeo, mBody);
+      torso.position.y = 0.72;
+      torso.castShadow = true;
+      const head = new THREE.Mesh(this.raiderHeadGeo, mHead);
+      head.position.set(0, 1.32, 0.04);
+      const gun = new THREE.Mesh(this.skirmGunGeo, mGun);
+      gun.position.set(-0.24, 0.88, 0.28);
+      body.add(torso, head, gun);
+    } else if (kind === 'riot') {
+      // Rare Elite with 5-Stage Deforming / Denting Steel Shield!
+      maxHp = Math.round(68 * diffMul);
+      shieldMaxHp = Math.round(95 * diffMul);
+      radius = 0.52;
       const mBody = makeMat(0x2f3742);
       const mHead = makeMat(0xc4b6a4);
-      const mShield = makeMat(0x7c8fa3);
+      const mShield = makeMat(0x889cb0);
       const torso = new THREE.Mesh(this.riotBodyGeo, mBody);
       torso.position.y = 0.78;
       torso.castShadow = true;
       const head = new THREE.Mesh(this.riotHeadGeo, mHead);
       head.position.set(0, 1.46, 0.04);
-      // Angled steel front shield!
-      shieldMesh = new THREE.Mesh(this.riotShieldGeo, mShield);
-      shieldMesh.position.set(0.06, 0.82, 0.42);
-      shieldMesh.rotation.y = 0.24;
+      shieldMesh = new THREE.Mesh(this.shieldStageGeos[0], mShield);
+      shieldMesh.position.set(0.06, 0.84, 0.44);
+      shieldMesh.rotation.y = 0.22;
       shieldMesh.castShadow = true;
       body.add(torso, head, shieldMesh);
     } else if (kind === 'tether') {
-      maxHp = Math.round(74 * diffMul);
+      maxHp = Math.round(78 * diffMul);
       radius = 0.48;
       const mHull = makeMat(0x2d2b3d);
       const mCore = makeMat(0x9b8ce8);
@@ -216,7 +349,7 @@ export class PhysicsEnemyManager {
         new THREE.MeshBasicMaterial({
           color: 0x9b8ce8,
           transparent: true,
-          opacity: 0.22,
+          opacity: 0.2,
           side: THREE.DoubleSide,
           depthWrite: false
         })
@@ -225,7 +358,7 @@ export class PhysicsEnemyManager {
       root.add(gravityRing);
       body.add(hull, core);
     } else if (kind === 'juggernaut') {
-      maxHp = Math.round(135 * diffMul);
+      maxHp = Math.round(145 * diffMul);
       radius = 0.78;
       const mCore = makeMat(0x6e3634);
       const mHead = makeMat(0x42464e);
@@ -236,7 +369,6 @@ export class PhysicsEnemyManager {
       head.position.set(0, 1.78, 0.04);
       body.add(torso, head);
 
-      // 4 physical destructible ablative armor plates (Front, Back, Right, Left)
       const pMatF = makeMat(0x7d8690);
       const pMatB = makeMat(0x7d8690);
       const pMatR = makeMat(0x7d8690);
@@ -251,15 +383,15 @@ export class PhysicsEnemyManager {
       pL.position.set(0.52, 0.98, 0);
       body.add(pF, pB, pR, pL);
 
-      const plateHp = Math.round(52 * diffMul);
+      const plateHp = Math.round(55 * diffMul);
       plates = {
         hp: [plateHp, plateHp, plateHp, plateHp],
         meshes: [pF, pB, pR, pL]
       };
     } else {
-      // SECTOR PHYSICS BOSS: ARCHITEKTAS
-      maxHp = Math.round(680 * diffMul);
-      radius = 0.96;
+      // 10-MINUTE CLIMAX BOSS: ARCHITEKTAS
+      maxHp = Math.round(920 * diffMul);
+      radius = 0.98;
       const mBody = makeMat(0x282f3a);
       const mCrown = makeMat(0xe89b4a);
       mCrown.emissive.setHex(0x6e3a10);
@@ -292,10 +424,22 @@ export class PhysicsEnemyManager {
       burnTimer: 0,
       burnTick: 0,
       walkPhase: Math.random() * 6.28,
-      actionTimer: 1.2 + Math.random() * 1.1,
+      flankSign: id % 2 === 0 ? 1 : -1,
+      actionTimer: 0.9 + Math.random() * 1.1,
+      subState: 'hunt',
+      subTimer: 0,
+      lungeDirX: 0,
+      lungeDirZ: 1,
+      lungeHitDone: false,
+      shieldHp: shieldMaxHp,
+      shieldMaxHp,
+      shieldStage: 0,
+      shieldBroken: kind !== 'riot',
+      shieldRecoil: 0,
       bossPhase: 1,
-      bossWallTimer: 2.2,
-      bossShockTimer: 4.0,
+      bossWallTimer: 2.0,
+      bossShockTimer: 3.4,
+      bossSummonTimer: 7.0,
       root,
       body,
       shieldMesh,
@@ -328,17 +472,49 @@ export class PhysicsEnemyManager {
     const rightX = -Math.cos(e.yaw);
     const rightZ = Math.sin(e.yaw);
 
-    // 1. RIOT SHIELD: Front shots reflect physically off the angled steel shield!
-    if (e.kind === 'riot' && !bullet.isOmega) {
+    // 1. 5-STAGE DEFORMING / DENTING RIOT SHIELD
+    if (e.kind === 'riot' && !e.shieldBroken && e.shieldMesh) {
       const dot = dirX * fwdX + dirZ * fwdZ;
-      if (dot < -0.25) {
-        // Slightly angled shield normal (matches 0.24 rad visual tilt)
-        const sYaw = e.yaw + 0.24;
-        const nx = Math.sin(sYaw);
-        const nz = Math.cos(sYaw);
+      // As the shield crumples & shrinks (stages 0..3), its blocking cone narrows so side shots slip past!
+      const blockDotThreshold = e.shieldStage === 0 ? -0.22 : e.shieldStage === 1 ? -0.32 : e.shieldStage === 2 ? -0.46 : -0.62;
+      if (dot < blockDotThreshold) {
+        const shredMul = 1 + player.getModRank('skv_armor_shred') * 0.5;
+        const shieldDmg = bullet.damage * (bullet.isOmega ? 2.4 : 1.0) * shredMul;
+        e.shieldHp -= shieldDmg;
+        e.shieldRecoil = 1.0;
         e.knockVx += dirX * bullet.knockback * 0.35;
         e.knockVz += dirZ * bullet.knockback * 0.35;
-        return { reflected: true, nx, nz, armorHit: true, killed: false };
+
+        if (e.shieldHp <= 0) {
+          // STAGE 5: Shield completely shatters & disappears!
+          e.shieldHp = 0;
+          e.shieldStage = 4;
+          e.shieldBroken = true;
+          e.shieldMesh.visible = false;
+          fx.spawnChips(hitX, 1.0, hitZ, -dirX, -dirZ, 16, 0x9fb4c8, 8.2, 1.2);
+          fx.spawnShockRing(e.x, e.z, 2.4, 0xffd78a, 0.22);
+        } else {
+          const frac = e.shieldHp / Math.max(1, e.shieldMaxHp);
+          const nextStage: 0 | 1 | 2 | 3 =
+            frac <= 0.25 ? 3 : frac <= 0.52 ? 2 : frac <= 0.78 ? 1 : 0;
+          if (nextStage !== e.shieldStage) {
+            e.shieldStage = nextStage;
+            e.shieldMesh.geometry = this.shieldStageGeos[nextStage];
+            fx.spawnChips(hitX, 1.05, hitZ, -dirX, -dirZ, 10, 0x9fb4c8, 6.8, 1.05);
+          }
+        }
+
+        // Deflect regular bullets off the dented shield angle; Omega punches straight through on break
+        if (!bullet.isOmega) {
+          const sYaw = e.yaw + 0.22 + (e.shieldStage * 0.08 * (e.id % 2 === 0 ? 1 : -1));
+          return {
+            reflected: true,
+            nx: Math.sin(sYaw),
+            nz: Math.cos(sYaw),
+            armorHit: true,
+            killed: false
+          };
+        }
       }
     }
 
@@ -346,29 +522,26 @@ export class PhysicsEnemyManager {
     let dmg = bullet.damage * effectiveMul;
     let armorHit = false;
 
-    // 2. ABLATIVE JUGGERNAUT: 4 Directional Destructible Armor Plates!
+    // 2. ABLATIVE JUGGERNAUT: 4 Directional Destructible Armor Plates
     if (e.kind === 'juggernaut' && e.plates) {
       const toHitX = hitX - e.x;
       const toHitZ = hitZ - e.z;
       const localF = toHitX * fwdX + toHitZ * fwdZ;
       const localR = toHitX * rightX + toHitZ * rightZ;
       let sideIdx: 0 | 1 | 2 | 3 = 0;
-      if (Math.abs(localF) >= Math.abs(localR)) {
-        sideIdx = localF >= 0 ? 0 : 1;
-      } else {
-        sideIdx = localR >= 0 ? 2 : 3;
-      }
+      if (Math.abs(localF) >= Math.abs(localR)) sideIdx = localF >= 0 ? 0 : 1;
+      else sideIdx = localR >= 0 ? 2 : 3;
+
       if (e.plates.hp[sideIdx] > 0) {
         armorHit = true;
-        const shredMul = 1 + player.getModRank('skv_armor_shred') * 0.45;
+        const shredMul = 1 + player.getModRank('skv_armor_shred') * 0.5;
         e.plates.hp[sideIdx] -= dmg * shredMul;
-        dmg *= 0.25; // Armor absorbs 75% until stripped!
+        dmg *= 0.25;
         fx.spawnChips(hitX, 1.05, hitZ, -dirX, -dirZ, 6, 0xffd78a, 5.8, 0.9);
 
         if (e.plates.hp[sideIdx] <= 0) {
           e.plates.hp[sideIdx] = 0;
           e.plates.meshes[sideIdx].visible = false;
-          // Flying armor plate damages nearby small enemies!
           fx.spawnChips(hitX, 1.1, hitZ, -dirX, -dirZ, 14, 0x9aa4b0, 8.2, 1.25);
           for (const o of this.enemies) {
             if (!o.alive || o.id === e.id) continue;
@@ -380,8 +553,14 @@ export class PhysicsEnemyManager {
       }
     }
 
+    // Interrupt Raider windup/lunge if hit by high knockback
+    if (e.kind === 'raider' && e.subState !== 'hunt' && bullet.knockback >= 5.0) {
+      e.subState = 'hunt';
+      e.actionTimer = 1.1;
+    }
+
     const kinMul = 1 + player.getModRank('kin_impact') * 0.35;
-    const kbScale = e.kind === 'boss' ? 0.22 : e.kind === 'juggernaut' ? 0.45 : 1.0;
+    const kbScale = e.kind === 'boss' ? 0.2 : e.kind === 'juggernaut' ? 0.45 : 1.0;
     const killed = this.applyDirectDamage(
       e,
       dmg,
@@ -416,7 +595,6 @@ export class PhysicsEnemyManager {
       e.dissolveProgress = 0;
       if (e.gravityRing) e.gravityRing.visible = false;
 
-      // Tether Drone Implosion on death: pulls nearby enemies tightly together!
       if (e.kind === 'tether') {
         fx.spawnShockRing(e.x, e.z, 5.2, 0x9b8ce8, 0.32);
         fx.spawnChips(e.x, 1.1, e.z, 0, 1, 14, 0x9b8ce8, 6.2, 1.05);
@@ -458,8 +636,9 @@ export class PhysicsEnemyManager {
       if (dSq > rSq) continue;
       const d = Math.sqrt(dSq) || 0.01;
       const fall = Math.max(0.35, 1 - d / radius);
-      const scale = e.kind === 'boss' ? 0.25 : e.kind === 'juggernaut' ? 0.55 : 1.0;
+      const scale = e.kind === 'boss' ? 0.22 : e.kind === 'juggernaut' ? 0.55 : 1.0;
       if (ignites) e.burnTimer = Math.max(e.burnTimer, 3.2);
+      if (e.kind === 'raider') e.subState = 'hunt';
       this.applyDirectDamage(
         e,
         damage * fall,
@@ -480,7 +659,7 @@ export class PhysicsEnemyManager {
     fx: PhysicsFx,
     cbs: EnemyCallbacks
   ): void {
-    const wallSlamBonus = player.getModRank('kin_impact') * 25;
+    const wallSlamBonus = player.getModRank('kin_impact') * 28;
     const vacuumRank = player.getModRank('sleg_vacuum');
     const hotCasingRank = player.getModRank('term_hot_casings');
     const now = performance.now() * 0.001;
@@ -488,13 +667,12 @@ export class PhysicsEnemyManager {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
 
-      // Rapid pixel dissolution on death (zero corpses!)
       if (!e.alive) {
-        e.dissolveProgress += dt / 0.32;
+        e.dissolveProgress += dt / 0.3;
         const s = Math.max(0.01, 1 - e.dissolveProgress * e.dissolveProgress);
         e.body.scale.set(s, s * 0.72, s);
         if (e.dissolveProgress >= 1) {
-          fx.spawnChips(e.x, 0.45, e.z, 0, 1, 5, e.baseHex[0] ?? 0x454d58, 3.8, 0.8);
+          fx.spawnChips(e.x, 0.45, e.z, 0, 1, 4, e.baseHex[0] ?? 0x454d58, 3.8, 0.8);
           this.group.remove(e.root);
           for (const m of e.mats) m.dispose();
           this.enemies.splice(i, 1);
@@ -516,20 +694,25 @@ export class PhysicsEnemyManager {
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.actionTimer = Math.max(0, e.actionTimer - dt);
+      if (e.shieldRecoil > 0) {
+        e.shieldRecoil = Math.max(0, e.shieldRecoil - dt * 8.5);
+        if (e.shieldMesh && !e.shieldBroken) {
+          e.shieldMesh.position.z = 0.44 - e.shieldRecoil * 0.14;
+          e.shieldMesh.rotation.z = Math.sin(e.shieldRecoil * 14) * 0.12;
+        }
+      }
 
-      // Thermic burn damage
       if (e.burnTimer > 0) {
         e.burnTimer = Math.max(0, e.burnTimer - dt);
         e.burnTick += dt;
         if (e.burnTick >= 0.4) {
           e.burnTick = 0;
           fx.spawnChips(e.x, 0.9, e.z, 0, 1, 2, 0xe87d4a, 2.8, 0.75);
-          this.applyDirectDamage(e, 10, 0, 0, fx, cbs, false);
+          this.applyDirectDamage(e, 11, 0, 0, fx, cbs, false);
           if (!e.alive) continue;
         }
       }
 
-      // Hot casings burning pursuers (Idea #9 progression)
       if (hotCasingRank > 0) {
         for (let si = 0; si < fx.shells.length; si++) {
           const sh = fx.shells[si];
@@ -537,13 +720,12 @@ export class PhysicsEnemyManager {
           const sdx = e.x - sh.x;
           const sdz = e.z - sh.z;
           if (sdx * sdx + sdz * sdz <= (e.radius + 0.55) * (e.radius + 0.55)) {
-            e.burnTimer = Math.max(e.burnTimer, 1.5);
+            e.burnTimer = Math.max(e.burnTimer, 1.6);
             break;
           }
         }
       }
 
-      // Check Kinetic Containment Field (Cast) slow & vacuum pull
       let slowMul = 1.0;
       for (let fi = 0; fi < ballistics.fields.length; fi++) {
         const f = ballistics.fields[fi];
@@ -560,7 +742,6 @@ export class PhysicsEnemyManager {
         }
       }
 
-      // Knockback + Wall-Slam physics damage!
       const kbSpd = Math.hypot(e.knockVx, e.knockVz);
       if (kbSpd > 0.15) {
         const mv = world.resolveCircleMove(
@@ -574,7 +755,7 @@ export class PhysicsEnemyManager {
         e.x = this.moveOut.x;
         e.z = this.moveOut.z;
         if (mv.hitWall && kbSpd > 6.5) {
-          const slamDmg = 18 + wallSlamBonus;
+          const slamDmg = 20 + wallSlamBonus;
           fx.spawnChips(e.x, 1.0, e.z, -e.knockVx, -e.knockVz, 7, 0xd8d2c8, 5.2, 0.95);
           e.knockVx *= -0.25;
           e.knockVz *= -0.25;
@@ -586,47 +767,135 @@ export class PhysicsEnemyManager {
         e.knockVz *= drag;
       }
 
-      // Archetype movement & attacks
-      if (e.kind === 'riot') {
-        const targetYaw = Math.atan2(dirPX, dirPZ);
-        // Riot turns deliberately so flanking with Slide / bouncing off walls is deeply rewarding
-        const maxTurn = 2.6 * dt * slowMul;
-        const diff = wrapAngle(targetYaw - e.yaw);
-        e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-        const spd = 2.9 * slowMul;
-        if (distP > 1.6) {
+      // Reset pose
+      e.body.rotation.x = 0;
+
+      if (e.kind === 'raider') {
+        if (e.subState === 'windup') {
+          e.subTimer -= dt;
+          e.lungeDirX = dirPX;
+          e.lungeDirZ = dirPZ;
+          e.yaw = Math.atan2(dirPX, dirPZ);
+          e.body.position.y = -0.18;
+          e.body.rotation.x = 0.36;
+          if (e.subTimer <= 0) {
+            e.subState = 'lunge';
+            e.subTimer = 0.25;
+            e.lungeHitDone = false;
+          }
+        } else if (e.subState === 'lunge') {
+          e.subTimer -= dt;
+          const lSpd = 12.2 * slowMul;
+          world.resolveCircleMove(e.x, e.z, e.x + e.lungeDirX * lSpd * dt, e.z + e.lungeDirZ * lSpd * dt, e.radius, this.moveOut);
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+          e.body.rotation.x = 0.48;
+          if (!e.lungeHitDone && Math.hypot(player.x - e.x, player.z - e.z) <= 1.15) {
+            e.lungeHitDone = true;
+            cbs.onPlayerDamaged(12, e.lungeDirX, e.lungeDirZ);
+          }
+          if (e.subTimer <= 0) {
+            e.subState = 'hunt';
+            e.actionTimer = 1.45;
+          }
+        } else {
+          // Fast flanking swarm pressure
+          const flank = distP > 5.0 ? 0.42 : 0.12;
+          const mx = dirPX - dirPZ * e.flankSign * flank;
+          const mz = dirPZ + dirPX * e.flankSign * flank;
+          const ml = Math.hypot(mx, mz) || 1;
+          const spd = 4.5 * slowMul;
+          world.resolveCircleMove(e.x, e.z, e.x + (mx / ml) * spd * dt, e.z + (mz / ml) * spd * dt, e.radius, this.moveOut);
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+          e.yaw = Math.atan2(mx, mz);
+          e.walkPhase += dt * 11 * slowMul;
+          e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.07;
+          if (distP <= 4.4 && e.actionTimer <= 0) {
+            e.subState = 'windup';
+            e.subTimer = 0.34;
+          }
+        }
+      } else if (e.kind === 'skirmisher') {
+        e.yaw = Math.atan2(dirPX, dirPZ);
+        const spd = 3.5 * slowMul;
+        if (distP > 11.5) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-          e.walkPhase += dt * 7 * slowMul;
+        } else if (distP < 6.5) {
+          world.resolveCircleMove(e.x, e.z, e.x - dirPX * spd * 0.85 * dt, e.z - dirPZ * spd * 0.85 * dt, e.radius, this.moveOut);
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+        } else {
+          world.resolveCircleMove(
+            e.x,
+            e.z,
+            e.x - dirPZ * e.flankSign * spd * 0.75 * dt,
+            e.z + dirPX * e.flankSign * spd * 0.75 * dt,
+            e.radius,
+            this.moveOut
+          );
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+        }
+        e.walkPhase += dt * 8 * slowMul;
+        e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.05;
+        if (e.actionTimer <= 0 && distP <= 16.5) {
+          e.actionTimer = 1.9 + Math.random() * 0.5;
+          const aimA = Math.atan2(dirPX, dirPZ) + (Math.random() - 0.5) * 0.08;
+          ballistics.spawnBullet({
+            fromPlayer: false,
+            x: e.x + Math.sin(aimA) * 0.55,
+            z: e.z + Math.cos(aimA) * 0.55,
+            dirX: Math.sin(aimA),
+            dirZ: Math.cos(aimA),
+            speed: 14.5,
+            damage: 11,
+            knockback: 2.5,
+            bouncesLeft: 0,
+            maxLife: 1.8,
+            color: 0xe86c52
+          });
+        }
+      } else if (e.kind === 'riot') {
+        const targetYaw = Math.atan2(dirPX, dirPZ);
+        const maxTurn = (e.shieldBroken ? 6.5 : 2.7) * dt * slowMul;
+        const diff = wrapAngle(targetYaw - e.yaw);
+        e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
+        const spd = (e.shieldBroken ? 4.2 : 2.95) * slowMul;
+        if (distP > 1.55) {
+          world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+          e.walkPhase += dt * (e.shieldBroken ? 10 : 7) * slowMul;
           e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.06;
         } else if (e.actionTimer <= 0) {
-          e.actionTimer = 1.25;
-          cbs.onPlayerDamaged(14, dirPX, dirPZ);
+          e.actionTimer = 1.1;
+          cbs.onPlayerDamaged(15, dirPX, dirPZ);
         }
       } else if (e.kind === 'tether') {
         e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = 2.4 * slowMul;
+        const spd = 2.6 * slowMul;
         if (distP > 7.5) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
         } else {
-          // Orbit gently while bending your bullets
           world.resolveCircleMove(e.x, e.z, e.x - dirPZ * spd * 0.7 * dt, e.z + dirPX * spd * 0.7 * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
         }
         e.body.position.y = Math.sin(now * 3.8 + e.id) * 0.14;
-        if (e.actionTimer <= 0 && distP <= 15) {
-          e.actionTimer = 2.4;
+        if (e.actionTimer <= 0 && distP <= 15.5) {
+          e.actionTimer = 2.1;
           ballistics.spawnBullet({
             fromPlayer: false,
             x: e.x + dirPX * 0.6,
             z: e.z + dirPZ * 0.6,
             dirX: dirPX,
             dirZ: dirPZ,
-            speed: 11.5,
+            speed: 12.5,
             damage: 14,
             knockback: 3,
             bouncesLeft: 0,
@@ -636,46 +905,45 @@ export class PhysicsEnemyManager {
         }
       } else if (e.kind === 'juggernaut') {
         const targetYaw = Math.atan2(dirPX, dirPZ);
-        const maxTurn = 2.1 * dt * slowMul;
+        const maxTurn = 2.3 * dt * slowMul;
         const diff = wrapAngle(targetYaw - e.yaw);
         e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-        const spd = 2.35 * slowMul;
+        const spd = 2.6 * slowMul;
         if (distP > 2.2) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-          e.walkPhase += dt * 5 * slowMul;
+          e.walkPhase += dt * 5.5 * slowMul;
           e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.05;
         } else if (e.actionTimer <= 0) {
-          e.actionTimer = 1.65;
-          fx.spawnShockRing(e.x, e.z, 3.0, 0xd8c6a8, 0.25);
-          if (distP <= 3.0) cbs.onPlayerDamaged(20, dirPX, dirPZ);
+          e.actionTimer = 1.45;
+          fx.spawnShockRing(e.x, e.z, 3.2, 0xd8c6a8, 0.25);
+          if (distP <= 3.2) cbs.onPlayerDamaged(22, dirPX, dirPZ);
         }
       } else {
-        // SECTOR PHYSICS BOSS: ARCHITEKTAS
+        // 10-MINUTE CLIMAX BOSS: ARCHITEKTAS
         if (e.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
           e.bossPhase = 2;
-          cbs.onBossBanner('ARCHITEKTAS · 2 FAZĖ · SIENŲ SPROGIMAS');
+          cbs.onBossBanner('ARCHITEKTAS · 2 FAZĖ · SIENŲ SPROGIMAS IR PASTIPRINIMAS!');
           const shattered = world.clearTemporaryWalls();
           for (const b of shattered) {
             fx.spawnShockRing(b.x, b.z, 3.8, 0xe89b4a, 0.35);
             fx.spawnChips(b.x, 1.2, b.z, 0, 1, 14, 0x8fa4b8, 7.5, 1.2);
           }
-          cbs.onShockwave(e.x, e.z, 6.0, 12, 0, 0xe89b4a, false);
+          cbs.onShockwave(e.x, e.z, 6.2, 13, 0, 0xe89b4a, false);
         }
 
         e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = (e.bossPhase === 2 ? 3.5 : 2.3) * slowMul;
+        const spd = (e.bossPhase === 2 ? 3.8 : 2.6) * slowMul;
         if (distP > 5.0) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
         }
 
-        // Raise temporary steel ricochet walls around the fight!
         e.bossWallTimer -= dt;
         if (e.bossWallTimer <= 0) {
-          e.bossWallTimer = e.bossPhase === 2 ? 7.0 : 9.5;
+          e.bossWallTimer = e.bossPhase === 2 ? 6.5 : 8.5;
           world.clearTemporaryWalls();
           const ang = Math.atan2(dirPX, dirPZ);
           for (let k = 0; k < 3; k++) {
@@ -688,32 +956,44 @@ export class PhysicsEnemyManager {
           }
         }
 
-        // Ricocheting Boss Volley + Shockwave
         e.bossShockTimer -= dt;
         if (e.bossShockTimer <= 0) {
-          e.bossShockTimer = e.bossPhase === 2 ? 2.6 : 3.4;
-          const count = e.bossPhase === 2 ? 5 : 3;
+          e.bossShockTimer = e.bossPhase === 2 ? 2.1 : 2.9;
+          const count = e.bossPhase === 2 ? 7 : 4;
           const baseA = Math.atan2(dirPX, dirPZ);
           for (let k = 0; k < count; k++) {
-            const a = baseA + (k - (count - 1) * 0.5) * 0.28;
+            const a = baseA + (k - (count - 1) * 0.5) * 0.24;
             ballistics.spawnBullet({
               fromPlayer: false,
               x: e.x + Math.sin(a) * 1.1,
               z: e.z + Math.cos(a) * 1.1,
               dirX: Math.sin(a),
               dirZ: Math.cos(a),
-              speed: 13.5,
+              speed: 14.5,
               damage: 16,
               knockback: 4,
               bouncesLeft: 1,
-              maxLife: 2.5,
+              maxLife: 2.6,
               color: 0xe87d4a
             });
           }
         }
+
+        if (e.bossPhase === 2) {
+          e.bossSummonTimer -= dt;
+          if (e.bossSummonTimer <= 0 && this.getLivingCount() < 16) {
+            e.bossSummonTimer = 7.5;
+            for (let k = 0; k < 4; k++) {
+              const a = (k / 4) * Math.PI * 2 + Math.random();
+              const sx = e.x + Math.sin(a) * 5.2;
+              const sz = e.z + Math.cos(a) * 5.2;
+              if (!world.isPointBlocked(sx, sz, 0.5)) this.spawn('raider', sx, sz, 1.4);
+            }
+          }
+        }
       }
 
-      // Soft separation
+      // Fast pairwise separation
       for (let j = i - 1; j >= 0; j--) {
         const o = this.enemies[j];
         if (!o.alive) continue;
@@ -723,7 +1003,7 @@ export class PhysicsEnemyManager {
         const dSq = sdx * sdx + sdz * sdz;
         if (dSq > 0.0001 && dSq < minD * minD) {
           const d = Math.sqrt(dSq);
-          const push = (minD - d) * 0.38;
+          const push = (minD - d) * 0.36;
           e.x += (sdx / d) * push;
           e.z += (sdz / d) * push;
           o.x -= (sdx / d) * push;
@@ -736,6 +1016,7 @@ export class PhysicsEnemyManager {
       for (let m = 0; m < e.mats.length; m++) {
         const mat = e.mats[m];
         if (e.hitFlash > 0) mat.emissive.setHex(0xa8b2bc);
+        else if (e.subState === 'windup') mat.emissive.setHex(0x6e2a18);
         else if (e.burnTimer > 0) mat.emissive.setHex(0x6e280a);
         else mat.emissive.setHex(0x0c0f14);
       }

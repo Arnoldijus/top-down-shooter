@@ -11,15 +11,17 @@ import {
   PhysicsFx,
   PhysicsPlayer,
   saveMetaSave,
+  WeaponForm,
   WORKSHOP_MODS,
   WorkshopModDef
 } from './physicsCombat';
 import { EnemyCallbacks, PhysicsEnemy, PhysicsEnemyKind, PhysicsEnemyManager } from './physicsEnemies';
 import { PhysicsWorld, WorldPoi } from './physicsWorld';
 
-type RunState = 'MENU' | 'PLAYING' | 'MODAL' | 'DEAD';
+type RunState = 'MENU' | 'PLAYING' | 'MODAL' | 'DEAD' | 'VICTORY';
 
-// Clean full-screen mount (hide any legacy DOM elements)
+const BOSS_CLIMAX_SECONDS = 600; // 10:00 clear run culmination
+
 const mount = document.getElementById('canvas-mount') || document.body;
 const legacyRoot = document.getElementById('game-root');
 if (legacyRoot) {
@@ -33,7 +35,7 @@ document.body.style.background = '#181e27';
 document.body.style.userSelect = 'none';
 
 // ============================================================================
-// 120 FPS CHROMEBOOK-SAFE RENDERER (CLEAN DUSK, ZERO RAIN, ZERO FOG WASHOUT)
+// 120 FPS CHROMEBOOK-SAFE RENDERER
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -88,7 +90,7 @@ const playerLight = new THREE.PointLight(0xffd29a, 1.25, 18, 1.6);
 scene.add(playerLight);
 
 // ============================================================================
-// SYSTEMS & STATE
+// CORE SYSTEMS
 // ============================================================================
 let meta: MetaSaveData = loadMetaSave();
 let worldSeed = Math.floor(Math.random() * 900000) + 10000;
@@ -119,9 +121,9 @@ interface XpShard {
   magnet: boolean;
   phase: number;
 }
-const MAX_XP = 80;
+const MAX_XP = 110;
 const xpMesh = new THREE.InstancedMesh(
-  new THREE.OctahedronGeometry(0.16, 0),
+  new THREE.OctahedronGeometry(0.15, 0),
   new THREE.MeshBasicMaterial({ color: 0xe6c882 }),
   MAX_XP
 );
@@ -131,7 +133,7 @@ xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 scene.add(xpMesh);
 const xpShards: XpShard[] = [];
 for (let i = 0; i < MAX_XP; i++) {
-  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 14, magnet: false, phase: 0 });
+  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 10, magnet: false, phase: 0 });
 }
 let prevXpCount = 0;
 const xpMat = new THREE.Matrix4();
@@ -162,27 +164,34 @@ function spawnXp(x: number, z: number, amount: number): void {
 }
 
 // ============================================================================
-// MINIMAL HUD + EDGE-OF-SCREEN COMPASS SIGNALS (NO MINIMAP, NO DAMAGE NUMBERS)
+// COMPACT HUD + EDGE COMPASS SIGNALS (NEVER BLOCKS THE PLAYFIELD)
 // ============================================================================
 const uiRoot = document.createElement('div');
 uiRoot.style.cssText =
   'position:fixed;inset:0;pointer-events:none;z-index:30;font-family:monospace;color:#dce4ec;';
 document.body.appendChild(uiRoot);
 
-// Top-center banner & Boss HP bar
+// Top-center Run Phase & Boss Climax Countdown
+const topClockEl = document.createElement('div');
+topClockEl.style.cssText =
+  'position:fixed;top:12px;left:50%;transform:translateX(-50%);padding:4px 12px;' +
+  'background:rgba(12,16,22,0.72);border:1px solid rgba(180,196,215,0.22);border-radius:4px;' +
+  'font-size:11px;letter-spacing:0.12em;color:#cfd9e4;display:none;';
+uiRoot.appendChild(topClockEl);
+
 const bannerEl = document.createElement('div');
 bannerEl.style.cssText =
-  'position:fixed;top:20px;left:50%;transform:translateX(-50%);padding:6px 14px;' +
-  'background:rgba(12,16,22,0.82);border:1px solid rgba(230,200,130,0.4);border-radius:4px;' +
+  'position:fixed;top:44px;left:50%;transform:translateX(-50%);padding:6px 14px;' +
+  'background:rgba(12,16,22,0.85);border:1px solid rgba(230,200,130,0.45);border-radius:4px;' +
   'font-size:12px;letter-spacing:0.14em;color:#f0dcb4;opacity:0;transition:opacity 0.25s;';
 uiRoot.appendChild(bannerEl);
 
 const bossBarWrap = document.createElement('div');
 bossBarWrap.style.cssText =
-  'position:fixed;top:56px;left:50%;transform:translateX(-50%);width:min(420px,70vw);display:none;';
+  'position:fixed;top:44px;left:50%;transform:translateX(-50%);width:min(420px,70vw);display:none;';
 const bossBarTitle = document.createElement('div');
 bossBarTitle.style.cssText = 'font-size:11px;letter-spacing:0.14em;color:#e89b4a;margin-bottom:4px;text-align:center;';
-bossBarTitle.textContent = 'SEKTORIAUS BOSAS · ARCHITEKTAS';
+bossBarTitle.textContent = 'KULMINACIJA · ARCHITEKTAS';
 const bossBarTrack = document.createElement('div');
 bossBarTrack.style.cssText = 'height:8px;background:rgba(10,13,18,0.88);border:1px solid rgba(232,155,74,0.45);border-radius:2px;overflow:hidden;';
 const bossBarFill = document.createElement('div');
@@ -191,17 +200,16 @@ bossBarTrack.appendChild(bossBarFill);
 bossBarWrap.append(bossBarTitle, bossBarTrack);
 uiRoot.appendChild(bossBarWrap);
 
-// Active Chaos Contract timer pill (top-left)
 const contractEl = document.createElement('div');
 contractEl.style.cssText =
-  'position:fixed;top:20px;left:20px;display:none;padding:7px 11px;border-radius:4px;' +
+  'position:fixed;top:14px;left:18px;display:none;padding:6px 10px;border-radius:4px;' +
   'background:rgba(12,18,26,0.88);border:1px solid #62d6e8;font-size:11px;color:#b8eef7;letter-spacing:0.06em;';
 uiRoot.appendChild(contractEl);
 
-// Bottom-left tactical vitals (HP, Rifle Heat, Omega Energy, Cast, Slide)
+// Bottom-left vitals
 const bottomLeft = document.createElement('div');
 bottomLeft.style.cssText =
-  'position:fixed;bottom:18px;left:22px;width:240px;display:flex;flex-direction:column;gap:6px;';
+  'position:fixed;bottom:16px;left:20px;width:230px;display:flex;flex-direction:column;gap:5px;';
 
 function makeBarRow(label: string, fillCol: string): { row: HTMLDivElement; labelEl: HTMLSpanElement; fillEl: HTMLDivElement } {
   const row = document.createElement('div');
@@ -226,20 +234,22 @@ const heatUi = makeBarRow('KARŠTIS [R AUŠINTI]', '#e87d4a');
 const omegaUi = makeBarRow('OMEGA [RMB LAIKYTI]', '#e6c882');
 const abilityRow = document.createElement('div');
 abilityRow.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.07em;color:#9eb2c4;margin-top:2px;';
+const wepFormEl = document.createElement('span');
+wepFormEl.style.color = '#f0dcb4';
 const castStatusEl = document.createElement('span');
-const slideStatusEl = document.createElement('span');
 const autoStatusEl = document.createElement('span');
-abilityRow.append(castStatusEl, slideStatusEl, autoStatusEl);
+abilityRow.append(wepFormEl, castStatusEl, autoStatusEl);
 
 bottomLeft.append(hpUi.row, heatUi.row, omegaUi.row, abilityRow);
 uiRoot.appendChild(bottomLeft);
 
-// Bottom-center XP bar + Doctrine chips
+// Bottom-center XP bar + Single-Line Compact Build Strip (never covers screen!)
 const bottomCenter = document.createElement('div');
 bottomCenter.style.cssText =
-  'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:min(440px,62vw);text-align:center;';
+  'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:min(480px,60vw);text-align:center;';
 const buildChipsEl = document.createElement('div');
-buildChipsEl.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin-bottom:5px;';
+buildChipsEl.style.cssText =
+  'display:flex;flex-wrap:nowrap;justify-content:center;gap:4px;margin-bottom:4px;overflow:hidden;';
 const xpInfoEl = document.createElement('div');
 xpInfoEl.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.08em;color:#a8b6c4;margin-bottom:3px;';
 const xpTrack = document.createElement('div');
@@ -248,12 +258,12 @@ const xpFill = document.createElement('div');
 xpFill.style.cssText = 'height:100%;width:0%;background:#e2bd72;transition:width 0.14s;';
 xpTrack.appendChild(xpFill);
 const hintsEl = document.createElement('div');
-hintsEl.style.cssText = 'margin-top:5px;font-size:9px;letter-spacing:0.06em;color:#788898;';
-hintsEl.textContent = 'WASD Judėti · LMB / [T] Automatas · RMB Omega · SPACE Slydimas · Q Cast laukas · R Aušinimas · E Objektai';
+hintsEl.style.cssText = 'margin-top:4px;font-size:9px;letter-spacing:0.06em;color:#788898;';
+hintsEl.textContent = 'WASD · LMB/[T] Šaudyti · RMB Omega · SPACE Slydimas · Q Cast · R Aušinti · E Objektai';
 bottomCenter.append(buildChipsEl, xpInfoEl, xpTrack, hintsEl);
 uiRoot.appendChild(bottomCenter);
 
-// Edge-of-screen Compass Signals (pool of 4 pips — NO minimap!)
+// Edge-of-screen Compass Signals (NO minimap)
 const compassPips: HTMLDivElement[] = [];
 for (let i = 0; i < 4; i++) {
   const el = document.createElement('div');
@@ -265,7 +275,6 @@ for (let i = 0; i < 4; i++) {
   compassPips.push(el);
 }
 
-// World-projected [E] POI prompt
 const poiPromptEl = document.createElement('div');
 poiPromptEl.style.cssText =
   'position:fixed;left:0;top:0;display:none;padding:5px 10px;border-radius:4px;' +
@@ -273,21 +282,18 @@ poiPromptEl.style.cssText =
   'font-size:11px;font-weight:700;letter-spacing:0.08em;white-space:nowrap;';
 uiRoot.appendChild(poiPromptEl);
 
-// Minimal dynamic crosshair (tightens on Omega charge)
 const reticleEl = document.createElement('div');
 reticleEl.style.cssText =
   'position:fixed;left:0;top:0;width:16px;height:16px;transform:translate(-50%,-50%);' +
   'border:1.5px solid rgba(242,230,200,0.85);border-radius:50%;display:none;';
 uiRoot.appendChild(reticleEl);
 
-// Subtle red damage edge vignette
 const dmgVignetteEl = document.createElement('div');
 dmgVignetteEl.style.cssText =
   'position:fixed;inset:0;opacity:0;pointer-events:none;' +
   'background:radial-gradient(circle at 50% 50%, transparent 52%, rgba(150,24,24,0.75) 100%);';
 uiRoot.appendChild(dmgVignetteEl);
 
-// Modal overlay (Menu + Meta-Progression / Level-Up / Workshop / Chaos Terminal / Post-Run)
 const modalOverlay = document.createElement('div');
 modalOverlay.style.cssText =
   'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
@@ -301,7 +307,7 @@ modalOverlay.appendChild(modalBox);
 uiRoot.appendChild(modalOverlay);
 
 // ============================================================================
-// RUN STATE, CONTRACTS & ESCALATING TENSION
+// RUN STATE & 10-MINUTE ESCALATION
 // ============================================================================
 let state: RunState = 'MENU';
 let runTime = 0;
@@ -310,19 +316,19 @@ let ricochetKills = 0;
 let dataEarnedRun = 0;
 let level = 1;
 let xp = 0;
-let xpNext = 120;
+let xpNext = 95;
+let weaponEvolved = false;
+let climaxBossSpawned = false;
+let lastPhaseNotified = 1;
 let workshopsUsed = 0;
-let spawnTimer = 1.4;
+let spawnTimer = 0.8;
 let hitstopTimer = 0;
 let bannerTimer = 0;
 let dmgFlash = 0;
 
-// Active Chaos Contract (Idea #45)
 let chaosActive = false;
 let chaosTimer = 0;
 let chaosKind: 'ricochet_only' | 'fragile_surge' = 'ricochet_only';
-
-// Modal keyboard shortcuts
 let modalKeyHandlers: Array<() => void> = [];
 
 let camFocusX = 0;
@@ -345,54 +351,60 @@ function addKick(dirX: number, dirZ: number, strength: number): void {
 
 function refreshBuildChips(): void {
   buildChipsEl.replaceChildren();
+  const chips: Array<{ text: string; border: string; color: string; bg: string }> = [];
+
   for (const w of player.workshopMods) {
     const def = WORKSHOP_MODS.find((x) => x.id === w);
-    if (!def) continue;
-    const c = document.createElement('span');
-    c.textContent = def.name;
-    c.style.cssText =
-      'padding:2px 7px;border-radius:3px;font-size:9px;font-weight:700;background:rgba(46,34,14,0.92);border:1px solid #f2b84b;color:#ffe29c;';
-    buildChipsEl.appendChild(c);
+    if (def) chips.push({ text: def.shortName, border: '#f2b84b', color: '#ffe29c', bg: 'rgba(46,34,14,0.9)' });
   }
   for (const d of player.duos) {
     const def = DUO_SYNERGIES.find((x) => x.id === d);
-    if (!def) continue;
-    const c = document.createElement('span');
-    c.textContent = def.name.replace('SINERGIJA: ', '★ ');
-    c.style.cssText =
-      'padding:2px 7px;border-radius:3px;font-size:9px;font-weight:700;background:rgba(36,24,52,0.92);border:1px solid #b89cf5;color:#e5d8ff;';
-    buildChipsEl.appendChild(c);
+    if (def) chips.push({ text: def.shortName, border: '#b89cf5', color: '#e5d8ff', bg: 'rgba(36,24,52,0.9)' });
   }
   for (const [id, rank] of Object.entries(player.modules)) {
     if (!rank) continue;
     const def = DOCTRINE_MODULES.find((x) => x.id === id);
     if (!def) continue;
     const dm = DOCTRINE_META[def.doctrine];
-    const c = document.createElement('span');
-    c.textContent = `${def.name} ${rank}`;
-    c.style.cssText =
-      `padding:2px 6px;border-radius:3px;font-size:9px;background:rgba(16,22,30,0.88);border:1px solid ${dm.color};color:${dm.color};`;
-    buildChipsEl.appendChild(c);
+    chips.push({ text: `${def.shortName} ${rank}`, border: dm.color, color: dm.color, bg: 'rgba(16,22,30,0.85)' });
+  }
+
+  const maxShow = 6;
+  const shown = chips.slice(0, maxShow);
+  for (const ch of shown) {
+    const el = document.createElement('span');
+    el.textContent = ch.text;
+    el.style.cssText =
+      `padding:2px 6px;border-radius:3px;font-size:9px;font-weight:700;white-space:nowrap;` +
+      `background:${ch.bg};border:1px solid ${ch.border};color:${ch.color};`;
+    buildChipsEl.appendChild(el);
+  }
+  if (chips.length > maxShow) {
+    const extra = document.createElement('span');
+    extra.textContent = `+${chips.length - maxShow}`;
+    extra.style.cssText =
+      'padding:2px 6px;border-radius:3px;font-size:9px;background:rgba(20,26,34,0.85);border:1px solid #6c7c8c;color:#b8c6d4;';
+    buildChipsEl.appendChild(extra);
   }
 }
 
 // ============================================================================
-// MENU & CLEAN META-PROGRESSION (ZERO INVENTORY)
+// META MENU, WEAPON EVOLUTION (PISTOL -> UZI / RIFLE) & LEVEL-UP MODALS
 // ============================================================================
-function renderMetaMenu(titleText: string, subtitleText: string): void {
+function renderMetaMenu(titleText: string, subtitleText: string, isVictory = false): void {
   modalOverlay.style.display = 'flex';
   modalBox.innerHTML = '';
   modalKeyHandlers = [];
 
   const title = document.createElement('div');
   title.textContent = titleText;
-  title.style.cssText = 'font-size:20px;font-weight:700;letter-spacing:0.15em;color:#f0dcb4;margin-bottom:6px;';
+  title.style.cssText = `font-size:20px;font-weight:700;letter-spacing:0.15em;color:${isVictory ? '#8fe0a4' : '#f0dcb4'};margin-bottom:6px;`;
   const sub = document.createElement('div');
   sub.textContent = subtitleText;
-  sub.style.cssText = 'font-size:11px;line-height:1.5;color:#9eb0c2;margin-bottom:16px;';
+  sub.style.cssText = 'font-size:11px;line-height:1.5;color:#9eb0c2;margin-bottom:14px;';
 
   const dataRow = document.createElement('div');
-  dataRow.textContent = `SURINKTI DUOMENYS: ${meta.dataPoints}  ·  BĖGIMAI: ${meta.runsPlayed}`;
+  dataRow.textContent = `DUOMENYS: ${meta.dataPoints}  ·  BĖGIMAI: ${meta.runsPlayed}  ·  PERGALĖS: ${meta.victories}`;
   dataRow.style.cssText = 'font-size:12px;font-weight:700;letter-spacing:0.1em;color:#8ac6e8;margin-bottom:14px;';
 
   const metaGrid = document.createElement('div');
@@ -405,10 +417,10 @@ function renderMetaMenu(titleText: string, subtitleText: string): void {
     cost: number;
     desc: string;
   }> = [
-    { key: 'startingRifleVelocity', name: 'PRADINIS GREITIS', max: 3, cost: 40, desc: '+12% automato kulkų greičio ir pramušimo nuo starto' },
+    { key: 'startingRifleVelocity', name: 'PRADINIS GREITIS', max: 3, cost: 40, desc: '+12% kulkų greičio ir pramušimo nuo starto' },
     { key: 'extraCastCharge', name: 'ANTRAS CAST LAUKAS', max: 1, cost: 80, desc: '+1 papildomas [Q] Kinetic Containment Field užtaisas' },
-    { key: 'duoChanceBoost', name: 'SINERGIJŲ PAIEŠKA', max: 2, cost: 60, desc: 'Didesnis šansas gauti Doktrinų Duo sinergijas keliantis lygiu' },
-    { key: 'worldRichness', name: 'TURTINGESNIS PASAULIS', max: 2, cost: 55, desc: 'Dažnesnės Ginklų Dirbtuvės ir Ryšio Terminalai mieste' }
+    { key: 'duoChanceBoost', name: 'SINERGIJŲ PAIEŠKA', max: 2, cost: 60, desc: 'Didesnis šansas gauti Doktrinų Duo sinergijas' },
+    { key: 'worldRichness', name: 'TURTINGESNIS PASAULIS', max: 2, cost: 55, desc: 'Dažnesnės Dirbtuvės ir Ryšio Terminalai mieste' }
   ];
 
   for (const item of metaItems) {
@@ -432,14 +444,14 @@ function renderMetaMenu(titleText: string, subtitleText: string): void {
         meta.dataPoints -= price;
         meta.unlocks[item.key]++;
         saveMetaSave(meta);
-        renderMetaMenu(titleText, subtitleText);
+        renderMetaMenu(titleText, subtitleText, isVictory);
       });
     }
     metaGrid.appendChild(card);
   }
 
   const startBtn = document.createElement('button');
-  startBtn.textContent = 'PRADĖTI EKSPEDICIJĄ';
+  startBtn.textContent = 'PRADĖTI 10 MIN. EKSPEDICIJĄ';
   startBtn.style.cssText =
     'padding:11px 30px;font-family:inherit;font-size:13px;font-weight:700;letter-spacing:0.12em;' +
     'background:#d9a44b;color:#12161d;border:none;border-radius:4px;cursor:pointer;';
@@ -448,9 +460,67 @@ function renderMetaMenu(titleText: string, subtitleText: string): void {
   modalBox.append(title, sub, dataRow, metaGrid, startBtn);
 }
 
-// ============================================================================
-// LEVEL-UP (5 DOCTRINES + DUO SYNERGIES), WORKSHOPS & CHAOS TERMINALS
-// ============================================================================
+function openWeaponEvolutionModal(): void {
+  state = 'MODAL';
+  leftMouseDown = false;
+  player.omegaCharging = false;
+  keys.clear();
+  modalOverlay.style.display = 'flex';
+  modalBox.innerHTML = '';
+  modalKeyHandlers = [];
+
+  const title = document.createElement('div');
+  title.textContent = 'GINKLO EVOLIUCIJA · PASIRINK KRYPTĮ';
+  title.style.cssText = 'font-size:18px;font-weight:700;letter-spacing:0.14em;color:#f2b84b;margin-bottom:6px;';
+  const sub = document.createElement('div');
+  sub.textContent = 'Tavo lėtas Pistoletas pasiruošęs evoliucionuoti. Pasirink [1] arba [2]:';
+  sub.style.cssText = 'font-size:11px;color:#9eb0c2;margin-bottom:18px;';
+
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:14px;';
+
+  const options: Array<{ form: WeaponForm; tag: string; name: string; col: string; desc: string }> = [
+    {
+      form: 'uzi',
+      tag: '[1] GREITAS · KOMPAKTIŠKAS',
+      name: 'AUTOMATAS (UZI)',
+      col: '#8ac6e8',
+      desc: 'Labai greita ugnis, +8% judėjimo greičio, +1 papildomas rikošetas nuo plieno. Idealus minių šlavimui ir rikošetų audrai.'
+    },
+    {
+      form: 'rifle',
+      tag: '[2] VIDUTINIS · DIDELIS',
+      name: 'SUNKIASIS RIFLE',
+      col: '#f2b84b',
+      desc: 'Didelis, galingas šautuvas. Milžiniškas kulkos greitis, pramuša kelis priešus kiaurai ir greitai sulamdo priešų skydus bei šarvus.'
+    }
+  ];
+
+  options.forEach((opt) => {
+    const btn = document.createElement('button');
+    btn.style.cssText =
+      `text-align:left;padding:16px;border-radius:6px;cursor:pointer;font-family:inherit;` +
+      `background:rgba(24,31,42,0.96);border:1px solid ${opt.col};color:#eef4fa;`;
+    btn.innerHTML =
+      `<div style="font-size:10px;font-weight:700;color:${opt.col};margin-bottom:6px;">${opt.tag}</div>` +
+      `<div style="font-size:15px;font-weight:700;color:#ffffff;margin-bottom:8px;">${opt.name}</div>` +
+      `<div style="font-size:11px;line-height:1.5;color:#c2d0de;">${opt.desc}</div>`;
+    const pick = () => {
+      weaponEvolved = true;
+      player.setWeaponForm(opt.form);
+      modalOverlay.style.display = 'none';
+      state = 'PLAYING';
+      fx.spawnShockRing(player.x, player.z, 3.8, opt.form === 'uzi' ? 0x8ac6e8 : 0xf2b84b, 0.35);
+      showBanner(`GINKLAS EVOLIUCIONAVO: ${opt.name}`, 3.0);
+    };
+    btn.addEventListener('click', pick);
+    modalKeyHandlers.push(pick);
+    grid.appendChild(btn);
+  });
+
+  modalBox.append(title, sub, grid);
+}
+
 function openLevelUpModal(header = `LYGIS ${level} · DOKTRINOS MODULIS`): void {
   state = 'MODAL';
   leftMouseDown = false;
@@ -465,13 +535,8 @@ function openLevelUpModal(header = `LYGIS ${level} · DOKTRINOS MODULIS`): void 
     | { kind: 'mod'; def: DoctrineModuleDef };
 
   const cards: ChoiceCard[] = [];
-
-  // Check eligible Duo Synergies
   const eligibleDuos = DUO_SYNERGIES.filter(
-    (d) =>
-      !player.hasDuo(d.id) &&
-      player.hasDoctrine(d.requires[0]) &&
-      player.hasDoctrine(d.requires[1])
+    (d) => !player.hasDuo(d.id) && player.hasDoctrine(d.requires[0]) && player.hasDoctrine(d.requires[1])
   );
   const duoChance = 0.45 + meta.unlocks.duoChanceBoost * 0.22;
   if (eligibleDuos.length > 0 && Math.random() < duoChance) {
@@ -521,11 +586,8 @@ function openLevelUpModal(header = `LYGIS ${level} · DOKTRINOS MODULIS`): void 
       `<div style="font-size:11px;line-height:1.45;color:#bccad8;">${descTxt}</div>`;
 
     const pick = () => {
-      if (c.kind === 'duo') {
-        player.duos.add(c.def.id);
-      } else {
-        player.addModule(c.def.id);
-      }
+      if (c.kind === 'duo') player.duos.add(c.def.id);
+      else player.addModule(c.def.id);
       refreshBuildChips();
       modalOverlay.style.display = 'none';
       state = 'PLAYING';
@@ -541,6 +603,12 @@ function openLevelUpModal(header = `LYGIS ${level} · DOKTRINOS MODULIS`): void 
 }
 
 function openWorkshopModal(poi: WorldPoi): void {
+  if (!weaponEvolved) {
+    world.markPoiUsed(poi);
+    openWeaponEvolutionModal();
+    return;
+  }
+
   const avail = WORKSHOP_MODS.filter((w) => !player.hasWorkshop(w.id));
   if (avail.length === 0 || workshopsUsed >= 2) {
     world.markPoiUsed(poi);
@@ -557,10 +625,10 @@ function openWorkshopModal(poi: WorldPoi): void {
   modalKeyHandlers = [];
 
   const title = document.createElement('div');
-  title.textContent = 'GINKLO EVOLIUCIJOS DIRBTUVĖ';
+  title.textContent = 'GINKLO DIRBTUVĖ · MODIFIKACIJA';
   title.style.cssText = 'font-size:17px;font-weight:700;letter-spacing:0.14em;color:#f2b84b;margin-bottom:4px;';
   const sub = document.createElement('div');
-  sub.textContent = 'Iš esmės pakeičia tavo Automato balistiką [1] [2] [3]';
+  sub.textContent = 'Keičia tavo ginklo balistiką [1] [2] [3]';
   sub.style.cssText = 'font-size:11px;color:#9eb0c2;margin-bottom:16px;';
 
   const grid = document.createElement('div');
@@ -572,7 +640,7 @@ function openWorkshopModal(poi: WorldPoi): void {
       'text-align:left;padding:14px;border-radius:5px;cursor:pointer;font-family:inherit;' +
       'background:rgba(32,28,22,0.95);border:1px solid #f2b84b;color:#f2e8d4;';
     btn.innerHTML =
-      `<div style="font-size:10px;font-weight:700;color:#f2b84b;margin-bottom:6px;">[${idx + 1}] EVOLIUCIJA</div>` +
+      `<div style="font-size:10px;font-weight:700;color:#f2b84b;margin-bottom:6px;">[${idx + 1}] MODIFIKACIJA</div>` +
       `<div style="font-size:13px;font-weight:700;color:#ffffff;margin-bottom:7px;">${w.name}</div>` +
       `<div style="font-size:11px;line-height:1.45;color:#d6cbb8;">${w.desc}</div>`;
     const pick = () => {
@@ -583,7 +651,7 @@ function openWorkshopModal(poi: WorldPoi): void {
       modalOverlay.style.display = 'none';
       state = 'PLAYING';
       fx.spawnShockRing(poi.x, poi.z, 4.0, 0xf2b84b, 0.35);
-      showBanner(`GINKLO EVOLIUCIJA: ${w.name}`, 3.0);
+      showBanner(`MODIFIKACIJA: ${w.name}`, 3.0);
     };
     btn.addEventListener('click', pick);
     modalKeyHandlers.push(pick);
@@ -608,8 +676,8 @@ function openChaosTerminalModal(poi: WorldPoi): void {
   title.style.cssText = 'font-size:17px;font-weight:700;letter-spacing:0.14em;color:#62d6e8;margin-bottom:8px;';
   const desc = document.createElement('div');
   desc.textContent = isRic
-    ? '45 sekundes TIESŪS šūviai daro tik 25% žalos — privalai naudoti RIKOŠETUS, STIKLO ŠUKES ar CAST LAUKĄ. Atlygis: +25 Duomenys ir nemokamas modulis.'
-    : '45 sekundes priešai daro +40% žalos, bet tavo šūviai skrenda +30% greičiau. Atlygis: +25 Duomenys ir nemokamas modulis.';
+    ? '45 sekundes TIESŪS šūviai daro tik 25% žalos — privalai naudoti RIKOŠETUS, STIKLO ŠUKES ar CAST LAUKĄ. Atlygis: +25 Duomenys ir modulis.'
+    : '45 sekundes priešai daro +40% žalos, bet tavo šūviai skrenda +30% greičiau. Atlygis: +25 Duomenys ir modulis.';
   desc.style.cssText = 'font-size:12px;line-height:1.5;color:#c2d4e2;margin-bottom:18px;';
 
   const row = document.createElement('div');
@@ -649,7 +717,7 @@ function openChaosTerminalModal(poi: WorldPoi): void {
 }
 
 // ============================================================================
-// SHOCKWAVE, RIFLE FIRE, OMEGA SHOT, CAST & ACTIVE VENTING
+// WEAPON FIRING (PISTOL -> UZI / LARGE RIFLE) + OMEGA + CAST + VENTING
 // ============================================================================
 function triggerShockwave(
   cx: number,
@@ -665,48 +733,70 @@ function triggerShockwave(
   enemies.applyShockwaveToEnemies(cx, cz, radius, force, damage, ignites, fx, enemyCbs);
 }
 
-function fireRifle(): void {
+function fireWeapon(): void {
+  const form = player.weaponForm;
   const isSliding = player.slideTimer > 0;
   const ventBoost = player.ventBoostTimer > 0 ? 1 + player.getModRank('term_vent_wave') * 0.18 + 0.2 : 1.0;
   const isRail = player.hasWorkshop('rail_burst');
   const isStorm = player.hasWorkshop('ricochet_storm');
   const isTri = player.hasWorkshop('tri_converger');
 
-  const baseInterval = isRail ? 0.34 : isStorm ? 0.115 : 0.16;
-  player.fireCooldown = Math.max(0.075, baseInterval / ventBoost);
-  player.muzzleTimer = 0.04;
-  player.recoilKick = isRail ? 0.9 : 0.42;
+  let baseInterval = form === 'pistol' ? 0.40 : form === 'uzi' ? 0.105 : 0.25;
+  let baseSpeed = form === 'pistol' ? 38 : form === 'uzi' ? 33 : 49;
+  let baseDmg = form === 'pistol' ? 34 : form === 'uzi' ? 13 : 38;
+  let baseKb = form === 'pistol' ? 6.2 : form === 'uzi' ? 2.6 : 7.0;
+  let baseSpread = form === 'pistol' ? 0.012 : form === 'uzi' ? 0.065 : 0.014;
+  let heatGain = form === 'pistol' ? 9.5 : form === 'uzi' ? 4.4 : 8.2;
+  let extraFormBounces = form === 'uzi' ? 1 : 0;
 
-  const heatGain = isStorm ? 4.2 : isRail ? 11 : 6.2;
+  if (isRail) {
+    baseInterval *= 1.35;
+    baseSpeed *= 1.45;
+    baseDmg *= 1.55;
+    baseKb *= 1.35;
+    baseSpread *= 0.5;
+  }
+  if (isStorm) {
+    baseInterval *= 0.74;
+    heatGain *= 0.72;
+    extraFormBounces += 2;
+  }
+  if (isTri) {
+    baseDmg *= 0.62;
+  }
+
+  player.fireCooldown = Math.max(0.065, baseInterval / ventBoost);
+  player.muzzleTimer = 0.04;
+  player.recoilKick = form === 'uzi' ? 0.28 : form === 'rifle' ? 0.78 : 0.65;
   player.heat = Math.min(100, player.heat + heatGain);
 
   const muzzle = player.getMuzzleWorld();
   const ej = player.getEjectWorld();
   const hotShell = player.getModRank('term_hot_casings') > 0 && player.heat >= 35;
   fx.spawnShell(ej.x, ej.y, ej.z, ej.ejectX, ej.ejectZ, hotShell);
-  fx.triggerFlash(muzzle.x, muzzle.y, muzzle.z, 0xffd594, isRail ? 6.2 : 3.8, 0.045);
+  fx.triggerFlash(muzzle.x, muzzle.y, muzzle.z, 0xffd594, form === 'rifle' ? 6.0 : 4.2, 0.045);
 
   const fwdX = Math.sin(player.yaw);
   const fwdZ = Math.cos(player.yaw);
-  addKick(-fwdX, -fwdZ, isRail ? 0.22 : 0.08);
+  addKick(-fwdX, -fwdZ, form === 'uzi' ? 0.05 : form === 'rifle' ? 0.18 : 0.14);
 
   const skvSpeed = 1 + player.getModRank('skv_tungsten') * 0.22 + player.metaVelocityRank * 0.12;
   const slideBoost = isSliding ? 1 + player.getModRank('kin_slide_boost') * 0.22 + 0.15 : 1.0;
   const chaosSpd = chaosActive && chaosKind === 'fragile_surge' ? 1.3 : 1.0;
-  const speed = (isRail ? 52 : 36) * skvSpeed * slideBoost * chaosSpd;
-  const dmg = (isRail ? 46 : isTri ? 14 : 20) * (isSliding ? 1.15 : 1.0);
-  const bounces = 1 + player.getModRank('geo_ricochet') + (isStorm ? 2 : 0);
+  const speed = baseSpeed * skvSpeed * slideBoost * chaosSpd;
+  const dmg = baseDmg * (isSliding ? 1.15 : 1.0);
+  const bounces = 1 + player.getModRank('geo_ricochet') + extraFormBounces;
+  const col = form === 'rifle' ? 0xffe4a0 : form === 'uzi' ? 0xdbe6f2 : 0xf2e4c2;
 
   if (isSliding && player.getModRank('kin_slide_boost') > 0) {
     triggerShockwave(muzzle.x, muzzle.z, 2.6, 8, 12, 0xe6b86a, false);
   }
 
   if (isTri) {
-    // 3-bullet fan that converges toward cursor distance!
     const aimDist = Math.max(4, Math.min(18, Math.hypot(aimWorld.x - player.x, aimWorld.z - player.z)));
     const rightX = -Math.cos(player.yaw);
     const rightZ = Math.sin(player.yaw);
-    const offsets = [-0.55, 0, 0.55];
+    const offsets = [-0.52, 0, 0.52];
     for (const off of offsets) {
       const sx = muzzle.x + rightX * off;
       const sz = muzzle.z + rightZ * off;
@@ -723,14 +813,13 @@ function fireRifle(): void {
         dirZ: dz / l,
         speed,
         damage: dmg,
-        knockback: 3.2,
+        knockback: baseKb * 0.8,
         bouncesLeft: bounces,
-        color: 0xf2e4c2
+        color: col
       });
     }
   } else {
-    const spread = isRail ? 0.008 : 0.028;
-    const ang = player.yaw + (Math.random() - 0.5) * spread;
+    const ang = player.yaw + (Math.random() - 0.5) * baseSpread;
     ballistics.spawnBullet({
       fromPlayer: true,
       x: muzzle.x,
@@ -739,9 +828,9 @@ function fireRifle(): void {
       dirZ: Math.cos(ang),
       speed,
       damage: dmg,
-      knockback: isRail ? 7.5 : 3.8,
+      knockback: baseKb,
       bouncesLeft: bounces,
-      color: isRail ? 0xffe4a0 : 0xf2e4c2
+      color: col
     });
   }
 }
@@ -756,7 +845,7 @@ function fireOmegaShot(): void {
   const fwdX = Math.sin(player.yaw);
   const fwdZ = Math.cos(player.yaw);
   const slegMul = 1 + player.getModRank('sleg_shock_deflect') * 0.35;
-  const skvMul = 1 + player.getModRank('skv_armor_shred') * 0.3;
+  const skvMul = 1 + player.getModRank('skv_armor_shred') * 0.28;
 
   fx.triggerFlash(muzzle.x, muzzle.y, muzzle.z, 0xffe8a6, 8.0, 0.09);
   addKick(-fwdX, -fwdZ, 0.42);
@@ -769,9 +858,9 @@ function fireOmegaShot(): void {
     z: muzzle.z,
     dirX: fwdX,
     dirZ: fwdZ,
-    speed: 58 * skvMul,
-    damage: 78,
-    knockback: 11.5,
+    speed: 60 * skvMul,
+    damage: 85,
+    knockback: 12.0,
     bouncesLeft: 2 + player.getModRank('geo_ricochet'),
     maxLife: 1.9,
     color: 0xffe8a6
@@ -832,7 +921,7 @@ function triggerCastField(): void {
 }
 
 // ============================================================================
-// CALLBACKS & ESCALATING DIRECTOR
+// CALLBACKS, HORDE ESCALATION & 10-MINUTE BOSS CLIMAX
 // ============================================================================
 const enemyCbs: EnemyCallbacks = {
   onPlayerDamaged: (dmg, dirX, dirZ) => {
@@ -842,31 +931,32 @@ const enemyCbs: EnemyCallbacks = {
     dmgFlash = Math.min(0.9, dmgFlash + 0.55);
     addKick(dirX, dirZ, 0.38);
     fx.spawnChips(player.x, 1.0, player.z, -dirX, -dirZ, 6, 0xb8242a, 5.2, 0.9);
-    if (player.hp <= 0) endRun();
+    if (player.hp <= 0) finishRun(false);
   },
   onEnemyKilled: (enemy, viaRicochet) => {
     kills++;
-    const dataAmt = enemy.kind === 'boss' ? 50 : enemy.kind === 'juggernaut' ? 6 : 2;
+    const dataAmt =
+      enemy.kind === 'boss' ? 120 : enemy.kind === 'juggernaut' ? 8 : enemy.kind === 'riot' || enemy.kind === 'tether' ? 4 : 1;
     dataEarnedRun += dataAmt;
 
-    // Skill-based sustain: ricochet kills restore +3 HP!
     if (viaRicochet) {
       ricochetKills++;
-      player.hp = Math.min(player.maxHp, player.hp + 3);
+      player.hp = Math.min(player.maxHp, player.hp + 2);
     }
 
-    const xpAmt = enemy.kind === 'boss' ? 120 : enemy.kind === 'juggernaut' ? 38 : 18;
+    const xpAmt =
+      enemy.kind === 'boss' ? 140 : enemy.kind === 'juggernaut' ? 42 : enemy.kind === 'riot' || enemy.kind === 'tether' ? 24 : 11;
     spawnXp(enemy.x, enemy.z, xpAmt);
+
     if (enemy.kind === 'boss') {
       world.clearTemporaryWalls();
-      showBanner('ARCHITEKTAS NUGALĖTAS · +50 DUOMENŲ!', 3.6);
-      openLevelUpModal('BOSO APDOVANOJIMAS · PASIRINK');
+      finishRun(true);
     }
   },
   onShockwave: (x, z, r, force, dmg, col, ignites) => {
     triggerShockwave(x, z, r, force, dmg, col, ignites);
   },
-  onBossBanner: (text) => showBanner(text, 3.2)
+  onBossBanner: (text) => showBanner(text, 3.4)
 };
 
 function startNewRun(): void {
@@ -885,9 +975,12 @@ function startNewRun(): void {
   dataEarnedRun = 0;
   level = 1;
   xp = 0;
-  xpNext = 120;
+  xpNext = 95;
+  weaponEvolved = false;
+  climaxBossSpawned = false;
+  lastPhaseNotified = 1;
   workshopsUsed = 0;
-  spawnTimer = 1.2;
+  spawnTimer = 0.6;
   hitstopTimer = 0;
   dmgFlash = 0;
   chaosActive = false;
@@ -902,16 +995,17 @@ function startNewRun(): void {
 
   modalOverlay.style.display = 'none';
   state = 'PLAYING';
-  showBanner('NAUDOK PLIENĄ RIKOŠETAMS · STIKLĄ ŠUKĖMS · [Q] CAST LAUKĄ', 3.4);
+  showBanner('FAZĖ 1 · PISTOLETAS · KIEKVIENAS ŠŪVIS SVARBUS', 3.4);
 }
 
-function endRun(): void {
-  state = 'DEAD';
+function finishRun(victory: boolean): void {
+  state = victory ? 'VICTORY' : 'DEAD';
   leftMouseDown = false;
   player.omegaCharging = false;
   keys.clear();
 
   meta.runsPlayed++;
+  if (victory) meta.victories++;
   meta.dataPoints += dataEarnedRun;
   if (runTime > meta.bestTime) meta.bestTime = runTime;
   saveMetaSave(meta);
@@ -919,8 +1013,9 @@ function endRun(): void {
   const m = Math.floor(runTime / 60);
   const s = Math.floor(runTime % 60);
   renderMetaMenu(
-    'BĖGIMAS BAIGTAS',
-    `Laikas: ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} · Nukauta: ${kills} (Rikošetais: ${ricochetKills}) · Gauta: +${dataEarnedRun} Duomenų`
+    victory ? 'PERGALĖ // ARCHITEKTAS NUGALĖTAS' : 'BĖGIMAS BAIGTAS',
+    `Laikas: ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} · Nukauta: ${kills} (Rikošetais: ${ricochetKills}) · Gauta: +${dataEarnedRun} Duomenų`,
+    victory
   );
 }
 
@@ -938,8 +1033,17 @@ function findNearestPoi(maxDist: number): WorldPoi | null {
   return best;
 }
 
-function stepEscalatingDirector(dt: number): void {
-  // Active Chaos Contract countdown
+function spawnClimaxBoss(): void {
+  if (climaxBossSpawned) return;
+  climaxBossSpawned = true;
+  const ang = player.yaw;
+  const bx = player.x + Math.sin(ang) * 16;
+  const bz = player.z + Math.cos(ang) * 16;
+  enemies.spawn('boss', bx, bz, 1 + runTime / 300);
+  showBanner('10:00 KULMINACIJA · SEKTORIAUS BOSAS ARCHITEKTAS!', 4.2);
+}
+
+function stepHordeDirector(dt: number): void {
   if (chaosActive) {
     chaosTimer -= dt;
     if (chaosTimer <= 0) {
@@ -951,35 +1055,80 @@ function stepEscalatingDirector(dt: number): void {
     }
   }
 
-  // Clean 5..12 enemy escalation (smart archetype combinations, zero spam!)
+  if (runTime >= 150 && lastPhaseNotified < 2) {
+    lastPhaseNotified = 2;
+    showBanner('FAZĖ 2 · PASIRODO SKYDININKAI IR GRAVITACINIAI INKARAI', 3.4);
+  } else if (runTime >= 360 && lastPhaseNotified < 3) {
+    lastPhaseNotified = 3;
+    showBanner('FAZĖ 3 · ŠARVUOTAS SPAUDIMAS · RUOŠKIS KULMINACIJAI', 3.4);
+  }
+  if (runTime >= BOSS_CLIMAX_SECONDS && !climaxBossSpawned) {
+    spawnClimaxBoss();
+  }
+
   spawnTimer -= dt;
   const living = enemies.getLivingCount();
   const hasBoss = enemies.getActiveBoss() !== null;
-  const maxLiving = hasBoss ? 6 : Math.min(12, 5 + Math.floor(runTime / 30));
+  const maxLiving = hasBoss
+    ? 14
+    : runTime < 150
+      ? Math.min(20, 11 + Math.floor(runTime / 18))
+      : runTime < 360
+        ? Math.min(26, 17 + Math.floor((runTime - 150) / 24))
+        : Math.min(32, 24 + Math.floor((runTime - 360) / 30));
 
   if (spawnTimer <= 0 && living < maxLiving) {
-    const diff = 1 + runTime / 240;
-    const pack = runTime < 30 ? 2 : Math.min(3, 2 + Math.floor(runTime / 70));
+    const diff = 1 + runTime / 300;
+    const packSize = hasBoss ? 3 : runTime < 90 ? 4 : runTime < 300 ? 5 : 6;
     const mvSpd = Math.hypot(player.vx, player.vz);
     const baseAng =
       mvSpd > 0.8
-        ? Math.atan2(player.vx, player.vz) + (Math.random() - 0.5) * 1.8
+        ? Math.atan2(player.vx, player.vz) + (Math.random() - 0.5) * 2.2
         : Math.random() * Math.PI * 2;
-    const dist = 21 + Math.random() * 5;
+    const dist = 20 + Math.random() * 5;
     const ax = player.x + Math.sin(baseAng) * dist;
     const az = player.z + Math.cos(baseAng) * dist;
 
-    for (let k = 0; k < pack; k++) {
-      const sx = ax + (Math.random() - 0.5) * 4.5;
-      const sz = az + (Math.random() - 0.5) * 4.5;
-      if (world.isPointBlocked(sx, sz, 0.9)) continue;
+    let activeElites = 0;
+    for (let i = 0; i < enemies.enemies.length; i++) {
+      const k = enemies.enemies[i].kind;
+      if (enemies.enemies[i].alive && (k === 'riot' || k === 'tether' || k === 'juggernaut')) {
+        activeElites++;
+      }
+    }
+    const maxElites = runTime < 150 ? 0 : runTime < 360 ? 3 : 5;
+
+    for (let k = 0; k < packSize; k++) {
+      const sx = ax + (Math.random() - 0.5) * 6.5;
+      const sz = az + (Math.random() - 0.5) * 6.5;
+      if (world.isPointBlocked(sx, sz, 0.85)) continue;
+
+      let kind: PhysicsEnemyKind = 'raider';
       const r = Math.random();
-      let kind: PhysicsEnemyKind = 'riot';
-      if (runTime > 50 && r < 0.26) kind = 'juggernaut';
-      else if (runTime > 20 && r < 0.58) kind = 'tether';
+
+      if (runTime < 150) {
+        kind = r < 0.28 ? 'skirmisher' : 'raider';
+      } else if (runTime < 360) {
+        if (k === 0 && activeElites < maxElites && r < 0.45) {
+          kind = Math.random() < 0.65 ? 'riot' : 'tether';
+          activeElites++;
+        } else {
+          kind = r < 0.3 ? 'skirmisher' : 'raider';
+        }
+      } else {
+        if (k === 0 && activeElites < maxElites && r < 0.55) {
+          const er = Math.random();
+          kind = er < 0.35 ? 'juggernaut' : er < 0.72 ? 'riot' : 'tether';
+          activeElites++;
+        } else {
+          kind = r < 0.32 ? 'skirmisher' : 'raider';
+        }
+      }
+
       enemies.spawn(kind, sx, sz, diff);
     }
-    spawnTimer = hasBoss ? 6.5 : Math.max(3.4, 5.2 - runTime / 160);
+
+    spawnTimer = hasBoss ? 4.8 : Math.max(1.85, 3.2 - runTime / 360);
   }
 }
 
@@ -992,20 +1141,23 @@ function updateXp(dt: number): void {
     const dx = player.x - s.x;
     const dz = player.z - s.z;
     const dSq = dx * dx + dz * dz;
-    if (dSq < 5.0 * 5.0) s.magnet = true;
+    if (dSq < 5.2 * 5.2) s.magnet = true;
     if (s.magnet) {
       const d = Math.sqrt(dSq) || 0.001;
-      s.x += (dx / d) * 13.5 * dt;
-      s.z += (dz / d) * 13.5 * dt;
+      s.x += (dx / d) * 14.0 * dt;
+      s.z += (dz / d) * 14.0 * dt;
       if (dSq < 0.72 * 0.72) {
         s.active = false;
         xp += s.xp;
         if (xp >= xpNext) {
           xp -= xpNext;
           level++;
-          // Slow, meaningful progression (6-8 level-ups per 10-15 min run)
-          xpNext = Math.round(120 + (level - 1) * 115 + (level - 1) * (level - 1) * 32);
-          openLevelUpModal();
+          xpNext = Math.round(105 + (level - 1) * 115 + (level - 1) * (level - 1) * 35);
+          if (level === 3 && !weaponEvolved) {
+            openWeaponEvolutionModal();
+          } else {
+            openLevelUpModal();
+          }
         }
         continue;
       }
@@ -1109,7 +1261,8 @@ window.addEventListener('keydown', (e) => {
       else if (poi.kind === 'terminal') openChaosTerminalModal(poi);
       else if (poi.kind === 'boss_beacon') {
         world.markPoiUsed(poi);
-        enemies.spawn('boss', poi.x + 3.5, poi.z - 3.5, 1 + runTime / 240);
+        climaxBossSpawned = true;
+        enemies.spawn('boss', poi.x + 3.5, poi.z - 3.5, 1 + runTime / 280);
         showBanner('SEKTORIAUS BOSAS · ARCHITEKTAS PAŽADINTAS!', 3.6);
       }
     }
@@ -1144,10 +1297,32 @@ function getMoveInput(): { moveX: number; moveZ: number } {
 }
 
 // ============================================================================
-// HUD & EDGE-OF-SCREEN COMPASS SIGNALS
+// HUD & EDGE COMPASS SIGNALS
 // ============================================================================
 const projVec = new THREE.Vector3();
+function formatMMSS(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
 function updateHud(): void {
+  if (state === 'PLAYING' || state === 'MODAL') {
+    topClockEl.style.display = 'block';
+    const phaseLabel = climaxBossSpawned
+      ? 'KULMINACIJA · BOSAS'
+      : runTime < 150
+        ? 'FAZĖ 1 · BEŠARVIAI'
+        : runTime < 360
+          ? 'FAZĖ 2 · SKYDAI'
+          : 'FAZĖ 3 · ŠARVAI';
+    const rem = Math.max(0, BOSS_CLIMAX_SECONDS - runTime);
+    topClockEl.textContent = climaxBossSpawned
+      ? `${phaseLabel} · ${formatMMSS(runTime)}`
+      : `${phaseLabel} · BOSAS PO ${formatMMSS(rem)}`;
+  } else {
+    topClockEl.style.display = 'none';
+  }
+
   hpUi.labelEl.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
   hpUi.fillEl.style.width = `${Math.max(0, Math.min(100, (player.hp / player.maxHp) * 100)).toFixed(1)}%`;
 
@@ -1158,16 +1333,14 @@ function updateHud(): void {
   omegaUi.labelEl.textContent = player.omegaCharging ? 'KRAUNAMA...' : `${Math.round(player.omegaEnergy)}%`;
   omegaUi.fillEl.style.width = `${Math.min(100, player.omegaEnergy).toFixed(1)}%`;
 
+  wepFormEl.textContent =
+    player.weaponForm === 'pistol' ? 'PISTOLETAS' : player.weaponForm === 'uzi' ? 'UZI (GREITAS)' : 'RIFLE (DIDELIS)';
   castStatusEl.textContent = `CAST [Q]: ${player.castCharges}/${player.maxCastCharges}`;
-  slideStatusEl.textContent = player.slideCooldown <= 0 ? 'SLIDE: RDY' : `SLIDE: ${player.slideCooldown.toFixed(1)}s`;
   autoStatusEl.textContent = player.autoFire ? 'AUTO [T]' : '';
 
-  const mins = Math.floor(runTime / 60);
-  const secs = Math.floor(runTime % 60);
-  xpInfoEl.innerHTML = `<span>LVL ${level}</span><span>NUKAUTA: ${kills}</span><span>${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}</span>`;
+  xpInfoEl.innerHTML = `<span>LVL ${level}</span><span>NUKAUTA: ${kills}</span><span>PRIEŠAI: ${enemies.getLivingCount()}</span>`;
   xpFill.style.width = `${Math.min(100, (xp / Math.max(1, xpNext)) * 100).toFixed(1)}%`;
 
-  // Boss HP bar
   const boss = enemies.getActiveBoss();
   if (boss && state === 'PLAYING') {
     bossBarWrap.style.display = 'block';
@@ -1176,7 +1349,6 @@ function updateHud(): void {
     bossBarWrap.style.display = 'none';
   }
 
-  // Chaos Contract pill
   if (chaosActive && state === 'PLAYING') {
     contractEl.style.display = 'block';
     const label = chaosKind === 'ricochet_only' ? 'TIK RIKOŠETAI / CAST' : '+40% PRIEŠŲ ŽALA';
@@ -1185,7 +1357,6 @@ function updateHud(): void {
     contractEl.style.display = 'none';
   }
 
-  // Dynamic crosshair
   reticleEl.style.display = state === 'PLAYING' ? 'block' : 'none';
   if (state === 'PLAYING') {
     const size = player.omegaCharging ? Math.max(8, 22 - player.omegaChargeTime * 34) : 16;
@@ -1196,7 +1367,6 @@ function updateHud(): void {
     reticleEl.style.borderColor = player.omegaCharging ? '#ffe28a' : 'rgba(242,230,200,0.85)';
   }
 
-  // Nearby POI [E] prompt
   const nearPoi = state === 'PLAYING' ? findNearestPoi(3.4) : null;
   if (nearPoi) {
     projVec.set(nearPoi.x, 3.1, nearPoi.z).project(camera);
@@ -1209,7 +1379,6 @@ function updateHud(): void {
     poiPromptEl.style.display = 'none';
   }
 
-  // Edge-of-Screen Compass Signals toward off-screen POIs within 65m (ZERO minimap!)
   const pois = state === 'PLAYING' ? world.getActivePois() : [];
   let pipIdx = 0;
   const pad = 42;
@@ -1260,7 +1429,7 @@ function updateHud(): void {
 let lastTime = performance.now();
 renderMetaMenu(
   'VILNIUS // FIZIKOS ARPG',
-  'Automatas + Omega šūvis · Rikošetai nuo plieno · Griaunamas betonas · Dūžtantis stiklas · Cast laukas · Begalinis miestas.'
+  'Pradedi lėtu Pistoletu prieš gausias bešarvių minias · 3 lygyje evoliucionuoji į UZI arba didelį RIFLE · 5 stadijų lankstomi skydai · 10:00 Boso kulminacija.'
 );
 world.update(0, 0, 0);
 
@@ -1288,11 +1457,11 @@ function tick(now: number): void {
 
       player.update(dt, mv.moveX, mv.moveZ, aimWorld.x, aimWorld.z, world);
       if ((leftMouseDown || player.autoFire) && !player.omegaCharging && player.fireCooldown <= 0) {
-        fireRifle();
+        fireWeapon();
       }
 
       world.update(dt, player.x, player.z);
-      stepEscalatingDirector(dt);
+      stepHordeDirector(dt);
 
       const straightDmgMul = chaosActive && chaosKind === 'ricochet_only' ? 0.25 : 1.0;
       ballistics.update(dt, player, world, fx, {
@@ -1321,7 +1490,6 @@ function tick(now: number): void {
     fx.update(dt);
   }
 
-  // Smooth isometric follow camera with aim lead & crisp directional recoil
   const aimDx = aimWorld.x - player.x;
   const aimDz = aimWorld.z - player.z;
   const aimDist = Math.hypot(aimDx, aimDz);

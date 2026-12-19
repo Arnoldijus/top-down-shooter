@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PhysicsWorld, WorldBox } from './physicsWorld';
 
+export type WeaponForm = 'pistol' | 'uzi' | 'rifle';
 export type DoctrineId = 'kinetika' | 'geometrija' | 'skvarba' | 'slegis' | 'termika';
 export type WorkshopModId = 'tri_converger' | 'rail_burst' | 'ricochet_storm';
 export type DuoSynergyId =
@@ -13,6 +14,7 @@ export interface DoctrineModuleDef {
   id: string;
   doctrine: DoctrineId;
   name: string;
+  shortName: string;
   maxRank: number;
   desc: (nextRank: number) => string;
 }
@@ -21,18 +23,21 @@ export interface DuoSynergyDef {
   id: DuoSynergyId;
   requires: [DoctrineId, DoctrineId];
   name: string;
+  shortName: string;
   desc: string;
 }
 
 export interface WorkshopModDef {
   id: WorkshopModId;
   name: string;
+  shortName: string;
   desc: string;
 }
 
 export interface MetaSaveData {
   dataPoints: number;
   runsPlayed: number;
+  victories: number;
   bestTime: number;
   unlocks: {
     startingRifleVelocity: number; // 0..3
@@ -51,78 +56,83 @@ export const DOCTRINE_META: Record<DoctrineId, { label: string; color: string; h
 };
 
 export const DOCTRINE_MODULES: readonly DoctrineModuleDef[] = [
-  // KINETIKA
   {
     id: 'kin_impact',
     doctrine: 'kinetika',
     name: 'SMŪGIO IMPULSAS',
+    shortName: 'IMPULSAS',
     maxRank: 3,
-    desc: (r) => `+${r * 35}% kulkų atstūmimo jėgos ir +${r * 25} žalos, kai priešas trenkiasi į sieną`
+    desc: (r) => `+${r * 35}% kulkų atstūmimo jėgos ir +${r * 28} žalos, kai priešas trenkiasi į sieną`
   },
   {
     id: 'kin_slide_boost',
     doctrine: 'kinetika',
     name: 'INERTINIS SLYDIMAS',
+    shortName: 'SLYDIMAS',
     maxRank: 3,
     desc: (r) => `Šūviai slydimo [SPACE] metu skrenda +${r * 22}% greičiau ir sukelia smūgio bangą`
   },
-  // GEOMETRIJA
   {
     id: 'geo_ricochet',
     doctrine: 'geometrija',
     name: 'RIKOŠETO KAMPAS',
+    shortName: 'RIKOŠETAS',
     maxRank: 3,
-    desc: (r) => `+${r} papildomi atšokimai nuo plieno ir +${r * 30}% žalos po kiekvieno rikošeto`
+    desc: (r) => `+${r} papildomi atšokimai nuo plieno/skydų ir +${r * 30}% žalos po kiekvieno rikošeto`
   },
   {
     id: 'geo_shrapnel',
     doctrine: 'geometrija',
     name: 'SKEVELDRŲ KŪGIS',
+    shortName: 'SKEVELDROS',
     maxRank: 3,
-    desc: (r) => `Smūgis į plieną ar šarvus suskaldo kulką į ${2 + r} papildomas skeveldras`
+    desc: (r) => `Smūgis į plieną, skydą ar šarvus suskaldo kulką į ${2 + r} papildomas skeveldras`
   },
-  // SKVARBA
   {
     id: 'skv_tungsten',
     doctrine: 'skvarba',
     name: 'VOLFRAMO ŠERDIS',
+    shortName: 'VOLFRAMAS',
     maxRank: 3,
-    desc: (r) => `+${r * 22}% pradinio kulkos greičio, mažesnis greičio kritimas pramušus kūnus`
+    desc: (r) => `+${r * 22}% kulkos greičio, lengviau pramuša kiaurai tankią minią`
   },
   {
     id: 'skv_armor_shred',
     doctrine: 'skvarba',
-    name: 'ŠARVŲ PLĖŠIMAS',
+    name: 'SKYDŲ LAUŽYTOJAS',
+    shortName: 'LAUŽYTOJAS',
     maxRank: 3,
-    desc: (r) => `+${r * 45}% žalos šarvų plokštėms ir +${r * 30}% greičio Omega [RMB] šūviui`
+    desc: (r) => `+${r * 50}% greičiau sulamdo priešų skydus bei šarvus ir +${r * 28}% Omega [RMB] greičio`
   },
-  // SLĖGIS
   {
     id: 'sleg_vacuum',
     doctrine: 'slegis',
     name: 'VAKUUMO LAUKAS',
+    shortName: 'VAKUUMAS',
     maxRank: 3,
-    desc: (r) => `Cast laukas [Q] traukia priešus į centrą ir padidina spindulį +${(r * 0.7).toFixed(1)}m`
+    desc: (r) => `Cast laukas [Q] traukia minią į centrą ir padidina spindulį +${(r * 0.7).toFixed(1)}m`
   },
   {
     id: 'sleg_shock_deflect',
     doctrine: 'slegis',
     name: 'SLĖGIO BANGA',
+    shortName: 'BANGA',
     maxRank: 3,
-    desc: (r) => `Omega [RMB] ir aktyvus aušinimas [R] sukuria galingesnę bangą (+${r * 35}% jėgos), kuri lenkia kulkas`
+    desc: (r) => `Omega [RMB] ir aušinimas [R] sukuria +${r * 35}% stipresnę bangą, atmušančią kulkas`
   },
-  // TERMIKA
   {
     id: 'term_hot_casings',
     doctrine: 'termika',
     name: 'ĮKAITUSIOS GILZĖS',
+    shortName: 'GILZĖS',
     maxRank: 3,
-    desc: (r) => `Išmetamos gilzės švyti karščiu ir degina tave besivejančius priešus (${14 + r * 9} dmg/s)`
+    desc: (r) => `Išmetamos gilzės švyti karščiu ir degina tave besivejančius priešus (${16 + r * 9} dmg/s)`
   },
   {
     id: 'term_vent_wave',
     doctrine: 'termika',
     name: 'KARŠČIO IŠLEIDIMAS',
+    shortName: 'AUŠINIMAS',
     maxRank: 3,
     desc: (r) => `Aktyvus aušinimas [R] padega aplinkinius priešus ir duoda +${r * 18}% šaudymo spartos 3.5s`
   }
@@ -133,24 +143,28 @@ export const DUO_SYNERGIES: readonly DuoSynergyDef[] = [
     id: 'geo_kin_shock_bounce',
     requires: ['geometrija', 'kinetika'],
     name: 'SINERGIJA: REZONANSINIS RIKOŠETAS',
+    shortName: '★ REZONANSAS',
     desc: 'Kiekvienas kulkos rikošetas nuo plieno ar skydo sukuria kinetinę smūgio bangą atšokimo taške'
   },
   {
     id: 'sleg_term_inferno_cast',
     requires: ['slegis', 'termika'],
     name: 'SINERGIJA: SLĖGIO KROSNIS',
+    shortName: '★ KROSNIS',
     desc: 'Kulkos, atšokusios Cast lauke [Q], jį įkaitina ir pasibaigus laikui laukas sprogsta galinga banga'
   },
   {
     id: 'skv_geo_pierce_split',
     requires: ['skvarba', 'geometrija'],
     name: 'SINERGIJA: SKVARBIOS SKEVELDROS',
+    shortName: '★ SKVARBA',
     desc: 'Pramušus priešą kiaurai, kulka už jo nugaros išskyla į 2 rikošetuojančias skeveldras'
   },
   {
     id: 'kin_term_vent_blast',
     requires: ['kinetika', 'termika'],
     name: 'SINERGIJA: GARO SMŪGIS',
+    shortName: '★ GARAS',
     desc: 'Aktyvus aušinimas [R] išsviedžia priešus į sienas ir paleidžia 8 įkaitusias skeveldras aplinkui'
   }
 ];
@@ -159,21 +173,24 @@ export const WORKSHOP_MODS: readonly WorkshopModDef[] = [
   {
     id: 'tri_converger',
     name: 'TRIJŲ KULKŲ KONVERGENCIJA',
-    desc: 'Automatas šauna 3 kulkų vėduokle, kuri susieina ties taikikliu. Žiauriai efektyvu su rikošetais.'
+    shortName: '3X VĖDUOKLĖ',
+    desc: 'Ginklas šauna 3 kulkų vėduokle, kuri susieina ties taikikliu. Žiauriai efektyvu prieš minias ir rikošetams.'
   },
   {
     id: 'rail_burst',
-    name: 'HIPERGARSINIS KARABINAS',
-    desc: 'Lėtesnis šaudymas, bet kiekviena kulka turi +70% greičio, pramuša 3 priešus ir daužo betoną.'
+    name: 'HIPERGARSINIS VAMZDIS',
+    shortName: 'HIPERGARSIS',
+    desc: 'Lėtesnis tempas, bet kiekviena kulka turi +65% greičio, pramuša minią kiaurai ir greitai lamdo skydus.'
   },
   {
     id: 'ricochet_storm',
     name: 'RIKOŠETŲ AUDRA',
-    desc: '+35% šaudymo spartos, +2 garantuoti rikošetai nuo bet kokio plieno ir mažesnis kaitimas.'
+    shortName: 'AUDRA',
+    desc: '+32% šaudymo spartos, +2 garantuoti rikošetai nuo plieno ir mažesnis kaitimas.'
   }
 ];
 
-const META_STORAGE_KEY = 'vilnius_physics_arpg_meta_v1';
+const META_STORAGE_KEY = 'vilnius_physics_arpg_meta_v2';
 
 export function loadMetaSave(): MetaSaveData {
   try {
@@ -183,6 +200,7 @@ export function loadMetaSave(): MetaSaveData {
     return {
       dataPoints: Math.max(0, Math.floor(p.dataPoints ?? 0)),
       runsPlayed: Math.max(0, Math.floor(p.runsPlayed ?? 0)),
+      victories: Math.max(0, Math.floor(p.victories ?? 0)),
       bestTime: Math.max(0, Number(p.bestTime ?? 0)),
       unlocks: {
         startingRifleVelocity: Math.min(3, Math.max(0, Math.floor(p.unlocks?.startingRifleVelocity ?? 0))),
@@ -195,6 +213,7 @@ export function loadMetaSave(): MetaSaveData {
     return {
       dataPoints: 0,
       runsPlayed: 0,
+      victories: 0,
       bestTime: 0,
       unlocks: {
         startingRifleVelocity: 0,
@@ -262,7 +281,6 @@ export interface ShellCasing {
   life: number;
   maxLife: number;
   hot: boolean;
-  burnTick: number;
 }
 
 interface ShockRingFx {
@@ -303,9 +321,8 @@ export class PhysicsFx {
   private readonly tmpColor = new THREE.Color();
 
   constructor() {
-    // 1. Crisp, thin ballistic tracer lines (NEVER neon zeppelins)
     const tGeo = new THREE.BoxGeometry(0.042, 0.042, 1.0);
-    const tMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+    const tMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.86 });
     this.tracerMesh = new THREE.InstancedMesh(tGeo, tMat, 96);
     this.tracerMesh.frustumCulled = false;
     this.tracerMesh.count = 0;
@@ -315,19 +332,17 @@ export class PhysicsFx {
       this.tracers.push({ active: false, x: 0, y: 1.1, z: 0, yaw: 0, len: 1, thick: 1, life: 0, maxLife: 0.06, color: 0xf2e4c2 });
     }
 
-    // 2. Sparks, glass shards & concrete chips
     const cGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
     const cMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 220);
+    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 240);
     this.chipMesh.frustumCulled = false;
     this.chipMesh.count = 0;
     this.chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.chipMesh);
-    for (let i = 0; i < 220; i++) {
+    for (let i = 0; i < 240; i++) {
       this.chips.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, size: 1, color: 0xffffff });
     }
 
-    // 3. Physical bouncing brass shell casings (1 InstancedMesh draw call, fade cleanly in 3.5s)
     const sGeo = new THREE.BoxGeometry(0.06, 0.06, 0.16);
     const sMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.shellMesh = new THREE.InstancedMesh(sGeo, sMat, 72);
@@ -346,13 +361,11 @@ export class PhysicsFx {
         vz: 0,
         rotY: 0,
         life: 0,
-        maxLife: 3.5,
-        hot: false,
-        burnTick: 0
+        maxLife: 3.2,
+        hot: false
       });
     }
 
-    // 4. Clean expanding shockwave rings (vanish in 0.28s, zero ground clutter)
     const rGeo = new THREE.RingGeometry(0.84, 1.0, 28);
     rGeo.rotateX(-Math.PI * 0.5);
     for (let i = 0; i < 14; i++) {
@@ -366,7 +379,7 @@ export class PhysicsFx {
       const mesh = new THREE.Mesh(rGeo, mat);
       mesh.visible = false;
       this.group.add(mesh);
-      this.rings.push({ active: false, x: 0, z: 0, maxR: 3, life: 0, maxLife: 0.28, mesh, mat });
+      this.rings.push({ active: false, x: 0, z: 0, maxR: 3, life: 0, maxLife: 0.26, mesh, mat });
     }
 
     this.flashLight = new THREE.PointLight(0xffd79e, 0, 13, 1.8);
@@ -464,9 +477,8 @@ export class PhysicsFx {
     slot.vz = ejectZ * spd + (Math.random() - 0.5) * 0.8;
     slot.rotY = Math.random() * Math.PI * 2;
     slot.life = 0;
-    slot.maxLife = hot ? 4.2 : 3.2;
+    slot.maxLife = hot ? 4.0 : 3.0;
     slot.hot = hot;
-    slot.burnTick = 0;
   }
 
   spawnShockRing(x: number, z: number, maxR: number, color = 0xe8d4b0, duration = 0.26): void {
@@ -497,7 +509,6 @@ export class PhysicsFx {
       if (this.flashTimer <= 0) this.flashLight.intensity = 0;
     }
 
-    // Tracers
     let tc = 0;
     for (let i = 0; i < this.tracers.length; i++) {
       const t = this.tracers[i];
@@ -524,7 +535,6 @@ export class PhysicsFx {
     }
     this.prevTracers = tc;
 
-    // Chips
     let cc = 0;
     for (let i = 0; i < this.chips.length; i++) {
       const c = this.chips[i];
@@ -559,7 +569,6 @@ export class PhysicsFx {
     }
     this.prevChips = cc;
 
-    // Physical bouncing shell casings
     let sc = 0;
     for (let i = 0; i < this.shells.length; i++) {
       const s = this.shells[i];
@@ -599,7 +608,6 @@ export class PhysicsFx {
     }
     this.prevShells = sc;
 
-    // Shock rings
     for (let i = 0; i < this.rings.length; i++) {
       const r = this.rings[i];
       if (!r.active) continue;
@@ -618,7 +626,7 @@ export class PhysicsFx {
 }
 
 // ============================================================================
-// KINETIC CONTAINMENT FIELD (HADES 2 "CAST" FOR MODERN BALLISTICS)
+// SLEEK KINETIC CONTAINMENT FIELD (CRISP RING + ROTATING INNER ARC, NO PANCAKE)
 // ============================================================================
 export interface CastField {
   active: boolean;
@@ -631,13 +639,10 @@ export interface CastField {
   group: THREE.Group;
   ringMesh: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
-  fillMesh: THREE.Mesh;
-  fillMat: THREE.MeshBasicMaterial;
+  innerRingMesh: THREE.Mesh;
+  innerRingMat: THREE.MeshBasicMaterial;
 }
 
-// ============================================================================
-// 2D ANALYTICAL BALLISTIC BULLETS (VELOCITY, PENETRATION, RICOCHET, SPLITTING)
-// ============================================================================
 export interface Bullet {
   active: boolean;
   fromPlayer: boolean;
@@ -685,7 +690,7 @@ export interface BallisticCallbacks {
   onBoxShattered: (box: WorldBox, dirX: number, dirZ: number) => void;
 }
 
-const MAX_BULLETS = 220;
+const MAX_BULLETS = 240;
 
 export class BallisticSystem {
   readonly group = new THREE.Group();
@@ -702,8 +707,7 @@ export class BallisticSystem {
   private readonly tmpColor = new THREE.Color();
 
   constructor() {
-    // Sleek, crisp physical bullet streaks (small & sharp, NOT blocky neon!)
-    const bGeo = new THREE.BoxGeometry(0.065, 0.065, 0.58);
+    const bGeo = new THREE.BoxGeometry(0.065, 0.065, 0.56);
     const bMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.bulletMesh = new THREE.InstancedMesh(bGeo, bMat, MAX_BULLETS);
     this.bulletMesh.frustumCulled = false;
@@ -734,11 +738,11 @@ export class BallisticSystem {
       });
     }
 
-    // 2 pooled Cast Containment Fields
-    const ringGeo = new THREE.RingGeometry(0.92, 1.0, 32);
+    // Crisp hollow kinetic containment rings (no opaque flat pancake!)
+    const ringGeo = new THREE.RingGeometry(0.955, 1.0, 36);
     ringGeo.rotateX(-Math.PI * 0.5);
-    const fillGeo = new THREE.CircleGeometry(0.95, 32);
-    fillGeo.rotateX(-Math.PI * 0.5);
+    const innerGeo = new THREE.RingGeometry(0.68, 0.705, 6);
+    innerGeo.rotateX(-Math.PI * 0.5);
     for (let i = 0; i < 2; i++) {
       const fGroup = new THREE.Group();
       const ringMat = new THREE.MeshBasicMaterial({
@@ -751,17 +755,17 @@ export class BallisticSystem {
       const ringMesh = new THREE.Mesh(ringGeo, ringMat);
       ringMesh.position.y = 0.07;
 
-      const fillMat = new THREE.MeshBasicMaterial({
-        color: 0x5c96c2,
+      const innerRingMat = new THREE.MeshBasicMaterial({
+        color: 0x8ac6e8,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.35,
         side: THREE.DoubleSide,
         depthWrite: false
       });
-      const fillMesh = new THREE.Mesh(fillGeo, fillMat);
-      fillMesh.position.y = 0.04;
+      const innerRingMesh = new THREE.Mesh(innerGeo, innerRingMat);
+      innerRingMesh.position.y = 0.05;
 
-      fGroup.add(ringMesh, fillMesh);
+      fGroup.add(ringMesh, innerRingMesh);
       fGroup.visible = false;
       this.group.add(fGroup);
 
@@ -776,8 +780,8 @@ export class BallisticSystem {
         group: fGroup,
         ringMesh,
         ringMat,
-        fillMesh,
-        fillMat
+        innerRingMesh,
+        innerRingMat
       });
     }
   }
@@ -854,9 +858,6 @@ export class BallisticSystem {
     slot.hitEnemyIds.clear();
   }
 
-  /**
-   * Shockwave Displacement (Idea #8): bends & accelerates/deflects airborne bullets!
-   */
   displaceBulletsFromShockwave(cx: number, cz: number, radius: number, force: number): void {
     const rSq = radius * radius;
     for (let i = 0; i < this.bullets.length; i++) {
@@ -871,7 +872,6 @@ export class BallisticSystem {
       b.vx += (dx / d) * force * falloff * 1.4;
       b.vz += (dz / d) * force * falloff * 1.4;
       b.speed = Math.hypot(b.vx, b.vz);
-      // Player shockwaves can reflect enemy bullets!
       if (!b.fromPlayer) {
         b.fromPlayer = true;
         b.color = 0xf7d88b;
@@ -930,17 +930,18 @@ export class BallisticSystem {
     const geoShrapRank = player.getModRank('geo_shrapnel');
     const skvRank = player.getModRank('skv_tungsten');
 
-    // 1. Update Kinetic Containment Fields (Cast)
     for (let i = 0; i < this.fields.length; i++) {
       const f = this.fields[i];
       if (!f.active) continue;
       f.life += dt;
       const frac = 1 - f.life / f.maxLife;
       const heatFrac = Math.min(1, f.heatStored / 100);
-      f.ringMat.color.setHex(heatFrac > 0.3 ? 0xe87d4a : 0x8ac6e8);
-      f.fillMat.color.setHex(heatFrac > 0.3 ? 0xd45828 : 0x5c96c2);
-      f.ringMat.opacity = Math.min(0.85, frac * 1.8);
-      f.fillMat.opacity = (0.12 + heatFrac * 0.16) * Math.min(1, frac * 2);
+      f.innerRingMesh.rotation.y += dt * (1.2 + heatFrac * 2.4);
+      const col = heatFrac > 0.3 ? 0xe87d4a : 0x8ac6e8;
+      f.ringMat.color.setHex(col);
+      f.innerRingMat.color.setHex(col);
+      f.ringMat.opacity = Math.min(0.88, frac * 1.8);
+      f.innerRingMat.opacity = Math.min(0.45, frac * 0.9);
 
       if (f.life >= f.maxLife) {
         f.active = false;
@@ -951,7 +952,6 @@ export class BallisticSystem {
       }
     }
 
-    // 2. Step all bullets with 2D analytical physics
     let activeCount = 0;
     for (let i = 0; i < this.bullets.length; i++) {
       const b = this.bullets[i];
@@ -963,14 +963,12 @@ export class BallisticSystem {
         continue;
       }
 
-      // Fragment deceleration (shrapnel slows naturally over distance)
       if (b.isFragment) {
         const drag = Math.max(0.2, 1 - dt * 2.4);
         b.vx *= drag;
         b.vz *= drag;
       }
 
-      // Gravity bending from Tether Drones (Idea #35)
       if (b.fromPlayer) {
         for (let ei = 0; ei < enemies.length; ei++) {
           const e = enemies[ei];
@@ -998,7 +996,6 @@ export class BallisticSystem {
       const prevX = b.x;
       const prevZ = b.z;
 
-      // Cast Field internal bouncing! Bullets inside a Cast Field reflect off its circular boundary!
       let bouncedOnCast = false;
       if (b.fromPlayer) {
         for (let fi = 0; fi < this.fields.length; fi++) {
@@ -1034,7 +1031,6 @@ export class BallisticSystem {
       let bulletDead = false;
 
       if (b.fromPlayer) {
-        // Test enemy intersections along step segment
         for (let ei = 0; ei < enemies.length; ei++) {
           const e = enemies[ei];
           if (b.hitEnemyIds.has(e.id)) continue;
@@ -1053,12 +1049,11 @@ export class BallisticSystem {
           const res = cbs.onBulletHitEnemy(e.id, b, hitX, hitZ, dirX, dirZ);
 
           if (res.reflected) {
-            // Ricochet off angled Riot Shield!
             const dot = dirX * res.nx + dirZ * res.nz;
             const rx = dirX - 2 * dot * res.nx;
             const rz = dirZ - 2 * dot * res.nz;
-            b.x = hitX + res.nx * 0.12;
-            b.z = hitZ + res.nz * 0.12;
+            b.x = hitX + res.nx * 0.14;
+            b.z = hitZ + res.nz * 0.14;
             b.vx = rx * b.speed * 0.92;
             b.vz = rz * b.speed * 0.92;
             b.bounceCount++;
@@ -1078,7 +1073,6 @@ export class BallisticSystem {
           }
 
           b.hitEnemyIds.add(e.id);
-          // Velocity-based penetration (Idea #3): lose velocity per pierced body & slight deflection
           const velKeep = b.isOmega ? 0.88 : 0.62 + skvRank * 0.08;
           const nextSpeed = b.speed * velKeep;
           if (!b.isFragment && hasPierceSplit && nextSpeed >= 12) {
@@ -1102,7 +1096,6 @@ export class BallisticSystem {
           }
         }
       } else {
-        // Enemy bullet vs Player
         const fxP = player.x - b.x;
         const fzP = player.z - b.z;
         const proj = fxP * dirX + fzP * dirZ;
@@ -1123,13 +1116,11 @@ export class BallisticSystem {
         continue;
       }
 
-      // Material Physics Matrix (Idea #2): Steel, Concrete, Glass!
       if (wallHit) {
         const box = wallHit.box;
         fx.spawnTracer(prevX, 1.08, prevZ, wallHit.x, 1.08, wallHit.z, b.color);
 
         if (box.material === 'steel') {
-          // STEEL: Clean ricochet + sparks + fragmentation cone!
           const dot = dirX * wallHit.nx + dirZ * wallHit.nz;
           const rx = dirX - 2 * dot * wallHit.nx;
           const rz = dirZ - 2 * dot * wallHit.nz;
@@ -1167,7 +1158,6 @@ export class BallisticSystem {
             continue;
           }
         } else if (box.material === 'glass') {
-          // GLASS: Bullet passes right through, shattering glass into a lethal shard cone!
           const dmgRes = world.damageBox(box, b.damage + 20);
           fx.spawnChips(wallHit.x, 1.1, wallHit.z, dirX, dirZ, 12, 0x9ce2f7, 7.2, 1.05);
           if (dmgRes.destroyedNow && b.fromPlayer) {
@@ -1191,7 +1181,6 @@ export class BallisticSystem {
           b.vx *= 0.92;
           b.vz *= 0.92;
         } else {
-          // CONCRETE: 3-stage destructible cover + spalling shrapnel cone on far side!
           const dmgRes = world.damageBox(box, b.isOmega ? 65 : b.damage * 1.15);
           fx.spawnChips(wallHit.x, 1.05, wallHit.z, wallHit.nx, wallHit.nz, 7, 0x8e8a82, 5.2, 1.0);
           if (dmgRes.destroyedNow && b.fromPlayer) {
@@ -1209,7 +1198,6 @@ export class BallisticSystem {
               box.id
             );
           }
-          // High-velocity Omega shots punch straight through concrete!
           if (b.isOmega) {
             b.ignoreBoxId = box.id;
             b.x = wallHit.x + dirX * 0.3;
@@ -1229,7 +1217,6 @@ export class BallisticSystem {
         }
       }
 
-      // Render crisp bullet streak
       this.tmpPos.set(b.x, 1.08, b.z);
       this.tmpEuler.set(0, Math.atan2(b.vx, b.vz), 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
@@ -1252,7 +1239,7 @@ export class BallisticSystem {
 }
 
 // ============================================================================
-// ARTICULATED RIFLE-ONLY PLAYER (SLIDE, OMEGA CHARGE, CAST, ACTIVE VENTING)
+// ARTICULATED PLAYER WITH EVOLVING WEAPON (PISTOL -> UZI OR LARGE RIFLE)
 // ============================================================================
 export class PhysicsPlayer {
   readonly root = new THREE.Group();
@@ -1261,6 +1248,9 @@ export class PhysicsPlayer {
   private readonly leftLeg = new THREE.Group();
   private readonly rightLeg = new THREE.Group();
   private readonly gunPivot = new THREE.Group();
+  private readonly pistolGroup = new THREE.Group();
+  private readonly uziGroup = new THREE.Group();
+  private readonly rifleGroup = new THREE.Group();
   private readonly muzzleFlash: THREE.Mesh;
 
   x = 0;
@@ -1272,23 +1262,20 @@ export class PhysicsPlayer {
   hp = 100;
   maxHp = 100;
   autoFire = false;
+  weaponForm: WeaponForm = 'pistol';
 
-  // Rifle Heat & Active Venting (Idea #17)
-  heat = 0; // 0..100
+  heat = 0;
   ventBoostTimer = 0;
   ventCooldown = 0;
 
-  // Omega Fire Charge (Idea #11)
-  omegaEnergy = 100; // 0..100
+  omegaEnergy = 100;
   omegaCharging = false;
   omegaChargeTime = 0;
 
-  // Cast Field (Idea #12)
   castCharges = 1;
   maxCastCharges = 1;
   castRechargeTimer = 0;
 
-  // Momentum Slide (Idea #13)
   slideTimer = 0;
   slideCooldown = 0;
   slideIframe = 0;
@@ -1300,7 +1287,6 @@ export class PhysicsPlayer {
   recoilKick = 0;
   walkPhase = 0;
 
-  // Progression state
   modules: Record<string, number> = {};
   duos = new Set<DuoSynergyId>();
   workshopMods = new Set<WorkshopModId>();
@@ -1315,7 +1301,7 @@ export class PhysicsPlayer {
     const darkMat = new THREE.MeshLambertMaterial({ color: 0x1e2228, flatShading: true });
     const packMat = new THREE.MeshLambertMaterial({ color: 0x6b4e36, flatShading: true });
     const skinMat = new THREE.MeshLambertMaterial({ color: 0xd4a486, flatShading: true });
-    const metalMat = new THREE.MeshLambertMaterial({ color: 0x4b535c, flatShading: true });
+    const metalMat = new THREE.MeshLambertMaterial({ color: 0x525b66, flatShading: true });
 
     const shGeo = new THREE.CircleGeometry(0.46, 12);
     shGeo.rotateX(-Math.PI * 0.5);
@@ -1363,26 +1349,57 @@ export class PhysicsPlayer {
     visor.position.set(0, 0.73, 0.14);
     this.torso.add(chest, yoke, pack, head, helmet, visor);
 
-    // Modern Tactical Rifle (single weapon!)
     this.gunPivot.position.set(-0.24, 0.38, 0.2);
     this.torso.add(this.gunPivot);
 
-    const rfBody = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.72), darkMat);
-    rfBody.position.z = 0.26;
-    const rfBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.38, 6), metalMat);
-    rfBarrel.rotateX(Math.PI * 0.5);
-    rfBarrel.position.set(0, 0.02, 0.72);
-    const rfOptic = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.14), metalMat);
-    rfOptic.position.set(0, 0.085, 0.22);
+    // 1. PISTOL (Small, compact starting weapon — slow, every shot counts)
+    const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.08, 0.28), metalMat);
+    pSlide.position.set(0, 0.02, 0.12);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.08), darkMat);
+    pGrip.position.set(0, -0.05, 0.02);
+    pGrip.rotation.x = -0.22;
+    this.pistolGroup.add(pSlide, pGrip);
+
+    // 2. UZI (Fast SMG evolution — compact boxy receiver + extended vertical mag)
+    const uBody = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.42), darkMat);
+    uBody.position.set(0, 0.02, 0.18);
+    const uBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.18, 6), metalMat);
+    uBarrel.rotateX(Math.PI * 0.5);
+    uBarrel.position.set(0, 0.025, 0.44);
+    const uMag = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.22, 0.06), metalMat);
+    uMag.position.set(0, -0.11, 0.16);
+    this.uziGroup.add(uBody, uBarrel, uMag);
+    this.uziGroup.visible = false;
+
+    // 3. LARGE RIFLE (Medium tempo, heavy long-barreled rifle with stock & optic)
+    const rStock = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.12, 0.26), darkMat);
+    rStock.position.set(0, 0.0, -0.14);
+    const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.12, 0.62), darkMat);
+    rBody.position.set(0, 0.02, 0.26);
+    const rBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.46, 6), metalMat);
+    rBarrel.rotateX(Math.PI * 0.5);
+    rBarrel.position.set(0, 0.025, 0.76);
+    const rOptic = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.18), metalMat);
+    rOptic.position.set(0, 0.105, 0.22);
+    this.rifleGroup.add(rStock, rBody, rBarrel, rOptic);
+    this.rifleGroup.visible = false;
 
     this.muzzleFlash = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.16, 0),
       new THREE.MeshBasicMaterial({ color: 0xffe4a0 })
     );
-    this.muzzleFlash.position.set(0, 0.02, 0.92);
+    this.muzzleFlash.position.set(0, 0.02, 0.34);
     this.muzzleFlash.visible = false;
 
-    this.gunPivot.add(rfBody, rfBarrel, rfOptic, this.muzzleFlash);
+    this.gunPivot.add(this.pistolGroup, this.uziGroup, this.rifleGroup, this.muzzleFlash);
+  }
+
+  setWeaponForm(form: WeaponForm): void {
+    this.weaponForm = form;
+    this.pistolGroup.visible = form === 'pistol';
+    this.uziGroup.visible = form === 'uzi';
+    this.rifleGroup.visible = form === 'rifle';
+    this.muzzleFlash.position.z = form === 'pistol' ? 0.32 : form === 'uzi' ? 0.56 : 1.02;
   }
 
   reset(meta: MetaSaveData): void {
@@ -1394,6 +1411,7 @@ export class PhysicsPlayer {
     this.legYaw = 0;
     this.maxHp = 100;
     this.hp = 100;
+    this.setWeaponForm('pistol');
     this.heat = 0;
     this.ventBoostTimer = 0;
     this.ventCooldown = 0;
@@ -1454,8 +1472,8 @@ export class PhysicsPlayer {
       this.slideDirZ = Math.cos(this.yaw);
     }
     this.slideTimer = 0.28;
-    this.slideIframe = 0.24;
-    this.slideCooldown = 0.92;
+    this.slideIframe = 0.26;
+    this.slideCooldown = 0.88;
     fx.spawnChips(this.x, 0.14, this.z, -this.slideDirX, -this.slideDirZ, 6, 0x9aa4b0, 4.4, 0.85);
     return true;
   }
@@ -1476,14 +1494,13 @@ export class PhysicsPlayer {
     this.muzzleTimer = Math.max(0, this.muzzleTimer - dt);
     this.recoilKick *= Math.max(0, 1 - dt * 15);
 
-    // Regenerate Omega energy & passive cooling
     this.omegaEnergy = Math.min(100, this.omegaEnergy + 22 * dt);
     if (this.fireCooldown <= 0) {
       this.heat = Math.max(0, this.heat - 24 * dt);
     }
     if (this.castCharges < this.maxCastCharges) {
       this.castRechargeTimer += dt;
-      if (this.castRechargeTimer >= 6.5) {
+      if (this.castRechargeTimer >= 6.0) {
         this.castRechargeTimer = 0;
         this.castCharges++;
       }
@@ -1504,10 +1521,9 @@ export class PhysicsPlayer {
     const prevZ = this.z;
 
     if (this.slideTimer > 0) {
-      // Momentum Slide: fast start, smooth deceleration, can shoot in ANY direction!
       this.slideTimer = Math.max(0, this.slideTimer - dt);
       const frac = this.slideTimer / 0.28;
-      const spd = 8.5 + frac * 10.5;
+      const spd = 8.8 + frac * 10.6;
       this.vx = this.slideDirX * spd;
       this.vz = this.slideDirZ * spd;
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
@@ -1518,7 +1534,8 @@ export class PhysicsPlayer {
       const inLen = Math.hypot(moveX, moveZ);
       const nx = inLen > 0.01 ? moveX / inLen : 0;
       const nz = inLen > 0.01 ? moveZ / inLen : 0;
-      const spd = (this.omegaCharging ? 4.4 : 6.4) * (this.ventBoostTimer > 0 ? 1.16 : 1.0);
+      const formSpdMul = this.weaponForm === 'uzi' ? 1.08 : this.weaponForm === 'rifle' ? 0.96 : 1.02;
+      const spd = (this.omegaCharging ? 4.4 : 6.4) * formSpdMul * (this.ventBoostTimer > 0 ? 1.16 : 1.0);
       this.vx += (nx * spd - this.vx) * Math.min(1, dt * 22);
       this.vz += (nz * spd - this.vz) * Math.min(1, dt * 22);
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
@@ -1560,10 +1577,11 @@ export class PhysicsPlayer {
     const fwdZ = Math.cos(this.yaw);
     const rightX = -Math.cos(this.yaw);
     const rightZ = Math.sin(this.yaw);
+    const barrelReach = this.weaponForm === 'pistol' ? 0.58 : this.weaponForm === 'uzi' ? 0.74 : 1.05;
     return {
-      x: this.x + fwdX * 0.92 + rightX * 0.22,
+      x: this.x + fwdX * barrelReach + rightX * 0.22,
       y: this.slideTimer > 0 ? 0.86 : 1.12,
-      z: this.z + fwdZ * 0.92 + rightZ * 0.22
+      z: this.z + fwdZ * barrelReach + rightZ * 0.22
     };
   }
 
