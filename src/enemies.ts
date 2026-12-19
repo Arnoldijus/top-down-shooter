@@ -439,6 +439,7 @@ export interface EnemyUnit {
   bossPauldronMesh: THREE.Mesh | null;
   iceOverlay: THREE.Mesh;
   shadowMesh: THREE.Mesh;
+  shadowCasterMesh: THREE.Mesh;
   armor: ArmorPlates | null;
   bodyMats: THREE.MeshLambertMaterial[];
   baseColors: number[];
@@ -554,6 +555,8 @@ export class EnemyManager {
   private readonly helmetGeo: THREE.CylinderGeometry;
   private readonly iceCrustGeo: THREE.DodecahedronGeometry;
   private readonly shadowGeo: THREE.PlaneGeometry;
+  private readonly shadowCasterGeo: THREE.CylinderGeometry;
+  private readonly shadowCasterMat: THREE.MeshBasicMaterial;
   private readonly flowDirScratch = { x: 0, z: 0 };
   private readonly rusherShoulderGeo: THREE.BoxGeometry;
   private readonly rusherHoodGeo: THREE.CylinderGeometry;
@@ -680,8 +683,10 @@ export class EnemyManager {
     this.shoulderPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.28));
     this.helmetGeo = this.trackGeo(new THREE.CylinderGeometry(0.162, 0.174, 0.18, 8));
     this.iceCrustGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.52, 0));
-    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.46, 0.46));
+    this.shadowGeo = this.trackGeo(new THREE.PlaneGeometry(0.72, 0.72));
     this.shadowGeo.rotateX(-Math.PI * 0.5);
+    this.shadowCasterGeo = this.trackGeo(new THREE.CylinderGeometry(0.18, 0.23, 1.62, 6));
+    this.shadowCasterMat = this.trackMat(new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
     this.laserGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.055, 1));
     this.rusherShoulderGeo = this.trackGeo(new THREE.BoxGeometry(0.6, 0.15, 0.33));
     this.rusherHoodGeo = this.trackGeo(new THREE.CylinderGeometry(0.152, 0.168, 0.21, 8));
@@ -1725,8 +1730,11 @@ export class EnemyManager {
       this.group.add(laserMesh);
     }
 
-    // Only cast shadow from primary torso mesh (Chromebook-safe: ~95% fewer shadow draw calls)
-    chestMesh.castShadow = true;
+    // Grounded full-height invisible shadow caster (feet to head, 1 draw call, zero floating torso gap)
+    const shadowCasterMesh = new THREE.Mesh(this.shadowCasterGeo, this.shadowCasterMat);
+    shadowCasterMesh.position.set(0, 0.81, 0);
+    shadowCasterMesh.castShadow = true;
+    bodyPivot.add(shadowCasterMesh);
     this.group.add(root);
 
     const actLevel = Math.max(1, sp.actIndex ?? 1);
@@ -1966,6 +1974,7 @@ export class EnemyManager {
       bossPauldronMesh,
       iceOverlay,
       shadowMesh,
+      shadowCasterMesh,
       armor,
       bodyMats,
       baseColors,
@@ -2416,7 +2425,8 @@ export class EnemyManager {
     impulse?: { dirX: number; dirZ: number; force: number; twistSign?: number }
   ): void {
     e.alive = false;
-    e.chestMesh.castShadow = false;
+    e.shadowCasterMesh.castShadow = false;
+    e.shadowCasterMesh.visible = false;
     e.finishable = false;
     e.finishableTimer = 0;
     e.executionLocked = false;

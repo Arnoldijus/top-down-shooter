@@ -469,7 +469,7 @@ export class PlayerController {
       sCtx.fillRect(0, 0, 32, 32);
     }
     const shadowTex = new THREE.CanvasTexture(shadowCanvas);
-    const shadowGeo = addGeo(new THREE.PlaneGeometry(0.46, 0.46));
+    const shadowGeo = addGeo(new THREE.PlaneGeometry(0.72, 0.72));
     shadowGeo.rotateX(-Math.PI * 0.5);
     const shadowMat = addMat(
       new THREE.MeshBasicMaterial({
@@ -979,7 +979,13 @@ export class PlayerController {
     this.applyVisualPose(0);
     this.readActiveWeaponAnchors();
     this.applyStudioOverrides();
-    this.chestMesh.castShadow = true;
+    // Grounded full-height invisible shadow caster (feet to head, 1 draw call, zero floating torso gap)
+    const shadowCasterGeo = addGeo(new THREE.CylinderGeometry(0.18, 0.23, 1.62, 6));
+    const shadowCasterMat = addMat(new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    const shadowCasterMesh = new THREE.Mesh(shadowCasterGeo, shadowCasterMat);
+    shadowCasterMesh.position.set(0, 0.81, 0);
+    shadowCasterMesh.castShadow = true;
+    this.root.add(shadowCasterMesh);
   }
 
   private applyStudioOverrides(): void {
