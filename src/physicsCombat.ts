@@ -3,12 +3,12 @@ import { PhysicsWorld, WorldBox } from './physicsWorld';
 
 export type WeaponForm = 'pistol' | 'uzi' | 'rifle';
 export type UpgradeId =
-  | 'mortar'
-  | 'flechette'
+  | 'domino'
+  | 'knockback'
   | 'rail_strike'
   | 'shock_ring'
-  | 'knockback'
-  | 'domino'
+  | 'mortar'
+  | 'flechette'
   | 'pierce'
   | 'shield_break';
 export type WorkshopModId = 'tri_fan' | 'heavy_caliber' | 'shrapnel_core';
@@ -49,13 +49,49 @@ export interface MetaSaveData {
 
 export const UPGRADE_POOL: readonly UpgradeDef[] = [
   {
+    id: 'domino',
+    tag: 'FIZIKA',
+    name: 'DOMINO',
+    stat: '100% IMPULSAS · 5 EILIŲ GRIŪTIS',
+    color: '#e89b4a',
+    maxRank: 4,
+    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><rect x="6" y="16" width="7" height="20" rx="2" fill="#e89b4a" transform="rotate(14 10 26)"/><rect x="17" y="16" width="7" height="20" rx="2" fill="#f2b86a" transform="rotate(24 20 26)"/><rect x="29" y="16" width="7" height="20" rx="2" fill="#ffd99e" transform="rotate(36 33 26)"/></svg>'
+  },
+  {
+    id: 'knockback',
+    tag: 'FIZIKA',
+    name: 'IMPULSAS',
+    stat: 'TĖKŠTI Į SIENĄ PRIEŠAI SPROGSTA',
+    color: '#e6b86a',
+    maxRank: 4,
+    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><path d="M6 24 L30 24 M22 15 L33 24 L22 33" fill="none" stroke="#e6b86a" stroke-width="3" stroke-linecap="round"/><line x1="39" y1="10" x2="39" y2="38" stroke="#8898a8" stroke-width="3.5"/><circle cx="35" cy="24" r="7" fill="none" stroke="#ff8c42" stroke-width="2" stroke-dasharray="3 2"/></svg>'
+  },
+  {
+    id: 'rail_strike',
+    tag: 'ĮGŪDIS',
+    name: 'LINIJINIS SMŪGIS',
+    stat: 'SUVERIA IR NUNEŠA 8M ATGAL',
+    color: '#ffe28a',
+    maxRank: 4,
+    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><line x1="4" y1="24" x2="44" y2="24" stroke="#ffe28a" stroke-width="4.5"/><circle cx="28" cy="24" r="5" fill="#e8564a"/><circle cx="35" cy="24" r="5" fill="#e8564a"/><circle cx="41" cy="24" r="4" fill="#ff9e42"/></svg>'
+  },
+  {
+    id: 'shock_ring',
+    tag: 'ĮGŪDIS',
+    name: 'TVIRTOVĖS ŽIEDAS',
+    stat: 'GRAVITACINIS PRESAS · KLAMPI SMALA',
+    color: '#9f96e8',
+    maxRank: 4,
+    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><circle cx="24" cy="24" r="18" fill="#9f96e8" opacity="0.22"/><circle cx="24" cy="24" r="18" fill="none" stroke="#9f96e8" stroke-width="2" stroke-dasharray="5 3"/><circle cx="24" cy="24" r="5" fill="#fff"/></svg>'
+  },
+  {
     id: 'mortar',
     tag: 'ĮGŪDIS',
     name: 'MINOSVAIDIS',
-    stat: 'ARTILERIJA Į TANKIAUSIĄ MINIĄ',
+    stat: 'IŠMUŠA DUOBĘ · IŠSVAIDO KĖGLIUS',
     color: '#e87d4a',
     maxRank: 4,
-    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><circle cx="24" cy="28" r="14" fill="none" stroke="#e87d4a" stroke-width="2" stroke-dasharray="4 3"/><circle cx="24" cy="28" r="6" fill="#e87d4a" opacity="0.75"/><path d="M24 4 L24 22" stroke="#ffd8a8" stroke-width="2.5"/><path d="M19 16 L24 23 L29 16" fill="none" stroke="#ffd8a8" stroke-width="2"/></svg>'
+    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><circle cx="24" cy="28" r="14" fill="none" stroke="#e87d4a" stroke-width="2" stroke-dasharray="4 3"/><circle cx="24" cy="28" r="6" fill="#e87d4a" opacity="0.8"/><path d="M24 4 L24 22" stroke="#ffd8a8" stroke-width="2.5"/></svg>'
   },
   {
     id: 'flechette',
@@ -65,42 +101,6 @@ export const UPGRADE_POOL: readonly UpgradeDef[] = [
     color: '#8ac6e8',
     maxRank: 4,
     svg: '<svg viewBox="0 0 48 48" width="38" height="38"><circle cx="10" cy="24" r="4" fill="#d6e4f0"/><path d="M16 24 L42 12 M16 24 L44 20 M16 24 L44 28 M16 24 L42 36" stroke="#8ac6e8" stroke-width="2.2" stroke-linecap="round"/></svg>'
-  },
-  {
-    id: 'rail_strike',
-    tag: 'ĮGŪDIS',
-    name: 'LINIJINIS SMŪGIS',
-    stat: 'PRAMUŠA 40 PRIEŠŲ EILĘ',
-    color: '#ffe28a',
-    maxRank: 4,
-    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><line x1="4" y1="24" x2="44" y2="24" stroke="#ffe28a" stroke-width="4"/><circle cx="18" cy="24" r="5" fill="none" stroke="#e8564a" stroke-width="2"/><circle cx="30" cy="24" r="5" fill="none" stroke="#e8564a" stroke-width="2"/><circle cx="40" cy="24" r="4" fill="none" stroke="#e8564a" stroke-width="2"/></svg>'
-  },
-  {
-    id: 'shock_ring',
-    tag: 'ĮGŪDIS',
-    name: 'TVIRTOVĖS ŽIEDAS',
-    stat: 'AUTO 360° STŪMIMO BANGA',
-    color: '#9f96e8',
-    maxRank: 4,
-    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><circle cx="24" cy="24" r="5" fill="#fff"/><circle cx="24" cy="24" r="12" fill="none" stroke="#9f96e8" stroke-width="2"/><circle cx="24" cy="24" r="19" fill="none" stroke="#9f96e8" stroke-width="1.5" stroke-dasharray="5 3"/></svg>'
-  },
-  {
-    id: 'knockback',
-    tag: 'FIZIKA',
-    name: 'IMPULSAS',
-    stat: '+28% ATSTŪMIMAS · +15 HP',
-    color: '#e6b86a',
-    maxRank: 4,
-    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><path d="M8 24 L34 24 M26 14 L38 24 L26 34" fill="none" stroke="#e6b86a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><line x1="42" y1="12" x2="42" y2="36" stroke="#8898a8" stroke-width="3"/></svg>'
-  },
-  {
-    id: 'domino',
-    tag: 'FIZIKA',
-    name: 'DOMINO',
-    stat: '+25 SUSIDŪRIMO ŽALA',
-    color: '#e89b4a',
-    maxRank: 4,
-    svg: '<svg viewBox="0 0 48 48" width="38" height="38"><rect x="8" y="16" width="8" height="20" rx="2" fill="#e89b4a" transform="rotate(14 12 26)"/><rect x="20" y="16" width="8" height="20" rx="2" fill="#f2b86a" transform="rotate(24 24 26)"/><rect x="33" y="16" width="8" height="20" rx="2" fill="#ffd99e" transform="rotate(36 37 26)"/></svg>'
   },
   {
     id: 'pierce',
@@ -196,7 +196,7 @@ function wrapAngle(a: number): number {
 }
 
 // ============================================================================
-// 120 FPS FX POOL (CRISP TRACERS, SPARKS, SHELLS, SHOCK RINGS, MORTAR RINGS)
+// 120 FPS FX POOL
 // ============================================================================
 interface TracerSeg {
   active: boolean;
@@ -236,6 +236,7 @@ interface ShellCasing {
   rotY: number;
   life: number;
   maxLife: number;
+  stamped: boolean;
 }
 
 interface ShockRingFx {
@@ -303,12 +304,12 @@ export class PhysicsFx {
 
     const cGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
     const cMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 320);
+    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 340);
     this.chipMesh.frustumCulled = false;
     this.chipMesh.count = 0;
     this.chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.chipMesh);
-    for (let i = 0; i < 320; i++) {
+    for (let i = 0; i < 340; i++) {
       this.chips.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, size: 1, color: 0xffffff });
     }
 
@@ -320,12 +321,12 @@ export class PhysicsFx {
     this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.shellMesh);
     for (let i = 0; i < 56; i++) {
-      this.shells.push({ active: false, x: 0, y: 1, z: 0, vx: 0, vy: 0, vz: 0, rotY: 0, life: 0, maxLife: 2.2 });
+      this.shells.push({ active: false, x: 0, y: 1, z: 0, vx: 0, vy: 0, vz: 0, rotY: 0, life: 0, maxLife: 0.85, stamped: false });
     }
 
     const rGeo = new THREE.RingGeometry(0.84, 1.0, 32);
     rGeo.rotateX(-Math.PI * 0.5);
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 18; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xe6cfa8,
         transparent: true,
@@ -339,7 +340,6 @@ export class PhysicsFx {
       this.rings.push({ active: false, x: 0, z: 0, maxR: 3, life: 0, maxLife: 0.26, mesh, mat });
     }
 
-    // Clear filling telegraph rings for Mortar shells
     const mOuterGeo = new THREE.RingGeometry(0.93, 1.0, 32);
     mOuterGeo.rotateX(-Math.PI * 0.5);
     const mFillGeo = new THREE.CircleGeometry(0.94, 32);
@@ -497,7 +497,8 @@ export class PhysicsFx {
     slot.vz = ejectZ * spd + (Math.random() - 0.5) * 0.8;
     slot.rotY = Math.random() * Math.PI * 2;
     slot.life = 0;
-    slot.maxLife = 2.2;
+    slot.maxLife = 0.85;
+    slot.stamped = false;
   }
 
   spawnShockRing(x: number, z: number, maxR: number, color = 0xe8d4b0, duration = 0.26): void {
@@ -522,7 +523,11 @@ export class PhysicsFx {
     this.flashTimer = duration;
   }
 
-  update(dt: number, onMortarImpact?: (x: number, z: number, radius: number, damage: number) => void): void {
+  update(
+    dt: number,
+    world?: PhysicsWorld,
+    onMortarImpact?: (x: number, z: number, radius: number, damage: number) => void
+  ): void {
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) this.flashLight.intensity = 0;
@@ -602,12 +607,16 @@ export class PhysicsFx {
     }
     this.prevChips = cc;
 
+    // Bouncing brass shells transfer into the persistent 2,000-slot plaza decal buffer when they settle!
     let sc = 0;
     for (let i = 0; i < this.shells.length; i++) {
       const s = this.shells[i];
       if (!s.active) continue;
       s.life += dt;
       if (s.life >= s.maxLife) {
+        if (!s.stamped && world) {
+          world.stampDecal(s.x, s.z, 0.08, 0.19, s.rotY, 0xc8a458, 0.028);
+        }
         s.active = false;
         continue;
       }
@@ -624,11 +633,10 @@ export class PhysicsFx {
           s.vz *= 0.55;
         }
       }
-      const shrink = s.life > s.maxLife - 0.6 ? Math.max(0.05, (s.maxLife - s.life) / 0.6) : 1;
       this.tmpPos.set(s.x, s.y, s.z);
       this.tmpEuler.set(0, s.rotY, 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.setScalar(shrink);
+      this.tmpScale.setScalar(1);
       this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
       this.shellMesh.setMatrixAt(sc, this.tmpMat);
       sc++;
@@ -657,7 +665,7 @@ export class PhysicsFx {
 }
 
 // ============================================================================
-// SPATIAL-GRID 2D BALLISTICS (WEIGHTY, DISTINCT WEAPON TRACERS)
+// SPATIAL-GRID 2D BALLISTICS (PUSHABLE FUEL CISTERNS + WEIGHTY IMPACT)
 // ============================================================================
 export interface Bullet {
   active: boolean;
@@ -965,7 +973,9 @@ export class BallisticSystem {
         fx.spawnTracer(prevX, 1.08, prevZ, wallHit.x, 1.08, wallHit.z, b.color, b.scaleW);
 
         if (box.material === 'fuel') {
-          const dmgRes = world.damageBox(box, b.damage + 14);
+          // First shot shoves fuel cistern rolling into the crowd & primes 0.62s fuse; second hit detonates!
+          world.pushFuelBox(box, dirX * (9.5 + b.knockback * 0.6), dirZ * (9.5 + b.knockback * 0.6));
+          const dmgRes = world.damageBox(box, b.isOvercharged || b.isHeavy ? 34 : 17);
           fx.spawnChips(wallHit.x, 1.0, wallHit.z, wallHit.nx, wallHit.nz, 9, 0xff8c3c, 6.8, 1.05);
           if (dmgRes.destroyedNow) {
             cbs.onFuelDetonated(box);
@@ -976,7 +986,7 @@ export class BallisticSystem {
           const dot = dirX * wallHit.nx + dirZ * wallHit.nz;
           const rx = dirX - 2 * dot * wallHit.nx;
           const rz = dirZ - 2 * dot * wallHit.nz;
-          fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 6, 0xffe08a, 6.4, 0.95);
+          fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 6, 0xded6c8, 6.4, 0.95);
           if (b.bouncesLeft > 0) {
             b.x = wallHit.x + wallHit.nx * 0.08;
             b.z = wallHit.z + wallHit.nz * 0.08;
@@ -1039,7 +1049,7 @@ export class BallisticSystem {
 }
 
 // ============================================================================
-// FORTRESS PLAYER + AGGRESSIVE DASH-THROUGH OVERCHARGE
+// IRON-WEIGHT PLAYER (PHYSICAL RECOIL + 0.38s BRACE 2.0X + TAR PRESS FIELD)
 // ============================================================================
 export class PhysicsPlayer {
   readonly root = new THREE.Group();
@@ -1054,11 +1064,15 @@ export class PhysicsPlayer {
   private readonly muzzleFlash: THREE.Mesh;
   private readonly braceRing: THREE.Mesh;
   private readonly braceRingMat: THREE.MeshBasicMaterial;
+  private readonly tarFieldMesh: THREE.Mesh;
+  private readonly tarFieldMat: THREE.MeshBasicMaterial;
 
   x = 0;
   z = 0;
   vx = 0;
   vz = 0;
+  recoilVx = 0;
+  recoilVz = 0;
   yaw = 0;
   legYaw = 0;
   hp = 100;
@@ -1066,10 +1080,15 @@ export class PhysicsPlayer {
   autoFire = false;
   weaponForm: WeaponForm = 'pistol';
 
-  brace = 0;
+  // Brace Stance (0.38s standing still -> up to 2.0x caliber & knockback!)
+  stillTime = 0;
+  brace = 0; // 0..100
+  braceMultiplier = 1.0; // 1.0 .. 2.0
   braceShotCounter = 0;
 
-  // Risk-Reward Dash-Through Overcharge!
+  // Hydraulic Inertia / Tverkmė for RMB Crater Blast
+  tverkme = 0; // 0..100, builds from firing & nearby horde pressure
+
   overchargeTimer = 0;
   dashChargedThisSlide = false;
 
@@ -1117,6 +1136,21 @@ export class PhysicsPlayer {
     );
     sh.position.y = 0.03;
     this.root.add(sh);
+
+    // Gravitational Tar Press Ring (visible when TVIRTOVĖS ŽIEDAS upgrade is active!)
+    const tarGeo = new THREE.RingGeometry(0.94, 1.0, 36);
+    tarGeo.rotateX(-Math.PI * 0.5);
+    this.tarFieldMat = new THREE.MeshBasicMaterial({
+      color: 0x9f96e8,
+      transparent: true,
+      opacity: 0.35,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.tarFieldMesh = new THREE.Mesh(tarGeo, this.tarFieldMat);
+    this.tarFieldMesh.position.y = 0.04;
+    this.tarFieldMesh.visible = false;
+    this.root.add(this.tarFieldMesh);
 
     const brGeo = new THREE.RingGeometry(0.76, 0.9, 28);
     brGeo.rotateX(-Math.PI * 0.5);
@@ -1171,7 +1205,6 @@ export class PhysicsPlayer {
     this.gunPivot.position.set(-0.24, 0.38, 0.2);
     this.torso.add(this.gunPivot);
 
-    // 1. PISTOL
     const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.08, 0.28), metalMat);
     pSlide.position.set(0, 0.02, 0.12);
     const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.08), darkMat);
@@ -1179,7 +1212,6 @@ export class PhysicsPlayer {
     pGrip.rotation.x = -0.22;
     this.pistolGroup.add(pSlide, pGrip);
 
-    // 2. UZI
     const uBody = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.42), darkMat);
     uBody.position.set(0, 0.02, 0.18);
     const uBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.18, 6), metalMat);
@@ -1190,7 +1222,6 @@ export class PhysicsPlayer {
     this.uziGroup.add(uBody, uBarrel, uMag);
     this.uziGroup.visible = false;
 
-    // 3. LARGE RIFLE
     const rStock = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.12, 0.26), darkMat);
     rStock.position.set(0, 0.0, -0.14);
     const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.12, 0.62), darkMat);
@@ -1226,13 +1257,18 @@ export class PhysicsPlayer {
     this.z = 0;
     this.vx = 0;
     this.vz = 0;
+    this.recoilVx = 0;
+    this.recoilVz = 0;
     this.yaw = 0;
     this.legYaw = 0;
     this.maxHp = 100 + meta.unlocks.baseHp * 20;
     this.hp = this.maxHp;
     this.setWeaponForm(meta.selectedWeapon);
+    this.stillTime = 0;
     this.brace = 0;
+    this.braceMultiplier = 1.0;
     this.braceShotCounter = 0;
+    this.tverkme = 0;
     this.overchargeTimer = 0;
     this.dashChargedThisSlide = false;
     this.metaVelocityRank = meta.unlocks.baseVelocity;
@@ -1252,11 +1288,33 @@ export class PhysicsPlayer {
     this.recoilKick = 0;
     this.upgrades = {};
     this.workshopMods.clear();
+    this.tarFieldMesh.visible = false;
     this.root.position.set(0, 0, 0);
+  }
+
+  /**
+   * Physical weapon recoil push: shooting forward slows you; shooting backward boosts retreat/slide!
+   */
+  applyWeaponRecoil(dirX: number, dirZ: number, force: number): void {
+    // Braced stance absorbs most recoil; moving/sliding transfers recoil directly into velocity!
+    const absorb = this.stillTime >= 0.35 ? 0.2 : 1.0;
+    this.recoilVx -= dirX * force * absorb;
+    this.recoilVz -= dirZ * force * absorb;
+    const maxR = 4.6;
+    const len = Math.hypot(this.recoilVx, this.recoilVz);
+    if (len > maxR) {
+      this.recoilVx = (this.recoilVx / len) * maxR;
+      this.recoilVz = (this.recoilVz / len) * maxR;
+    }
   }
 
   getRank(id: UpgradeId): number {
     return this.upgrades[id] ?? 0;
+  }
+
+  getTarRadius(): number {
+    const r = this.getRank('shock_ring');
+    return r > 0 ? 4.8 + r * 0.95 : 0;
   }
 
   hasWorkshop(id: WorkshopModId): boolean {
@@ -1269,10 +1327,7 @@ export class PhysicsPlayer {
     const prev = this.upgrades[id] ?? 0;
     const next = Math.min(def.maxRank, prev + 1);
     this.upgrades[id] = next;
-    if (id === 'knockback' && next > prev) {
-      this.maxHp += 15;
-      this.hp = Math.min(this.maxHp, this.hp + 15);
-    } else if (id === 'shield_break' && next > prev) {
+    if (id === 'shield_break' && next > prev) {
       this.maxHp += 20;
       this.hp = Math.min(this.maxHp, this.hp + 20);
     }
@@ -1282,6 +1337,7 @@ export class PhysicsPlayer {
   triggerOvercharge(fx: PhysicsFx): void {
     this.overchargeTimer = 2.4;
     this.dashChargedThisSlide = true;
+    this.tverkme = Math.min(100, this.tverkme + 35);
     fx.spawnShockRing(this.x, this.z, 2.5, 0xffae3d, 0.22);
     fx.spawnChips(this.x, 1.0, this.z, Math.sin(this.yaw), Math.cos(this.yaw), 10, 0xffc857, 7.2, 1.0);
   }
@@ -1300,7 +1356,9 @@ export class PhysicsPlayer {
     this.slideIframe = 0.30;
     this.slideCooldown = 0.82;
     this.dashChargedThisSlide = false;
-    this.brace = Math.max(0, this.brace - 45);
+    this.stillTime = 0;
+    this.brace = 0;
+    this.braceMultiplier = 1.0;
     fx.spawnChips(this.x, 0.14, this.z, -this.slideDirX, -this.slideDirZ, 6, 0xb8c4d0, 4.8, 0.9);
     return true;
   }
@@ -1321,6 +1379,10 @@ export class PhysicsPlayer {
     this.muzzleTimer = Math.max(0, this.muzzleTimer - dt);
     this.recoilKick *= Math.max(0, 1 - dt * 15);
 
+    const rDrag = Math.max(0, 1 - dt * 8.5);
+    this.recoilVx *= rDrag;
+    this.recoilVz *= rDrag;
+
     const toAimX = aimX - this.x;
     const toAimZ = aimZ - this.z;
     if (toAimX * toAimX + toAimZ * toAimZ > 0.04) {
@@ -1330,25 +1392,25 @@ export class PhysicsPlayer {
 
     const prevX = this.x;
     const prevZ = this.z;
+    const inLen = Math.hypot(moveX, moveZ);
 
     if (this.slideTimer > 0) {
       this.slideTimer = Math.max(0, this.slideTimer - dt);
       const frac = this.slideTimer / 0.27;
       const spd = 9.4 + frac * 11.2;
-      this.vx = this.slideDirX * spd;
-      this.vz = this.slideDirZ * spd;
+      this.vx = this.slideDirX * spd + this.recoilVx * 0.65;
+      this.vz = this.slideDirZ * spd + this.recoilVz * 0.65;
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
       this.x = this.moveOut.x;
       this.z = this.moveOut.z;
       this.legYaw = Math.atan2(this.slideDirX, this.slideDirZ);
     } else {
-      const inLen = Math.hypot(moveX, moveZ);
       const nx = inLen > 0.01 ? moveX / inLen : 0;
       const nz = inLen > 0.01 ? moveZ / inLen : 0;
       const formSpdMul = this.weaponForm === 'uzi' ? 1.07 : this.weaponForm === 'rifle' ? 0.96 : 1.02;
       const spd = 6.5 * formSpdMul * (this.overchargeTimer > 0 ? 1.12 : 1.0);
-      this.vx += (nx * spd - this.vx) * Math.min(1, dt * 22);
-      this.vz += (nz * spd - this.vz) * Math.min(1, dt * 22);
+      this.vx += (nx * spd + this.recoilVx - this.vx) * Math.min(1, dt * 20);
+      this.vz += (nz * spd + this.recoilVz - this.vz) * Math.min(1, dt * 20);
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
       this.x = this.moveOut.x;
       this.z = this.moveOut.z;
@@ -1363,25 +1425,42 @@ export class PhysicsPlayer {
       }
     }
 
-    const speed = Math.hypot(this.vx, this.vz);
-    if (this.slideTimer <= 0 && speed < 1.3) {
-      this.brace = Math.min(100, this.brace + 48 * dt);
+    // Brace Stance: holding still for 0.38s locks boots into cobblestones (up to 2.0x caliber & knockback!)
+    if (this.slideTimer <= 0 && inLen < 0.05) {
+      this.stillTime = Math.min(0.85, this.stillTime + dt);
+      if (this.stillTime >= 0.35) {
+        this.brace = Math.min(100, ((this.stillTime - 0.35) / 0.45) * 100);
+      } else {
+        this.brace = Math.min(25, (this.stillTime / 0.35) * 25);
+      }
     } else {
-      this.brace = Math.max(0, this.brace - 48 * dt);
+      this.stillTime = 0;
+      this.brace = Math.max(0, this.brace - 140 * dt);
+    }
+    this.braceMultiplier = 1.0 + (this.brace / 100) * 1.0; // 1.0x .. 2.0x!
+
+    // Visual Tar Press field ring if unlocked
+    const tarR = this.getTarRadius();
+    if (tarR > 0) {
+      this.tarFieldMesh.visible = true;
+      this.tarFieldMesh.scale.setScalar(tarR);
+      this.tarFieldMat.opacity = 0.28 + Math.sin(performance.now() * 0.005) * 0.08;
+    } else {
+      this.tarFieldMesh.visible = false;
     }
 
-    // Ring shows either bright fiery Overcharge OR Fortress Brace!
     if (this.overchargeTimer > 0) {
-      this.braceRingMat.opacity = 0.82;
+      this.braceRingMat.opacity = 0.85;
       this.braceRingMat.color.setHex(0xff9e3d);
       this.braceRing.scale.setScalar(1.08 + Math.sin(performance.now() * 0.02) * 0.08);
     } else {
       const braceFrac = this.brace / 100;
-      this.braceRingMat.opacity = braceFrac > 0.12 ? braceFrac * 0.65 : 0;
-      this.braceRingMat.color.setHex(braceFrac >= 0.85 ? 0xffe28a : 0x8ac6e8);
-      this.braceRing.scale.setScalar(1.18 - braceFrac * 0.28);
+      this.braceRingMat.opacity = braceFrac > 0.15 ? braceFrac * 0.72 : 0;
+      this.braceRingMat.color.setHex(braceFrac >= 0.8 ? 0xffe28a : 0x8ac6e8);
+      this.braceRing.scale.setScalar(1.22 - braceFrac * 0.34);
     }
 
+    const speed = Math.hypot(this.vx, this.vz);
     const isSliding = this.slideTimer > 0;
     const swing = !isSliding && speed > 0.2 ? Math.sin(this.walkPhase) * 0.56 : 0;
     this.leftLeg.rotation.x = isSliding ? -0.9 : swing;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export type MaterialKind = 'steel' | 'concrete' | 'glass' | 'fuel';
 export type PoiKind = 'workshop' | 'terminal' | 'boss_beacon';
+export type PropKind = 'bench' | 'lamp';
 
 export interface WorldBox {
   id: number;
@@ -17,7 +18,31 @@ export interface WorldBox {
   stage: number; // 0 intact, 1 cracked, 2 critical, 3 destroyed
   destroyed: boolean;
   temporary: boolean;
+  // Pushable / Rolling Fuel Cistern & Bulldozed Boss Monolith physics
+  pushable: boolean;
+  vx: number;
+  vz: number;
+  fuseTimer: number; // > 0 when primed to explode
+  rolling: boolean;
+  isBossMonolith: boolean;
   mesh: THREE.Mesh;
+}
+
+export interface WorldProp {
+  id: number;
+  chunkKey: string;
+  kind: PropKind;
+  x: number;
+  z: number;
+  rotY: number;
+  hp: number;
+  destroyed: boolean;
+  // Fallen electric streetlamp state
+  fallen: boolean;
+  sparkTimer: number;
+  sparkTick: number;
+  group: THREE.Group;
+  poolMesh: THREE.Mesh | null;
 }
 
 export interface WorldPoi {
@@ -41,6 +66,7 @@ interface WorldChunk {
   key: string;
   group: THREE.Group;
   boxes: WorldBox[];
+  props: WorldProp[];
   poi: WorldPoi | null;
 }
 
@@ -54,7 +80,8 @@ export interface RayHitResult {
 }
 
 export const CHUNK_SIZE = 32;
-const ACTIVE_RADIUS = 2; // 5x5 chunks = 160x160m
+const ACTIVE_RADIUS = 2;
+const MAX_DECALS = 2000;
 
 function hash2D(cx: number, cz: number, seed: number): number {
   let h = (cx * 374761393 + cz * 668265263 + seed * 1442695041) | 0;
@@ -73,9 +100,6 @@ function makeRng(cx: number, cz: number, seed: number): () => number {
   };
 }
 
-/**
- * Smooth, warm matte limestone/granite Vilnius plaza paving (zero noisy checkerboard shimmer!)
- */
 function createVilniusPlazaTexture(): THREE.CanvasTexture {
   const size = 256;
   const c = document.createElement('canvas');
@@ -83,11 +107,9 @@ function createVilniusPlazaTexture(): THREE.CanvasTexture {
   c.height = size;
   const ctx = c.getContext('2d')!;
 
-  // Warm muted slate-limestone base
   ctx.fillStyle = '#383a3e';
   ctx.fillRect(0, 0, size, size);
 
-  // Large smooth granite slabs (4x4 per tile -> zero moire / camera shimmer)
   const tiles = 4;
   const step = size / tiles;
   for (let y = 0; y < tiles; y++) {
@@ -101,7 +123,6 @@ function createVilniusPlazaTexture(): THREE.CanvasTexture {
     }
   }
 
-  // Subtle decorative stone inlay band
   ctx.strokeStyle = 'rgba(215, 205, 190, 0.08)';
   ctx.lineWidth = 2;
   ctx.strokeRect(2, 2, size - 4, size - 4);
@@ -123,7 +144,6 @@ function createFuelBarrelTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#c8342a';
   ctx.fillRect(0, 0, 64, 64);
-  // High-visibility hazard band in the middle
   ctx.fillStyle = '#f2c14e';
   ctx.fillRect(0, 24, 64, 16);
   ctx.fillStyle = '#1b1d20';
@@ -161,21 +181,35 @@ export class PhysicsWorld {
   readonly group = new THREE.Group();
   private readonly chunks = new Map<string, WorldChunk>();
   private readonly usedPois = new Set<string>();
-  private readonly tempBoxes: WorldBox[] = [];
+  readonly tempBoxes: WorldBox[] = [];
+  readonly dynamicFuelBoxes: WorldBox[] = [];
   private nextBoxId = 1;
+  private nextPropId = 1;
   private seed: number;
   private lastCx = 999999;
   private lastCz = 999999;
   private worldRichness = 0;
   private extraFuel = false;
 
-  // Boss Arena Light Barrier (locks perimeter at 00:00 climax!)
+  // Boss Arena Light Barrier
   arenaLocked = false;
   arenaCenterX = 0;
   arenaCenterZ = 0;
   arenaRadius = 26;
   private readonly arenaBarrierGroup = new THREE.Group();
   private readonly arenaBarrierMat: THREE.MeshBasicMaterial;
+
+  // 2,000-slot Persistent Ground Decal Ring Buffer (shells, craters, scorch, wood splinters, blood)
+  private readonly decalMesh: THREE.InstancedMesh;
+  private decalCursor = 0;
+  private decalCount = 0;
+  private decalDirty = false;
+  private readonly tmpMat = new THREE.Matrix4();
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpColor = new THREE.Color();
 
   // Shared geometries & materials
   private readonly groundGeo: THREE.PlaneGeometry;
@@ -198,7 +232,7 @@ export class PhysicsWorld {
 
   private readonly steelMat = new THREE.MeshLambertMaterial({ color: 0x627384, flatShading: true });
   private readonly steelTempMat = new THREE.MeshLambertMaterial({
-    color: 0x8299b0,
+    color: 0x7c8e9e,
     emissive: 0x263c52,
     flatShading: true
   });
@@ -248,7 +282,15 @@ export class PhysicsWorld {
       blending: THREE.AdditiveBlending
     });
 
-    // Boss Arena perimeter light barrier
+    // 2,000-slot Persistent Ground Decals Ring Buffer (1 single draw call!)
+    const decGeo = new THREE.BoxGeometry(1, 0.04, 1);
+    const decMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.decalMesh = new THREE.InstancedMesh(decGeo, decMat, MAX_DECALS);
+    this.decalMesh.frustumCulled = false;
+    this.decalMesh.count = 0;
+    this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.decalMesh);
+
     const bRingGeo = new THREE.RingGeometry(0.97, 1.0, 48);
     bRingGeo.rotateX(-Math.PI * 0.5);
     const bWallGeo = new THREE.CylinderGeometry(1.0, 1.0, 2.2, 48, 1, true);
@@ -271,6 +313,51 @@ export class PhysicsWorld {
     this.group.add(this.arenaBarrierGroup);
   }
 
+  /**
+   * Stamps a persistent mark onto the plaza (brass shells, wood debris, craters, scorch marks, blood)
+   */
+  stampDecal(
+    x: number,
+    z: number,
+    scaleX: number,
+    scaleZ: number,
+    rotY: number,
+    colorHex: number,
+    yOff = 0.025
+  ): void {
+    const idx = this.decalCursor;
+    this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
+    if (this.decalCount < MAX_DECALS) this.decalCount++;
+
+    this.tmpPos.set(x, yOff, z);
+    this.tmpEuler.set(0, rotY, 0);
+    this.tmpQuat.setFromEuler(this.tmpEuler);
+    this.tmpScale.set(scaleX, 1, scaleZ);
+    this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+    this.decalMesh.setMatrixAt(idx, this.tmpMat);
+    this.decalMesh.setColorAt(idx, this.tmpColor.setHex(colorHex));
+    this.decalDirty = true;
+  }
+
+  stampCrater(x: number, z: number, radius: number, darkHex = 0x16171a, crackHex = 0x2c2b28): void {
+    // Central scorch/crater core
+    this.stampDecal(x, z, radius * 1.15, radius * 1.15, Math.random() * 3.14, darkHex, 0.02);
+    // 5 radiating stone crack/debris streaks
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + Math.random() * 0.4;
+      const dist = radius * (0.45 + Math.random() * 0.35);
+      this.stampDecal(
+        x + Math.sin(a) * dist,
+        z + Math.cos(a) * dist,
+        0.22 + Math.random() * 0.16,
+        radius * 0.65,
+        a,
+        crackHex,
+        0.026
+      );
+    }
+  }
+
   reset(newSeed: number, worldRichness = 0, extraFuel = false): void {
     this.seed = newSeed;
     this.worldRichness = worldRichness;
@@ -278,6 +365,11 @@ export class PhysicsWorld {
     this.usedPois.clear();
     this.clearTemporaryWalls();
     this.unlockArena();
+    this.dynamicFuelBoxes.length = 0;
+    this.decalCursor = 0;
+    this.decalCount = 0;
+    this.decalMesh.count = 0;
+    this.decalDirty = true;
     for (const ch of this.chunks.values()) {
       this.group.remove(ch.group);
     }
@@ -301,7 +393,16 @@ export class PhysicsWorld {
     this.arenaBarrierGroup.visible = false;
   }
 
-  spawnTemporarySteelWall(x: number, z: number, halfW: number, halfD: number, height = 2.6): WorldBox {
+  spawnTemporarySteelWall(
+    x: number,
+    z: number,
+    halfW: number,
+    halfD: number,
+    height = 2.6,
+    isBossMonolith = false,
+    vx = 0,
+    vz = 0
+  ): WorldBox {
     const mesh = new THREE.Mesh(this.unitBoxGeo, this.steelTempMat);
     mesh.scale.set(halfW * 2, height, halfD * 2);
     mesh.position.set(x, height * 0.5, z);
@@ -322,6 +423,12 @@ export class PhysicsWorld {
       stage: 0,
       destroyed: false,
       temporary: true,
+      pushable: false,
+      vx,
+      vz,
+      fuseTimer: 0,
+      rolling: false,
+      isBossMonolith,
       mesh
     };
     this.tempBoxes.push(box);
@@ -338,7 +445,26 @@ export class PhysicsWorld {
     return removed;
   }
 
-  update(dt: number, playerX: number, playerZ: number): void {
+  /**
+   * Shoves a fuel cistern so it rolls into the horde and primes its 0.6s pressure-bomb fuse!
+   */
+  pushFuelBox(box: WorldBox, impVx: number, impVz: number): void {
+    if (box.destroyed || box.material !== 'fuel') return;
+    box.vx += impVx;
+    box.vz += impVz;
+    box.rolling = true;
+    if (box.fuseTimer <= 0) box.fuseTimer = 0.62;
+  }
+
+  update(
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    cbs?: {
+      onFuelDetonate?: (box: WorldBox) => void;
+      onLampZap?: (x: number, z: number, radius: number) => void;
+    }
+  ): void {
     const cx = Math.floor((playerX + CHUNK_SIZE * 0.5) / CHUNK_SIZE);
     const cz = Math.floor((playerZ + CHUNK_SIZE * 0.5) / CHUNK_SIZE);
 
@@ -365,34 +491,195 @@ export class PhysicsWorld {
           this.chunks.delete(key);
         }
       }
+      // Refresh dynamic fuel list from active chunks
+      this.dynamicFuelBoxes.length = 0;
+      for (const ch of this.chunks.values()) {
+        for (const b of ch.boxes) {
+          if (b.material === 'fuel' && !b.destroyed) this.dynamicFuelBoxes.push(b);
+        }
+      }
+    }
+
+    // Update rolling pushable Fuel Cisterns
+    for (let i = this.dynamicFuelBoxes.length - 1; i >= 0; i--) {
+      const b = this.dynamicFuelBoxes[i];
+      if (b.destroyed) {
+        this.dynamicFuelBoxes.splice(i, 1);
+        continue;
+      }
+      if (!b.rolling && b.fuseTimer <= 0) continue;
+
+      const spd = Math.hypot(b.vx, b.vz);
+      if (spd > 0.25) {
+        const nx = b.x + b.vx * dt;
+        const nz = b.z + b.vz * dt;
+        // Check static wall collision
+        const hitWall = this.isPointBlockedExcept(nx, nz, 0.85, b.id);
+        if (hitWall) {
+          b.vx = 0;
+          b.vz = 0;
+          b.fuseTimer = 0.01; // Detonate immediately on wall slam!
+        } else {
+          const dx = nx - b.x;
+          const dz = nz - b.z;
+          b.x = nx;
+          b.z = nz;
+          b.mesh.position.x += dx;
+          b.mesh.position.z += dz;
+          b.mesh.rotation.x += dz * 0.9;
+          b.mesh.rotation.z -= dx * 0.9;
+        }
+        const drag = Math.max(0, 1 - dt * 2.2);
+        b.vx *= drag;
+        b.vz *= drag;
+      }
+
+      if (b.fuseTimer > 0) {
+        b.fuseTimer -= dt;
+        // Rapid warning pulse before detonation
+        const s = 1 + Math.sin(performance.now() * 0.045) * 0.1;
+        b.mesh.scale.set(b.halfW * 2 * s, b.height * s, b.halfD * 2 * s);
+        if (b.fuseTimer <= 0) {
+          const res = this.damageBox(b, 999);
+          if (res.destroyedNow) cbs?.onFuelDetonate?.(b);
+        }
+      }
+    }
+
+    // Update Boss Phase-2 Bulldozed Moving Monoliths!
+    for (let i = 0; i < this.tempBoxes.length; i++) {
+      const b = this.tempBoxes[i];
+      if (b.destroyed || !b.isBossMonolith) continue;
+      b.x += b.vx * dt;
+      b.z += b.vz * dt;
+      b.mesh.position.set(b.x, b.height * 0.5, b.z);
+    }
+
+    // Update Fallen Electrified Streetlamps
+    for (const ch of this.chunks.values()) {
+      for (let i = 0; i < ch.props.length; i++) {
+        const pr = ch.props[i];
+        if (!pr.fallen || pr.sparkTimer <= 0) continue;
+        pr.sparkTimer -= dt;
+        pr.sparkTick += dt;
+        if (pr.sparkTick >= 0.32) {
+          pr.sparkTick = 0;
+          cbs?.onLampZap?.(pr.x, pr.z, 3.8);
+        }
+        if (pr.sparkTimer <= 0 && pr.poolMesh) {
+          pr.poolMesh.visible = false;
+        }
+      }
+      const p = ch.poi;
+      if (p && !p.used) {
+        p.phase += dt * 2.5;
+        p.coreMesh.rotation.y += dt * 1.8;
+        p.coreMesh.position.y = 2.75 + Math.sin(p.phase) * 0.14;
+        p.light.intensity = 1.65 + Math.sin(p.phase * 1.5) * 0.35;
+      }
     }
 
     if (this.arenaLocked) {
-      const pulse = 0.22 + 0.1 * Math.sin(performance.now() * 0.004);
-      this.arenaBarrierMat.opacity = pulse;
+      this.arenaBarrierMat.opacity = 0.22 + 0.1 * Math.sin(performance.now() * 0.004);
     }
 
-    for (const ch of this.chunks.values()) {
-      const p = ch.poi;
-      if (!p || p.used) continue;
-      p.phase += dt * 2.5;
-      p.coreMesh.rotation.y += dt * 1.8;
-      p.coreMesh.position.y = 2.75 + Math.sin(p.phase) * 0.14;
-      p.light.intensity = 1.65 + Math.sin(p.phase * 1.5) * 0.35;
+    if (this.decalDirty) {
+      this.decalDirty = false;
+      this.decalMesh.count = this.decalCount;
+      this.decalMesh.instanceMatrix.needsUpdate = true;
+      if (this.decalMesh.instanceColor) this.decalMesh.instanceColor.needsUpdate = true;
     }
   }
 
-  private addStreetLamp(group: THREE.Group, lx: number, lz: number): void {
+  /**
+   * Smashes benches into splinters and topples streetlamps into electrified ground hazards!
+   */
+  damagePropsInArea(
+    cx: number,
+    cz: number,
+    radius: number,
+    dirX: number,
+    dirZ: number,
+    onPropHit?: (prop: WorldProp) => void
+  ): void {
+    const rSq = radius * radius;
+    const minCx = Math.floor((cx - radius + CHUNK_SIZE * 0.5) / CHUNK_SIZE) - 1;
+    const maxCx = Math.floor((cx + radius + CHUNK_SIZE * 0.5) / CHUNK_SIZE) + 1;
+    const minCz = Math.floor((cz - radius + CHUNK_SIZE * 0.5) / CHUNK_SIZE) - 1;
+    const maxCz = Math.floor((cz + radius + CHUNK_SIZE * 0.5) / CHUNK_SIZE) + 1;
+
+    for (let czI = minCz; czI <= maxCz; czI++) {
+      for (let cxI = minCx; cxI <= maxCx; cxI++) {
+        const ch = this.chunks.get(`${cxI},${czI}`);
+        if (!ch) continue;
+        for (let i = 0; i < ch.props.length; i++) {
+          const pr = ch.props[i];
+          if (pr.destroyed || pr.fallen) continue;
+          const dx = pr.x - cx;
+          const dz = pr.z - cz;
+          if (dx * dx + dz * dz > rSq) continue;
+
+          if (pr.kind === 'bench') {
+            pr.destroyed = true;
+            pr.group.visible = false;
+            // Stamp scattered wooden bench splinters on the cobblestones
+            for (let k = 0; k < 5; k++) {
+              this.stampDecal(
+                pr.x + (Math.random() - 0.5) * 2.2,
+                pr.z + (Math.random() - 0.5) * 2.2,
+                0.16,
+                0.75 + Math.random() * 0.4,
+                Math.random() * 3.14,
+                0x6b4c34,
+                0.03
+              );
+            }
+            onPropHit?.(pr);
+          } else {
+            // Streetlamp topples onto the ground and sparks for 5.5 seconds!
+            pr.fallen = true;
+            pr.sparkTimer = 5.5;
+            pr.sparkTick = 0.3;
+            pr.group.rotation.y = Math.atan2(dirX, dirZ);
+            pr.group.rotation.x = Math.PI * 0.46;
+            pr.group.position.y = 0.16;
+            onPropHit?.(pr);
+          }
+        }
+      }
+    }
+  }
+
+  private addStreetLamp(group: THREE.Group, props: WorldProp[], key: string, ox: number, oz: number, lx: number, lz: number): void {
+    const lg = new THREE.Group();
+    lg.position.set(lx, 0, lz);
     const post = new THREE.Mesh(this.lampPostGeo, this.ironMat);
-    post.position.set(lx, 2.2, lz);
+    post.position.y = 2.2;
     const head = new THREE.Mesh(this.lampHeadGeo, this.lampGlowMat);
-    head.position.set(lx, 4.45, lz);
+    head.position.y = 4.45;
     const pool = new THREE.Mesh(this.lampPoolGeo, this.lampPoolMat);
     pool.position.set(lx, 0.03, lz);
-    group.add(post, head, pool);
+    lg.add(post, head);
+    group.add(lg, pool);
+
+    props.push({
+      id: this.nextPropId++,
+      chunkKey: key,
+      kind: 'lamp',
+      x: ox + lx,
+      z: oz + lz,
+      rotY: 0,
+      hp: 30,
+      destroyed: false,
+      fallen: false,
+      sparkTimer: 0,
+      sparkTick: 0,
+      group: lg,
+      poolMesh: pool
+    });
   }
 
-  private addBench(group: THREE.Group, lx: number, lz: number, rotY = 0): void {
+  private addBench(group: THREE.Group, props: WorldProp[], key: string, ox: number, oz: number, lx: number, lz: number, rotY = 0): void {
     const bg = new THREE.Group();
     bg.position.set(lx, 0, lz);
     bg.rotation.y = rotY;
@@ -404,20 +691,31 @@ export class PhysicsWorld {
     l2.position.set(0.85, 0.24, 0);
     bg.add(seat, l1, l2);
     group.add(bg);
+
+    props.push({
+      id: this.nextPropId++,
+      chunkKey: key,
+      kind: 'bench',
+      x: ox + lx,
+      z: oz + lz,
+      rotY,
+      hp: 20,
+      destroyed: false,
+      fallen: false,
+      sparkTimer: 0,
+      sparkTick: 0,
+      group: bg,
+      poolMesh: null
+    });
   }
 
-  /**
-   * Iconic Vilnius Town Hall (Rotušė) Northern Colonnade: 6 Doric columns forming tactical kite corridors!
-   */
   private buildTownHallPortico(group: THREE.Group, boxes: WorldBox[], key: string, ox: number, oz: number): void {
-    // Raised stone plinth steps along north edge (visual)
     const steps = new THREE.Mesh(this.unitBoxGeo, this.creamStoneMat);
     steps.scale.set(22, 0.32, 5.2);
     steps.position.set(0, 0.16, -12.8);
     steps.receiveShadow = true;
     group.add(steps);
 
-    // Pediment architrave high overhead (never blocks camera, frames the Rotušė silhouette!)
     const entablature = new THREE.Mesh(this.unitBoxGeo, this.creamStoneMat);
     entablature.scale.set(21.5, 0.9, 1.8);
     entablature.position.set(0, 5.7, -11.2);
@@ -428,7 +726,6 @@ export class PhysicsWorld {
     roof.position.set(0, 6.3, -12.6);
     group.add(roof);
 
-    // 6 Doric Columns spaced 3.6m apart -> ideal narrow corridors to pull hordes through!
     const colXs = [-9.0, -5.4, -1.8, 1.8, 5.4, 9.0];
     for (const cx of colXs) {
       const colMesh = new THREE.Mesh(this.columnGeo, this.creamStoneMat);
@@ -447,12 +744,18 @@ export class PhysicsWorld {
         halfW: 0.72,
         halfD: 0.72,
         height: 5.2,
-        material: 'steel', // Columns are solid indestructible ricochet pillars!
+        material: 'steel',
         hp: 9999,
         maxHp: 9999,
         stage: 0,
         destroyed: false,
         temporary: false,
+        pushable: false,
+        vx: 0,
+        vz: 0,
+        fuseTimer: 0,
+        rolling: false,
+        isBossMonolith: false,
         mesh: colMesh
       });
     }
@@ -470,22 +773,20 @@ export class PhysicsWorld {
     group.add(ground);
 
     const boxes: WorldBox[] = [];
+    const props: WorldProp[] = [];
     let poi: WorldPoi | null = null;
     const dist = Math.hypot(cx, cz);
 
     if (cx === 0 && cz === 0) {
-      // VILNIUS TOWN HALL SQUARE (ROTUŠĖS AIKŠTĖ)
       this.buildTownHallPortico(group, boxes, key, ox, oz);
 
-      // Warm plaza streetlamps & benches framing the open square
-      this.addStreetLamp(group, -11.5, -5.5);
-      this.addStreetLamp(group, 11.5, -5.5);
-      this.addStreetLamp(group, -11.5, 8.5);
-      this.addStreetLamp(group, 11.5, 8.5);
-      this.addBench(group, -11.5, 1.5, Math.PI * 0.5);
-      this.addBench(group, 11.5, 1.5, -Math.PI * 0.5);
+      this.addStreetLamp(group, props, key, ox, oz, -11.5, -5.5);
+      this.addStreetLamp(group, props, key, ox, oz, 11.5, -5.5);
+      this.addStreetLamp(group, props, key, ox, oz, -11.5, 8.5);
+      this.addStreetLamp(group, props, key, ox, oz, 11.5, 8.5);
+      this.addBench(group, props, key, ox, oz, -11.5, 1.5, Math.PI * 0.5);
+      this.addBench(group, props, key, ox, oz, 11.5, 1.5, -Math.PI * 0.5);
 
-      // Tactical explosive fuel cisterns & destructible stone planters
       this.addBox(group, boxes, key, ox, oz, -6.5, 2.5, 0.85, 0.85, 1.55, 'fuel');
       this.addBox(group, boxes, key, ox, oz, 6.5, 2.5, 0.85, 0.85, 1.55, 'fuel');
       this.addBox(group, boxes, key, ox, oz, 0, -5.8, 0.85, 0.85, 1.55, 'fuel');
@@ -502,14 +803,13 @@ export class PhysicsWorld {
         poi = this.addPoi(group, key, kind, ox, oz, px, pz, this.usedPois.has(key));
       }
 
-      // Warm streetlamps in every chunk for atmosphere & silhouette readability
-      this.addStreetLamp(group, -9.5, -9.5);
-      this.addStreetLamp(group, 9.5, 9.5);
-      if (rng() < 0.6) this.addBench(group, -10.5, 0, Math.PI * 0.5);
+      this.addStreetLamp(group, props, key, ox, oz, -9.5, -9.5);
+      this.addStreetLamp(group, props, key, ox, oz, 9.5, 9.5);
+      if (rng() < 0.65) this.addBench(group, props, key, ox, oz, -10.5, 0, Math.PI * 0.5);
+      if (rng() < 0.45) this.addBench(group, props, key, ox, oz, 10.5, 0, -Math.PI * 0.5);
 
       const archRoll = rng();
       if (archRoll < 0.34) {
-        // Old Town Colonnade Corridor (great for pulling hordes & ricochets!)
         const horiz = rng() < 0.5;
         if (horiz) {
           this.addBox(group, boxes, key, ox, oz, 0, -5.6, 5.2, 0.85, 2.8, 'steel');
@@ -521,7 +821,6 @@ export class PhysicsWorld {
           if (!poi) this.addBox(group, boxes, key, ox, oz, 0, 0, 3.2, 0.22, 2.3, 'glass');
         }
       } else if (archRoll < 0.68) {
-        // Stone Courtyard (destructible concrete cover)
         const count = 3 + Math.floor(rng() * 2);
         for (let i = 0; i < count; i++) {
           const lx = (rng() - 0.5) * 20;
@@ -543,13 +842,11 @@ export class PhysicsWorld {
           );
         }
       } else {
-        // Open Old Town Intersection with Glass Bus Shelter
         this.addBox(group, boxes, key, ox, oz, -4.5, -5.0, 0.72, 0.72, 3.0, 'steel');
         this.addBox(group, boxes, key, ox, oz, 4.5, -5.0, 0.72, 0.72, 3.0, 'steel');
         this.addBox(group, boxes, key, ox, oz, 0, -5.0, 3.5, 0.2, 2.5, 'glass');
       }
 
-      // Explosive red Fuel Cisterns (more if unlocked in meta shop!)
       const fuelCount = (this.extraFuel ? 2 : 1) + (rng() < 0.55 ? 1 : 0);
       for (let f = 0; f < fuelCount; f++) {
         const fx = (rng() - 0.5) * 20;
@@ -559,7 +856,7 @@ export class PhysicsWorld {
       }
     }
 
-    return { cx, cz, key, group, boxes, poi };
+    return { cx, cz, key, group, boxes, props, poi };
   }
 
   private addBox(
@@ -600,7 +897,7 @@ export class PhysicsWorld {
     mesh.receiveShadow = true;
     group.add(mesh);
 
-    const maxHp = material === 'steel' ? 9999 : material === 'concrete' ? 95 : material === 'fuel' ? 16 : 14;
+    const maxHp = material === 'steel' ? 9999 : material === 'concrete' ? 95 : material === 'fuel' ? 32 : 14;
     boxes.push({
       id: this.nextBoxId++,
       chunkKey,
@@ -615,6 +912,12 @@ export class PhysicsWorld {
       stage: 0,
       destroyed: false,
       temporary: false,
+      pushable: material === 'fuel',
+      vx: 0,
+      vz: 0,
+      fuseTimer: 0,
+      rolling: false,
+      isBossMonolith: false,
       mesh
     });
   }
@@ -777,7 +1080,6 @@ export class PhysicsWorld {
       }
     );
 
-    // Clamp inside Boss Arena light barrier when locked!
     if (this.arenaLocked) {
       const adx = nx - this.arenaCenterX;
       const adz = nz - this.arenaCenterZ;
@@ -797,8 +1099,13 @@ export class PhysicsWorld {
   }
 
   isPointBlocked(wx: number, wz: number, radius: number): boolean {
+    return this.isPointBlockedExcept(wx, wz, radius, -1);
+  }
+
+  private isPointBlockedExcept(wx: number, wz: number, radius: number, ignoreId: number): boolean {
     let blocked = false;
     this.forEachBoxNear(wx - radius, wx + radius, wz - radius, wz + radius, (c) => {
+      if (c.id === ignoreId) return;
       if (Math.abs(wx - c.x) < c.halfW + radius && Math.abs(wz - c.z) < c.halfD + radius) {
         blocked = true;
       }
@@ -821,26 +1128,32 @@ export class PhysicsWorld {
     return blown;
   }
 
-  damageFuelInCone(
+  /**
+   * RMB Blast shoves fuel cisterns rolling into the horde!
+   */
+  pushFuelInCone(
     ox: number,
     oz: number,
     dirX: number,
     dirZ: number,
     range: number,
-    cosHalf: number
+    cosHalf: number,
+    speed: number
   ): WorldBox[] {
-    const blown: WorldBox[] = [];
+    const pushed: WorldBox[] = [];
     this.forEachBoxNear(ox - range, ox + range, oz - range, oz + range, (b) => {
       if (b.material !== 'fuel' || b.destroyed) return;
       const dx = b.x - ox;
       const dz = b.z - oz;
       const d = Math.hypot(dx, dz);
-      if (d > range + 1.0) return;
-      if (d > 1.2 && (dx / d) * dirX + (dz / d) * dirZ < cosHalf) return;
-      const res = this.damageBox(b, 999);
-      if (res.destroyedNow) blown.push(b);
+      if (d > range + 1.2) return;
+      const nx = d > 0.01 ? dx / d : dirX;
+      const nz = d > 0.01 ? dz / d : dirZ;
+      if (d > 1.3 && nx * dirX + nz * dirZ < cosHalf) return;
+      this.pushFuelBox(b, nx * speed, nz * speed);
+      pushed.push(b);
     });
-    return blown;
+    return pushed;
   }
 
   raycastSegment(

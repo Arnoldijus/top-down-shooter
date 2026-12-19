@@ -13,7 +13,7 @@ import {
   WorkshopModDef
 } from './physicsCombat';
 import { EnemyCallbacks, HordeEnemyManager } from './physicsEnemies';
-import { PhysicsWorld, WorldBox, WorldPoi } from './physicsWorld';
+import { PhysicsWorld, WorldBox, WorldPoi, WorldProp } from './physicsWorld';
 
 type RunState = 'MENU' | 'PLAYING' | 'PAUSED' | 'MODAL' | 'DEAD' | 'VICTORY';
 
@@ -118,7 +118,7 @@ interface XpShard {
   magnet: boolean;
   phase: number;
 }
-const MAX_XP = 160;
+const MAX_XP = 180;
 const xpMesh = new THREE.InstancedMesh(
   new THREE.OctahedronGeometry(0.18, 0),
   new THREE.MeshBasicMaterial({ color: 0xf2cf72 }),
@@ -198,7 +198,7 @@ uiRoot.appendChild(bossBarWrap);
 
 const bottomLeft = document.createElement('div');
 bottomLeft.style.cssText =
-  'position:fixed;bottom:16px;left:20px;width:214px;display:flex;flex-direction:column;gap:5px;';
+  'position:fixed;bottom:16px;left:20px;width:216px;display:flex;flex-direction:column;gap:5px;';
 
 function makeBar(label: string, col: string): { row: HTMLDivElement; val: HTMLSpanElement; fill: HTMLDivElement } {
   const row = document.createElement('div');
@@ -219,8 +219,8 @@ function makeBar(label: string, col: string): { row: HTMLDivElement; val: HTMLSp
 }
 
 const hpUi = makeBar('HP', '#c93c3c');
-const braceUi = makeBar('TVIRTOVĖ', '#8ac6e8');
-const blastUi = makeBar('BANGA [RMB]', '#e6c882');
+const braceUi = makeBar('STOVĖSENA', '#8ac6e8');
+const blastUi = makeBar('BANGA [RMB] · TVERKMĖ', '#e6c882');
 const wepTagRow = document.createElement('div');
 wepTagRow.style.cssText = 'display:flex;justify-content:space-between;font-size:10px;letter-spacing:0.1em;color:#f0dcb4;margin-top:2px;';
 const wepNameEl = document.createElement('span');
@@ -243,7 +243,6 @@ xpTrack.appendChild(xpFill);
 bottomCenter.append(lvlEl, xpTrack);
 uiRoot.appendChild(bottomCenter);
 
-// Clear edge-of-screen compass indicators (icon + short label + distance)
 const compassPips: HTMLDivElement[] = [];
 for (let i = 0; i < 3; i++) {
   const el = document.createElement('div');
@@ -319,7 +318,7 @@ function showBanner(text: string, sec = 2.2): void {
 }
 
 // ============================================================================
-// EXPANDED META SHOP + VISUAL SVG UPGRADE MODALS
+// META SHOP + VISUAL SVG UPGRADE MODALS
 // ============================================================================
 function renderMetaMenu(titleText: string, statLine: string, isVictory = false): void {
   modalOverlay.style.display = 'flex';
@@ -333,7 +332,6 @@ function renderMetaMenu(titleText: string, statLine: string, isVictory = false):
   sub.textContent = statLine;
   sub.style.cssText = 'font-size:12px;color:#9eb0c2;margin-bottom:14px;letter-spacing:0.08em;';
 
-  // 1. Unlockable Starting Weapon Selector
   const wepRow = document.createElement('div');
   wepRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;';
 
@@ -370,7 +368,6 @@ function renderMetaMenu(titleText: string, statLine: string, isVictory = false):
     wepRow.appendChild(btn);
   }
 
-  // 2. 5-Tier Scaling Meta Upgrades + Plaza Fuel Modifier
   const metaGrid = document.createElement('div');
   metaGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:16px;text-align:left;';
 
@@ -409,7 +406,6 @@ function renderMetaMenu(titleText: string, statLine: string, isVictory = false):
     metaGrid.appendChild(card);
   }
 
-  // Plaza Modifier Toggle/Unlock (Extra Explosive Fuel Cisterns)
   const fuelPrice = 110;
   const canBuyFuel = !meta.extraFuelMod && meta.dataPoints >= fuelPrice;
   const fuelBtn = document.createElement('button');
@@ -453,7 +449,7 @@ function togglePause(): void {
     title.style.cssText = 'font-size:22px;font-weight:700;letter-spacing:0.2em;color:#f0dcb4;margin-bottom:10px;';
 
     const keysInfo = document.createElement('div');
-    keysInfo.textContent = 'WASD · LMB/[T] Šaudyti · RMB Banga · SPACE Slydimas (Perkrovai) · E Dirbtuvė · J Pauzė';
+    keysInfo.textContent = 'WASD · LMB/[T] Šaudyti · RMB Kraterio Banga · SPACE Slydimas · E Dirbtuvė · J Pauzė';
     keysInfo.style.cssText = 'font-size:11px;color:#9eb0c2;margin-bottom:20px;letter-spacing:0.06em;';
 
     const row = document.createElement('div');
@@ -498,7 +494,7 @@ function openWeaponEvolutionModal(): void {
   grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;';
 
   const opts: Array<{ form: WeaponForm; name: string; stat: string; col: string }> = [
-    { form: 'uzi', name: '[1] UZI', stat: 'GREITAS · +RIKOŠETAS', col: '#8ac6e8' },
+    { form: 'uzi', name: '[1] UZI', stat: 'GREITAS · ATATRANKOS SLYDIMAS', col: '#8ac6e8' },
     { form: 'rifle', name: '[2] RIFLE', stat: 'SUNKUS · +PRAMUŠIMAS · +SKYDŲ ŽALA', col: '#f2b84b' }
   ];
 
@@ -642,19 +638,30 @@ function openWorkshopModal(poi: WorldPoi): void {
 }
 
 // ============================================================================
-// WEAPON FIRE, FUEL CISTERN CHAIN BLASTS & AUTO-SKILLS (ZERO SCREEN SHAKE!)
+// WEAPON FIRE, FUEL PRESSURE BOMBS, PROP DESTRUCTION & AUTO-SKILLS
 // ============================================================================
+function handlePropBroken(pr: WorldProp): void {
+  if (pr.kind === 'bench') {
+    fx.spawnChips(pr.x, 0.6, pr.z, 0, 1, 14, 0x8a6444, 8.2, 1.1);
+  } else {
+    fx.spawnShockRing(pr.x, pr.z, 3.6, 0x9ee2ff, 0.25);
+    fx.spawnChips(pr.x, 1.2, pr.z, 0, 1, 14, 0xffe48a, 8.6, 1.0);
+  }
+}
+
 function handleFuelDetonation(box: WorldBox): void {
   const bx = box.x;
   const bz = box.z;
-  const rad = 9.2;
+  const rad = 9.8;
 
-  fx.spawnShockRing(bx, bz, rad, 0xff7838, 0.34);
-  fx.spawnChips(bx, 1.1, bz, 0, 1, 28, 0xff9842, 11.2, 1.4);
-  fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 10.5, 0.12);
+  world.stampCrater(bx, bz, 4.4, 0x141315, 0x3b261d);
+  world.damagePropsInArea(bx, bz, rad * 0.75, 0, 1, handlePropBroken);
+  fx.spawnShockRing(bx, bz, rad, 0xff7838, 0.36);
+  fx.spawnChips(bx, 1.1, bz, 0, 1, 30, 0xff9842, 11.5, 1.45);
+  fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 11.0, 0.12);
   hitstopTimer = Math.max(hitstopTimer, 0.028);
 
-  enemies.applyExplosion(bx, bz, rad, 24, 165, fx, enemyCbs, player);
+  enemies.applyExplosion(bx, bz, rad, 26, 175, fx, enemyCbs, player, 7.5);
 
   const chained = world.damageFuelInRadius(bx, bz, rad + 1.2);
   for (const nb of chained) {
@@ -663,20 +670,22 @@ function handleFuelDetonation(box: WorldBox): void {
 }
 
 function stepAutoSkills(dt: number): void {
+  // 1. MINOSVAIDIS (Heavy cratering mortar scattering bowling pins)
   const mortarRank = player.getRank('mortar');
   if (mortarRank > 0) {
     player.mortarTimer -= dt;
     if (player.mortarTimer <= 0) {
-      const cluster = enemies.findDensestCluster(player.x, player.z, 25);
+      const cluster = enemies.findDensestCluster(player.x, player.z, 26);
       if (cluster) {
         player.mortarTimer = Math.max(1.9, 4.3 - mortarRank * 0.55);
-        fx.queueMortar(cluster.x, cluster.z, 4.8 + mortarRank * 0.75, 75 + mortarRank * 25, 0.62);
+        fx.queueMortar(cluster.x, cluster.z, 5.2 + mortarRank * 0.75, 85 + mortarRank * 26, 0.62);
       } else {
         player.mortarTimer = 0.4;
       }
     }
   }
 
+  // 2. ADATŲ SALVĖ
   const flechRank = player.getRank('flechette');
   if (flechRank > 0) {
     player.flechetteTimer -= dt;
@@ -703,6 +712,7 @@ function stepAutoSkills(dt: number): void {
     }
   }
 
+  // 3. LINIJINIS SMŪGIS (Skewers & drags enemies 8m back into one crushed pile!)
   const railRank = player.getRank('rail_strike');
   if (railRank > 0) {
     player.railTimer -= dt;
@@ -719,8 +729,9 @@ function stepAutoSkills(dt: number): void {
           dx / l,
           dz / l,
           28,
-          64 + railRank * 28,
+          68 + railRank * 28,
           player,
+          world,
           fx,
           enemyCbs
         );
@@ -730,16 +741,17 @@ function stepAutoSkills(dt: number): void {
     }
   }
 
+  // 4. TVIRTOVĖS ŽIEDAS (Gravitational tar press + periodic heavy crush pulse!)
   const ringRank = player.getRank('shock_ring');
   if (ringRank > 0) {
     player.shockRingTimer -= dt;
     if (player.shockRingTimer <= 0) {
-      const near = enemies.findNearestEnemy(player.x, player.z, 6.2 + ringRank * 0.6);
+      const r = player.getTarRadius();
+      const near = enemies.findNearestEnemy(player.x, player.z, r);
       if (near) {
-        player.shockRingTimer = Math.max(2.3, 4.6 - ringRank * 0.55);
-        const r = 5.4 + ringRank * 0.85;
+        player.shockRingTimer = Math.max(2.4, 4.6 - ringRank * 0.5);
         fx.spawnShockRing(player.x, player.z, r, 0x9f96e8, 0.3);
-        enemies.applyExplosion(player.x, player.z, r, 18 + ringRank * 2.5, 28 + ringRank * 10, fx, enemyCbs, player);
+        enemies.applyExplosion(player.x, player.z, r, 16 + ringRank * 2.5, 24 + ringRank * 10, fx, enemyCbs, player, 3.0);
       } else {
         player.shockRingTimer = 0.35;
       }
@@ -749,24 +761,26 @@ function stepAutoSkills(dt: number): void {
 
 function fireWeapon(): void {
   const form = player.weaponForm;
-  const braceFrac = player.brace / 100;
-  const isBracedFull = player.brace >= 85;
+  const braceMul = player.braceMultiplier; // 1.0x .. 2.0x when braced!
+  const isBracedFull = braceMul >= 1.8;
   const isOvercharged = player.overchargeTimer > 0;
-  const rateMul = 1 + player.getRank('pierce') * 0.10 + braceFrac * 0.14 + (isOvercharged ? 0.18 : 0);
+  const rateMul = 1 + player.getRank('pierce') * 0.10 + (isOvercharged ? 0.18 : 0);
   const isHeavyMod = player.hasWorkshop('heavy_caliber');
   const isTri = player.hasWorkshop('tri_fan');
 
   let baseInterval = form === 'pistol' ? 0.34 : form === 'uzi' ? 0.095 : 0.22;
   let baseSpeed = form === 'pistol' ? 42 : form === 'uzi' ? 37 : 54;
   let baseDmg = form === 'pistol' ? 28 : form === 'uzi' ? 13 : 36;
-  let baseKb = form === 'pistol' ? 7.2 : form === 'uzi' ? 3.2 : 9.0;
+  let baseKb = form === 'pistol' ? 7.8 : form === 'uzi' ? 3.5 : 10.5;
   let basePierce = form === 'pistol' ? 2 : form === 'uzi' ? 2 : 4;
-  let baseSpread = (form === 'pistol' ? 0.015 : form === 'uzi' ? 0.065 : 0.014) * (1 - braceFrac * 0.5);
+  let baseRecoil = form === 'pistol' ? 0.75 : form === 'uzi' ? 0.85 : 2.1;
+  let baseSpread = (form === 'pistol' ? 0.015 : form === 'uzi' ? 0.065 : 0.014) / braceMul;
 
   if (isHeavyMod) {
     baseKb *= 1.45;
     basePierce += 2;
     baseDmg *= 1.22;
+    baseRecoil *= 1.35;
   }
   if (isTri) {
     baseDmg *= 0.85;
@@ -779,7 +793,14 @@ function fireWeapon(): void {
 
   player.fireCooldown = Math.max(0.055, baseInterval / rateMul);
   player.muzzleTimer = 0.045;
-  player.recoilKick = (form === 'uzi' ? 0.25 : form === 'rifle' ? 0.72 : 0.58) * (1 - braceFrac * 0.35);
+  player.recoilKick = (form === 'uzi' ? 0.25 : form === 'rifle' ? 0.72 : 0.58) / braceMul;
+  player.tverkme = Math.min(100, player.tverkme + (form === 'uzi' ? 2.5 : 5.5));
+
+  const fwdX = Math.sin(player.yaw);
+  const fwdZ = Math.cos(player.yaw);
+
+  // Physical Shooting Recoil: firing forward slows advance; firing backward boosts retreat!
+  player.applyWeaponRecoil(fwdX, fwdZ, baseRecoil);
 
   const muzzle = player.getMuzzleWorld();
   const ej = player.getEjectWorld();
@@ -793,43 +814,28 @@ function fireWeapon(): void {
     0.05
   );
 
-  const fwdX = Math.sin(player.yaw);
-  const fwdZ = Math.cos(player.yaw);
-
-  if (isBracedFull) {
-    player.braceShotCounter++;
-    if (player.braceShotCounter >= 5) {
-      player.braceShotCounter = 0;
-      const px = player.x + fwdX * 1.4;
-      const pz = player.z + fwdZ * 1.4;
-      fx.spawnShockRing(px, pz, 3.8, 0xffe28a, 0.22);
-      enemies.applyExplosion(px, pz, 3.8, 14, 18, fx, enemyCbs, player);
-    }
-  }
-
-  const speed = baseSpeed * (1 + player.metaVelocityRank * 0.10 + braceFrac * 0.25);
-  const kb = baseKb * (1 + braceFrac * 0.55);
-  const pierce = basePierce + player.getRank('pierce') + (isBracedFull ? 1 : 0);
+  const speed = baseSpeed * (1 + player.metaVelocityRank * 0.10 + (braceMul - 1) * 0.25);
+  const kb = baseKb * braceMul; // Up to 2.0x knockback when braced!
+  const pierce = Math.round(basePierce * braceMul) + player.getRank('pierce');
   const bounces = form === 'uzi' ? 2 : 1;
 
-  // Distinct visual color & thickness per weapon + Overcharge state
-  const col = isOvercharged ? 0xff9e3d : form === 'uzi' ? 0x9ee2ff : form === 'rifle' ? 0xfff0b8 : 0xffd97d;
-  const sw = isOvercharged ? 1.55 : isHeavyMod || form === 'rifle' ? 1.35 : form === 'uzi' ? 0.92 : 1.1;
-  const sl = isOvercharged ? 1.85 : isHeavyMod || form === 'rifle' ? 1.65 : form === 'uzi' ? 0.9 : 1.15;
+  const col = isOvercharged ? 0xff9e3d : isBracedFull ? 0xfff4c2 : form === 'uzi' ? 0x9ee2ff : form === 'rifle' ? 0xfff0b8 : 0xffd97d;
+  const sw = (isOvercharged ? 1.55 : isHeavyMod || form === 'rifle' ? 1.35 : form === 'uzi' ? 0.92 : 1.1) * (0.85 + braceMul * 0.22);
+  const sl = (isOvercharged ? 1.85 : isHeavyMod || form === 'rifle' ? 1.65 : form === 'uzi' ? 0.9 : 1.15) * (0.9 + braceMul * 0.15);
 
   if (isTri) {
     const offsets = [-0.14, 0, 0.14];
     for (const off of offsets) {
       const a = player.yaw + off + (Math.random() - 0.5) * baseSpread;
       ballistics.spawnBullet({
-        isHeavy: isHeavyMod || form === 'rifle',
+        isHeavy: isHeavyMod || form === 'rifle' || isBracedFull,
         isOvercharged,
         x: muzzle.x,
         z: muzzle.z,
         dirX: Math.sin(a),
         dirZ: Math.cos(a),
         speed,
-        damage: baseDmg,
+        damage: baseDmg * (0.9 + braceMul * 0.15),
         knockback: kb * 0.85,
         pierceLeft: pierce,
         bouncesLeft: bounces,
@@ -841,14 +847,14 @@ function fireWeapon(): void {
   } else {
     const a = player.yaw + (Math.random() - 0.5) * baseSpread;
     ballistics.spawnBullet({
-      isHeavy: isHeavyMod || form === 'rifle',
+      isHeavy: isHeavyMod || form === 'rifle' || isBracedFull,
       isOvercharged,
       x: muzzle.x,
       z: muzzle.z,
       dirX: Math.sin(a),
       dirZ: Math.cos(a),
       speed,
-      damage: baseDmg,
+      damage: baseDmg * (0.9 + braceMul * 0.15),
       knockback: kb,
       pierceLeft: pierce,
       bouncesLeft: bounces,
@@ -859,26 +865,38 @@ function fireWeapon(): void {
   }
 }
 
-function triggerKineticBlast(): void {
+/**
+ * BANGA [RMB]: Hydraulic Shock Crater scaling with accumulated TVERKMĖ + crowd pressure!
+ * Lifts ~50 enemies into the air, smashes benches, topples lamps, rolls fuel cisterns & stamps cracked-stone crater!
+ */
+function triggerHydraulicCraterBlast(): void {
   if (player.blastCooldown > 0) return;
   player.blastCooldown = player.blastMaxCooldown;
-  player.recoilKick = 1.1;
+  player.recoilKick = 1.15;
+
+  const nearbyDensity = enemies.countNearbyLiving(player.x, player.z, 7.5);
+  const densityBonus = Math.min(0.45, nearbyDensity * 0.015);
+  const powerMul = 1.0 + (player.tverkme / 100) * 0.65 + densityBonus;
+  player.tverkme = 0;
 
   const fwdX = Math.sin(player.yaw);
   const fwdZ = Math.cos(player.yaw);
-  const bx = player.x + fwdX * 1.2;
-  const bz = player.z + fwdZ * 1.2;
+  const bx = player.x + fwdX * 2.4;
+  const bz = player.z + fwdZ * 2.4;
 
-  fx.spawnShockRing(bx, bz, 5.6, 0xffe28a, 0.26);
-  fx.spawnChips(bx, 1.0, bz, fwdX, fwdZ, 16, 0xffe28a, 9.2, 1.15);
-  fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 8.0, 0.08);
+  // Stamp permanent cracked-stone crater decal onto the cobblestones!
+  world.stampCrater(bx, bz, 2.8 * powerMul, 0x1b1c20, 0x34322e);
+  // Smash benches into splinters & topple lamps into electric hazards!
+  world.damagePropsInArea(bx, bz, 6.2 * powerMul, fwdX, fwdZ, handlePropBroken);
+  // Shove Fuel Cisterns rolling straight into the densest horde!
+  world.pushFuelInCone(player.x, player.z, fwdX, fwdZ, 9.5 * powerMul, 0.45, 16.5 * powerMul);
 
-  // RMB Kinetic Blast also detonates Fuel Cisterns in the blast cone!
-  const fuelHits = world.damageFuelInCone(player.x, player.z, fwdX, fwdZ, 9.0, 0.52);
-  for (const fb of fuelHits) handleFuelDetonation(fb);
+  fx.spawnShockRing(bx, bz, 6.2 * powerMul, 0xffe28a, 0.3);
+  fx.spawnChips(bx, 0.8, bz, fwdX, fwdZ, 22, 0xd8cfc2, 10.5, 1.25);
+  fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 8.5, 0.09);
 
-  const hits = enemies.applyKineticBlast(player, fx, enemyCbs);
-  if (hits >= 5) hitstopTimer = Math.max(hitstopTimer, 0.022);
+  const hits = enemies.applyKineticBlast(player, fx, enemyCbs, powerMul);
+  if (hits >= 5) hitstopTimer = Math.max(hitstopTimer, 0.025);
 }
 
 // ============================================================================
@@ -991,18 +1009,17 @@ function stepHordeDirector(dt: number): void {
     triggerBossClimax(player.x + Math.sin(ang) * 18, player.z + Math.cos(ang) * 18, diff);
   }
 
-  // Surprise events (skip once Boss Arena is locked so Boss stays the clear focus!)
   if (!climaxBossSpawned) {
     surpriseTimer -= dt;
     if (surpriseTimer <= 0) {
-      surpriseTimer = Math.max(55, 76 - runTime / 45);
+      surpriseTimer = Math.max(52, 74 - runTime / 45);
       const kindIdx = surpriseCount++ % 3;
       if (kindIdx === 0) {
-        const count = Math.min(180, 95 + Math.floor(runTime * 0.22));
+        const count = Math.min(220, 110 + Math.floor(runTime * 0.25));
         enemies.spawnAvalanche(player.x, player.z, Math.random() * Math.PI * 2, count, diff, world);
         showBanner(`LAVINA · +${count}`, 2.6);
       } else if (kindIdx === 1) {
-        const ringCount = Math.min(20, 12 + Math.floor(runTime / 90));
+        const ringCount = Math.min(22, 12 + Math.floor(runTime / 85));
         enemies.spawnShieldRing(player.x, player.z, ringCount, 22, diff, world);
         showBanner('SKYDŲ APSUPTIS', 2.6);
       } else {
@@ -1014,30 +1031,30 @@ function stepHordeDirector(dt: number): void {
           const rz = player.z + Math.cos(a) * 27;
           if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
         }
-        enemies.spawnAvalanche(player.x, player.z, baseA, 55, diff, world);
+        enemies.spawnAvalanche(player.x, player.z, baseA, 65, diff, world);
         showBanner('TARANŲ ŠTURMAS', 2.6);
       }
     }
   }
 
   const living = enemies.getLivingCount();
-  const targetMax = climaxBossSpawned ? 90 : Math.min(520, 45 + Math.floor(runTime * 0.85));
+  const targetMax = climaxBossSpawned ? 95 : Math.min(680, 55 + Math.floor(runTime * 1.1));
 
   swarmTimer -= dt;
   if (swarmTimer <= 0 && living < targetMax) {
-    const batch = climaxBossSpawned ? 8 : runTime < 45 ? 14 : runTime < 150 ? 24 : 34;
+    const batch = climaxBossSpawned ? 9 : runTime < 45 ? 16 : runTime < 150 ? 28 : 40;
     const baseAng = Math.random() * Math.PI * 2;
     const dist = climaxBossSpawned ? 21 : 28 + Math.random() * 6;
     const cx = (climaxBossSpawned ? world.arenaCenterX : player.x) + Math.sin(baseAng) * dist;
     const cz = (climaxBossSpawned ? world.arenaCenterZ : player.z) + Math.cos(baseAng) * dist;
 
     for (let k = 0; k < batch; k++) {
-      const sx = cx + (Math.random() - 0.5) * 10;
-      const sz = cz + (Math.random() - 0.5) * 10;
+      const sx = cx + (Math.random() - 0.5) * 11;
+      const sz = cz + (Math.random() - 0.5) * 11;
       if (world.isPointBlocked(sx, sz, 0.45)) continue;
       enemies.spawn('swarm', sx, sz, diff);
     }
-    swarmTimer = climaxBossSpawned ? 3.2 : Math.max(1.0, 2.2 - runTime / 450);
+    swarmTimer = climaxBossSpawned ? 3.2 : Math.max(0.9, 2.1 - runTime / 450);
   }
 
   if (!climaxBossSpawned) {
@@ -1092,7 +1109,6 @@ function updateXp(dt: number): void {
         if (xp >= xpNext) {
           xp -= xpNext;
           level++;
-          // Smooth, snappy early & mid-game progression curve!
           xpNext = Math.round(75 + (level - 1) * 72 + (level - 1) * (level - 1) * 14);
           if (level === 3 && !weaponEvolved) openWeaponEvolutionModal();
           else openLevelUpModal();
@@ -1146,7 +1162,7 @@ window.addEventListener('pointermove', (e) => {
 window.addEventListener('pointerdown', (e) => {
   if (state !== 'PLAYING') return;
   if (e.button === 0) leftMouseDown = true;
-  else if (e.button === 2) triggerKineticBlast();
+  else if (e.button === 2) triggerHydraulicCraterBlast();
 });
 window.addEventListener('pointerup', (e) => {
   if (e.button === 0) leftMouseDown = false;
@@ -1246,14 +1262,17 @@ function updateHud(): void {
     braceUi.fill.style.width = `${Math.min(100, (player.overchargeTimer / 2.4) * 100).toFixed(1)}%`;
     braceUi.fill.style.background = '#ff9e3d';
   } else {
-    braceUi.val.textContent = `${Math.round(player.brace)}%`;
+    braceUi.val.textContent = `${player.braceMultiplier.toFixed(1)}X`;
     braceUi.fill.style.width = `${Math.min(100, player.brace).toFixed(1)}%`;
-    braceUi.fill.style.background = player.brace >= 85 ? '#ffe28a' : '#8ac6e8';
+    braceUi.fill.style.background = player.brace >= 80 ? '#ffe28a' : '#8ac6e8';
   }
 
-  const blastFrac = player.blastCooldown <= 0 ? 1 : Math.max(0, 1 - player.blastCooldown / player.blastMaxCooldown);
-  blastUi.val.textContent = player.blastCooldown <= 0 ? 'RDY' : `${player.blastCooldown.toFixed(1)}s`;
-  blastUi.fill.style.width = `${(blastFrac * 100).toFixed(1)}%`;
+  const blastReady = player.blastCooldown <= 0;
+  blastUi.val.textContent = blastReady ? `${Math.round(player.tverkme)}%` : `${player.blastCooldown.toFixed(1)}s`;
+  blastUi.fill.style.width = blastReady
+    ? `${Math.max(15, player.tverkme).toFixed(1)}%`
+    : `${Math.max(0, (1 - player.blastCooldown / player.blastMaxCooldown) * 100).toFixed(1)}%`;
+  blastUi.fill.style.background = blastReady && player.tverkme >= 70 ? '#ff9e3d' : '#e6c882';
 
   wepNameEl.textContent =
     player.weaponForm === 'pistol' ? 'PISTOLETAS' : player.weaponForm === 'uzi' ? 'UZI' : 'RIFLE';
@@ -1276,7 +1295,7 @@ function updateHud(): void {
     reticleEl.style.left = `${mouseX}px`;
     reticleEl.style.top = `${mouseY}px`;
     reticleEl.style.borderColor =
-      player.overchargeTimer > 0 ? '#ff9e3d' : player.brace >= 85 ? '#ffe28a' : 'rgba(242,230,200,0.88)';
+      player.overchargeTimer > 0 ? '#ff9e3d' : player.brace >= 80 ? '#ffe28a' : 'rgba(242,230,200,0.88)';
   }
 
   const nearPoi = state === 'PLAYING' ? findNearestPoi(3.6) : null;
@@ -1340,7 +1359,7 @@ function updateHud(): void {
 // MAIN LOOP (120 FPS LOCKED, ZERO SCREEN SHAKE)
 // ============================================================================
 let lastTime = performance.now();
-renderMetaMenu('ROTUŠĖS AIKŠTĖ // ORDA', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
+renderMetaMenu('ROTUŠĖS AIKŠTĖ // KINETINĖ SPŪSTIS', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
 world.update(0, 0, 0);
 
 function tick(now: number): void {
@@ -1358,10 +1377,12 @@ function tick(now: number): void {
   }
 
   const onMortarLand = (mx: number, mz: number, rad: number, dmg: number) => {
+    world.stampCrater(mx, mz, rad * 0.45, 0x17181c, 0x383430);
+    world.damagePropsInArea(mx, mz, rad * 0.7, 0, 1, handlePropBroken);
     fx.spawnShockRing(mx, mz, rad, 0xe87d4a, 0.34);
-    fx.spawnChips(mx, 1.0, mz, 0, 1, 22, 0xffaa5c, 9.8, 1.3);
+    fx.spawnChips(mx, 1.0, mz, 0, 1, 24, 0xffaa5c, 10.5, 1.35);
     fx.triggerFlash(mx, 1.5, mz, 0xff9842, 9.5, 0.1);
-    enemies.applyExplosion(mx, mz, rad, 22, dmg, fx, enemyCbs, player);
+    enemies.applyExplosion(mx, mz, rad, 24, dmg, fx, enemyCbs, player, 6.8);
     const chained = world.damageFuelInRadius(mx, mz, rad);
     for (const nb of chained) handleFuelDetonation(nb);
   };
@@ -1379,7 +1400,21 @@ function tick(now: number): void {
         fireWeapon();
       }
 
-      world.update(dt, player.x, player.z);
+      // Passive Tverkmė buildup when surrounded closely by horde pressure!
+      const closePressure = enemies.countNearbyLiving(player.x, player.z, 6.5);
+      if (closePressure > 0) {
+        player.tverkme = Math.min(100, player.tverkme + Math.min(28, closePressure * 1.4) * dt);
+      }
+
+      world.update(dt, player.x, player.z, {
+        onFuelDetonate: (box) => handleFuelDetonation(box),
+        onLampZap: (lx, lz, rad) => {
+          fx.spawnChips(lx, 0.4, lz, 0, 1, 5, 0x8ae2ff, 6.0, 0.8);
+          fx.spawnShockRing(lx, lz, rad, 0x8ae2ff, 0.18);
+          enemies.applyExplosion(lx, lz, rad, 5, 22, fx, enemyCbs, player, 0);
+        }
+      });
+
       stepHordeDirector(dt);
       stepAutoSkills(dt);
 
@@ -1388,21 +1423,21 @@ function tick(now: number): void {
           enemies.queryCandidates(minX, maxX, minZ, maxZ, out),
         onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) =>
           enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs),
-        onBoxShattered: (_box, _dx, _dz) => {
-          // Zero screen shake!
+        onBoxShattered: (box, _dx, _dz) => {
+          world.stampDecal(box.x, box.z, 1.4, 1.4, Math.random() * 3.14, 0x5c5852, 0.02);
         },
         onFuelDetonated: (box) => handleFuelDetonation(box)
       });
 
       enemies.update(dt, player, world, fx, enemyCbs);
       updateXp(dt);
-      fx.update(dt, onMortarLand);
+      fx.update(dt, world, onMortarLand);
     }
   } else if (state !== 'PAUSED') {
-    fx.update(dt);
+    fx.update(dt, world);
   }
 
-  // 100% Rock-Steady Smooth Camera (ZERO screen shake, ZERO kickback!)
+  // 100% Rock-Steady Smooth Camera (ZERO screen shake!)
   const aimDx = aimWorld.x - player.x;
   const aimDz = aimWorld.z - player.z;
   const aimDist = Math.hypot(aimDx, aimDz);
