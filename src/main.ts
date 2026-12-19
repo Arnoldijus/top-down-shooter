@@ -560,7 +560,7 @@ let prevActiveXpShards = 0;
 
 let runLevel = 1;
 let runXp = 0;
-let runXpToNext = 55;
+let runXpToNext = 90;
 let threatLevel = 1.0;
 let directorSpawnTimer = 0.6;
 let directorBossIndex = 0;
@@ -663,7 +663,7 @@ function spawnXpShard(x: number, z: number, xp: number, isElite: boolean, autoMa
 }
 
 function recomputeThreatLevel(): void {
-  threatLevel = 1.0 + (runLevel - 1) * 0.22 + runTimeSeconds / 95.0;
+  threatLevel = 1.0 + (runLevel - 1) * 0.10 + runTimeSeconds / 150.0;
   if (enemyMgr) {
     enemyMgr.setThreatLevel(threatLevel);
   }
@@ -706,7 +706,7 @@ function openLevelUpModal(): void {
   if (inventoryOpen) inventoryOpen = false;
 
   levelUpTitle.textContent = `LEVEL ${runLevel} · PASIRINK PATOBULINIMĄ`;
-  levelUpSub.textContent = `PASPAUSK KORTELĘ ARBA [1] [2] [3] · GRĖSMĖ KILSTELĖS IKI ${(1.0 + (runLevel - 1) * 0.22 + runTimeSeconds / 95.0).toFixed(1)}x`;
+  levelUpSub.textContent = `PASPAUSK KORTELĘ ARBA [1] [2] [3] · GRĖSMĖ KILSTELĖS IKI ${(1.0 + (runLevel - 1) * 0.10 + runTimeSeconds / 150.0).toFixed(1)}x`;
   levelUpGrid.replaceChildren();
 
   for (let i = 0; i < choices.length; i++) {
@@ -773,8 +773,8 @@ function grantRunXp(amount: number): void {
   if (runXp >= runXpToNext) {
     runXp -= runXpToNext;
     runLevel++;
-    // Smooth Halls-of-Torment cadence: Lvl 2 at ~20-30s, then every ~25-40s as kill speed grows
-    runXpToNext = Math.round(55 + (runLevel - 1) * 42 + (runLevel - 1) * (runLevel - 1) * 8);
+    // Soft Halls-of-Torment cadence: steady ~25-40s between level-ups, never 7 levels in 90s
+    runXpToNext = Math.round(90 + (runLevel - 1) * 75 + (runLevel - 1) * (runLevel - 1) * 20);
     openLevelUpModal();
   }
 }
@@ -876,7 +876,7 @@ function updateDashMines(dt: number): void {
 function resetRunDirector(): void {
   runLevel = 1;
   runXp = 0;
-  runXpToNext = 55;
+  runXpToNext = 90;
   threatLevel = 1.0;
   directorSpawnTimer = 0.4;
   directorBossIndex = 0;
@@ -967,38 +967,38 @@ function stepContinuousDirector(dt: number): void {
   directorSpawnTimer -= dt;
   const living = enemyMgr.getLivingCount();
 
-  // Calm opening (0–25s): small readable pods so player feels weapon & grabs first level-up
-  const calmPhase = runTimeSeconds < 24;
+  // Calm, readable opening (0–35s): small groups so silhouettes stay crystal clear
+  const calmPhase = runTimeSeconds < 35;
   const targetActive = calmPhase
-    ? 4 + Math.floor(runTimeSeconds / 5)
-    : Math.min(38, 9 + Math.floor(runTimeSeconds * 0.14) + runLevel * 2);
+    ? 3 + Math.floor(runTimeSeconds / 10)
+    : Math.min(22, 6 + Math.floor(runTimeSeconds * 0.08) + Math.floor(runLevel * 1.2));
 
   if (directorSpawnTimer <= 0 && living < targetActive) {
     const podSize = calmPhase
-      ? 3
-      : Math.min(7, 3 + Math.floor((threatLevel - 1.0) * 1.4));
+      ? 2
+      : Math.min(4, 2 + Math.floor((threatLevel - 1.0) * 1.2));
     const batch: WaveUnitSpec[] = [];
     for (let k = 0; k < podSize; k++) {
       const street = ((sandboxStreetCursor++ + k) % 3) as 0 | 1 | 2;
       const r = Math.random();
       let arch: EnemyArchetype = 'rusher';
       if (!calmPhase) {
-        if (threatLevel >= 2.1 && r < 0.11) arch = 'heavy';
-        else if (threatLevel >= 1.65 && r < 0.24) arch = 'grenadier';
-        else if (threatLevel >= 1.35 && r < 0.38) arch = 'shield';
-        else if (threatLevel >= 1.15 && r < 0.62) arch = 'trooper';
-      } else if (runTimeSeconds >= 14 && k === 0) {
+        if (threatLevel >= 2.2 && r < 0.10) arch = 'heavy';
+        else if (threatLevel >= 1.8 && r < 0.22) arch = 'grenadier';
+        else if (threatLevel >= 1.45 && r < 0.35) arch = 'shield';
+        else if (threatLevel >= 1.18 && r < 0.56) arch = 'trooper';
+      } else if (runTimeSeconds >= 20 && k === 0) {
         arch = 'trooper';
       }
       batch.push({ archetype: arch, street });
     }
     spawnUnitBatch(batch);
 
-    // Faster cadence as threat rises, calm at the start
+    // Smooth, unhurried cadence that keeps tension without chaotic spam
     const baseInterval = calmPhase
-      ? 4.6
-      : Math.max(1.55, 3.6 - (threatLevel - 1.0) * 0.45);
-    directorSpawnTimer = directorBossActive ? baseInterval * 1.65 : baseInterval;
+      ? 5.2
+      : Math.max(2.6, 4.4 - (threatLevel - 1.0) * 0.5);
+    directorSpawnTimer = directorBossActive ? baseInterval * 1.8 : baseInterval;
   }
 }
 

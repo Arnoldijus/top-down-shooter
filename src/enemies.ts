@@ -4781,20 +4781,7 @@ export class EnemyManager {
         visibleCorpses++;
       }
     }
-    const MAX_VISIBLE_CORPSES = 22;
-    if (visibleCorpses > MAX_VISIBLE_CORPSES) {
-      let toCull = visibleCorpses - MAX_VISIBLE_CORPSES;
-      for (let i = 0; i < this.enemies.length && toCull > 0; i++) {
-        const o = this.enemies[i];
-        if (!o.alive && !o.corpseDecomposed && o.ragdollSettled && o.root.visible) {
-          o.corpseDecomposed = true;
-          o.root.visible = false;
-          const moundScale = o.bossKind ? 1.4 : o.archetype === 'heavy' ? 1.2 : 0.95;
-          fx.spawnDustMound(o.x, o.z, moundScale);
-          toCull--;
-        }
-      }
-    }
+    // No persistent corpse cap needed: dead enemies quickly pixel-disintegrate into clean pixels & blood
     const noCoverHunt = true;
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -4902,48 +4889,46 @@ export class EnemyManager {
           }
         }
 
-        // Slow, natural corpse darkening over 15–30 seconds
-        if (e.corpseFade < 1) {
-          e.corpseFade = Math.min(1, e.corpseFade + dt / Math.max(1, e.corpseFadeDuration));
-          for (let m = 0; m < e.bodyMats.length; m++) {
-            const mat = e.bodyMats[m];
-            mat.color.setHex(e.baseColors[m]).lerp(this.corpseColor, e.corpseFade);
-            mat.emissive.setHex(0x000000);
-          }
-          if (e.shieldMat) {
-            e.shieldMat.color
-              .setHex(e.bossKind === 'taranas' ? 0x2b2226 : 0x22272d)
-              .lerp(this.corpseColor, e.corpseFade);
-            e.shieldMat.emissive.setHex(0x000000);
-          }
+        // Rapid pixel-disintegration: dead enemies shrink & burst into crisp pixels, leaving only blood
+        e.corpseDecomposeProgress = Math.min(1, e.corpseDecomposeProgress + dt / 0.48);
+        const dp = e.corpseDecomposeProgress;
+        const shrink = Math.max(0.01, 1 - dp * dp);
+        e.bodyPivot.scale.set(shrink, shrink * (1 - dp * 0.35), shrink);
+        e.shadowMesh.visible = false;
+        if (Math.random() < dt * 16) {
+          const pxColor =
+            e.archetype === 'rusher'
+              ? 0xb63632
+              : e.archetype === 'shield'
+                ? 0x455666
+                : e.archetype === 'heavy'
+                  ? 0x5c6b66
+                  : e.archetype === 'grenadier'
+                    ? 0xc8a444
+                    : 0x76826d;
+          fx.spawnChipBurst(
+            e.x + (Math.random() - 0.5) * 0.35,
+            0.22 + (1 - dp) * 0.35,
+            e.z + (Math.random() - 0.5) * 0.35,
+            (Math.random() - 0.5) * 0.8,
+            (Math.random() - 0.5) * 0.8,
+            3,
+            pxColor,
+            0.65
+          );
         }
-
-        // Every 3 waves, settled corpses gradually crumble into interactive physics dust mounds
-        if (e.ragdollSettled && this.currentWave - e.deathWave >= 3) {
-          e.corpseDecomposeProgress = Math.min(1, e.corpseDecomposeProgress + dt / 1.6);
-          const dp = e.corpseDecomposeProgress;
-          e.bodyPivot.scale.y = Math.max(0.06, 1 - dp * 0.94);
-          e.bodyPivot.position.y = Math.max(0.01, 0.1 * (1 - dp));
-          if (Math.random() < dt * 3.5) {
-            fx.spawnSmoke(
-              e.x + (Math.random() - 0.5) * 0.45,
-              0.12,
-              e.z + (Math.random() - 0.5) * 0.45,
-              (Math.random() - 0.5) * 0.25,
-              0.25,
-              (Math.random() - 0.5) * 0.25,
-              0.2,
-              0x5e5a53,
-              0.55,
-              0.9
-            );
-          }
-          if (dp >= 1) {
-            e.corpseDecomposed = true;
-            e.root.visible = false;
-            const moundScale = e.bossKind ? 1.45 : e.archetype === 'heavy' ? 1.25 : 1.0;
-            fx.spawnDustMound(e.x, e.z, moundScale);
-          }
+        if (dp >= 1) {
+          e.corpseDecomposed = true;
+          e.root.visible = false;
+          const burstColor =
+            e.archetype === 'rusher'
+              ? 0xb63632
+              : e.archetype === 'shield'
+                ? 0x455666
+                : e.archetype === 'heavy'
+                  ? 0x5c6b66
+                  : 0x76826d;
+          fx.spawnChipBurst(e.x, 0.25, e.z, 0, 1, 6, burstColor, 0.85);
         }
         continue;
       }
