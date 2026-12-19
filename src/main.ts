@@ -12,12 +12,12 @@ import {
   WORKSHOP_MODS,
   WorkshopModDef
 } from './physicsCombat';
-import { EnemyCallbacks, HordeEnemy, HordeEnemyManager } from './physicsEnemies';
-import { PhysicsWorld, WorldPoi } from './physicsWorld';
+import { EnemyCallbacks, HordeEnemyManager } from './physicsEnemies';
+import { PhysicsWorld, WorldBox, WorldPoi } from './physicsWorld';
 
 type RunState = 'MENU' | 'PLAYING' | 'PAUSED' | 'MODAL' | 'DEAD' | 'VICTORY';
 
-const BOSS_CLIMAX_SECONDS = 600; // 10:00 run climax
+const BOSS_CLIMAX_SECONDS = 600; // 10:00 climax
 
 const mount = document.getElementById('canvas-mount') || document.body;
 const legacyRoot = document.getElementById('game-root');
@@ -32,7 +32,7 @@ document.body.style.background = '#181e27';
 document.body.style.userSelect = 'none';
 
 // ============================================================================
-// 120 FPS CHROMEBOOK-SAFE RENDERER (FORTRESS-SCALE CAMERA)
+// 120 FPS CHROMEBOOK-SAFE RENDERER (WIDE HORDE-SCALE CAMERA)
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -54,37 +54,36 @@ mount.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const BG_HEX = 0x1a2029;
 scene.background = new THREE.Color(BG_HEX);
-// Zoomed-out fortress scale: camera is ~36m away -> keep fog far beyond viewport
-scene.fog = new THREE.Fog(BG_HEX, 74, 150);
+scene.fog = new THREE.Fog(BG_HEX, 84, 168);
 
 const camera = new THREE.PerspectiveCamera(
   38,
   window.innerWidth / Math.max(1, window.innerHeight),
   0.5,
-  185
+  205
 );
-const CAM_OFF_X = -15.2;
-const CAM_OFF_Y = 26.8;
-const CAM_OFF_Z = 18.2;
+const CAM_OFF_X = -17.0;
+const CAM_OFF_Y = 30.2;
+const CAM_OFF_Z = 20.4;
 
-const hemiLight = new THREE.HemisphereLight(0xa6b9d0, 0x2c323b, 1.14);
+const hemiLight = new THREE.HemisphereLight(0xa6b9d0, 0x2c323b, 1.15);
 scene.add(hemiLight);
 
 const dirLight = new THREE.DirectionalLight(0xf4efe4, 1.68);
-dirLight.position.set(18, 48, 16);
+dirLight.position.set(18, 52, 16);
 dirLight.castShadow = true;
 dirLight.shadow.mapSize.set(1024, 1024);
 dirLight.shadow.camera.near = 8;
-dirLight.shadow.camera.far = 130;
-dirLight.shadow.camera.left = -34;
-dirLight.shadow.camera.right = 34;
-dirLight.shadow.camera.top = 34;
-dirLight.shadow.camera.bottom = -34;
+dirLight.shadow.camera.far = 140;
+dirLight.shadow.camera.left = -38;
+dirLight.shadow.camera.right = 38;
+dirLight.shadow.camera.top = 38;
+dirLight.shadow.camera.bottom = -38;
 dirLight.shadow.bias = -0.0007;
 scene.add(dirLight);
 scene.add(dirLight.target);
 
-const playerLight = new THREE.PointLight(0xffd29a, 1.25, 22, 1.55);
+const playerLight = new THREE.PointLight(0xffd29a, 1.25, 24, 1.5);
 scene.add(playerLight);
 
 // ============================================================================
@@ -119,9 +118,9 @@ interface XpShard {
   magnet: boolean;
   phase: number;
 }
-const MAX_XP = 140;
+const MAX_XP = 160;
 const xpMesh = new THREE.InstancedMesh(
-  new THREE.OctahedronGeometry(0.16, 0),
+  new THREE.OctahedronGeometry(0.17, 0),
   new THREE.MeshBasicMaterial({ color: 0xe6c882 }),
   MAX_XP
 );
@@ -131,7 +130,7 @@ xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 scene.add(xpMesh);
 const xpShards: XpShard[] = [];
 for (let i = 0; i < MAX_XP; i++) {
-  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 8, magnet: false, phase: 0 });
+  xpShards.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, xp: 6, magnet: false, phase: 0 });
 }
 let prevXpCount = 0;
 const xpMat = new THREE.Matrix4();
@@ -162,26 +161,25 @@ function spawnXp(x: number, z: number, amount: number): void {
 }
 
 // ============================================================================
-// ULTRA-MINIMAL TEXT HUD (NUMBERS, BARS & ICONS ONLY)
+// MINIMAL-TEXT HUD (NUMBERS, BARS, ICONS)
 // ============================================================================
 const uiRoot = document.createElement('div');
 uiRoot.style.cssText =
   'position:fixed;inset:0;pointer-events:none;z-index:30;font-family:monospace;color:#dce4ec;';
 document.body.appendChild(uiRoot);
 
-// Top-center compact timer & counts (e.g. "03:14 · ☠ 142 · ⚔ 68")
 const topHudEl = document.createElement('div');
 topHudEl.style.cssText =
   'position:fixed;top:14px;left:50%;transform:translateX(-50%);padding:4px 12px;' +
-  'background:rgba(12,16,22,0.72);border:1px solid rgba(180,196,215,0.2);border-radius:4px;' +
+  'background:rgba(12,16,22,0.74);border:1px solid rgba(180,196,215,0.2);border-radius:4px;' +
   'font-size:12px;letter-spacing:0.12em;color:#e0e8f0;display:none;';
 uiRoot.appendChild(topHudEl);
 
 const bannerEl = document.createElement('div');
 bannerEl.style.cssText =
-  'position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:5px 12px;' +
-  'background:rgba(12,16,22,0.85);border:1px solid rgba(230,200,130,0.45);border-radius:4px;' +
-  'font-size:12px;letter-spacing:0.14em;color:#f0dcb4;opacity:0;transition:opacity 0.22s;';
+  'position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:5px 14px;' +
+  'background:rgba(18,14,14,0.88);border:1px solid rgba(232,125,74,0.65);border-radius:4px;' +
+  'font-size:13px;font-weight:700;letter-spacing:0.16em;color:#ffd8a8;opacity:0;transition:opacity 0.2s;';
 uiRoot.appendChild(bannerEl);
 
 const bossBarWrap = document.createElement('div');
@@ -195,7 +193,6 @@ bossBarTrack.appendChild(bossBarFill);
 bossBarWrap.appendChild(bossBarTrack);
 uiRoot.appendChild(bossBarWrap);
 
-// Bottom-left: 3 sleek bars (HP, TVIRTOVĖ Brace, BANGA RMB) + weapon tag
 const bottomLeft = document.createElement('div');
 bottomLeft.style.cssText =
   'position:fixed;bottom:16px;left:20px;width:210px;display:flex;flex-direction:column;gap:5px;';
@@ -230,7 +227,6 @@ wepTagRow.append(wepNameEl, autoBadgeEl);
 bottomLeft.append(hpUi.row, braceUi.row, blastUi.row, wepTagRow);
 uiRoot.appendChild(bottomLeft);
 
-// Bottom-center: razor-thin XP bar + LVL
 const bottomCenter = document.createElement('div');
 bottomCenter.style.cssText =
   'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:min(360px,50vw);text-align:center;';
@@ -244,7 +240,6 @@ xpTrack.appendChild(xpFill);
 bottomCenter.append(lvlEl, xpTrack);
 uiRoot.appendChild(bottomCenter);
 
-// Edge-of-screen compass pips (only for Workshops / Boss Beacon)
 const compassPips: HTMLDivElement[] = [];
 for (let i = 0; i < 3; i++) {
   const el = document.createElement('div');
@@ -281,14 +276,14 @@ modalOverlay.style.cssText =
   'background:rgba(9,12,18,0.78);backdrop-filter:blur(3px);pointer-events:auto;z-index:45;';
 const modalBox = document.createElement('div');
 modalBox.style.cssText =
-  'width:min(620px,90vw);padding:22px 24px;border-radius:6px;' +
+  'width:min(640px,90vw);padding:22px 24px;border-radius:6px;' +
   'background:rgba(17,22,30,0.97);border:1px solid rgba(226,189,114,0.38);' +
   'box-shadow:0 20px 55px rgba(0,0,0,0.72);text-align:center;';
 modalOverlay.appendChild(modalBox);
 uiRoot.appendChild(modalOverlay);
 
 // ============================================================================
-// RUN STATE
+// RUN STATE & SURPRISE HORDE EVENTS
 // ============================================================================
 let state: RunState = 'MENU';
 let runTime = 0;
@@ -300,9 +295,11 @@ let xpNext = 100;
 let weaponEvolved = false;
 let climaxBossSpawned = false;
 let workshopsUsed = 0;
-let swarmTimer = 0.4;
-let phalanxTimer = 72.0; // First Shield Phalanx arrives at 1:12!
-let ramTimer = 185.0;
+let swarmTimer = 0.35;
+let phalanxTimer = 55.0;
+let ramTimer = 150.0;
+let surpriseTimer = 68.0;
+let surpriseCount = 0;
 let hitstopTimer = 0;
 let bannerTimer = 0;
 let dmgFlash = 0;
@@ -315,7 +312,7 @@ let kickZ = 0;
 let kickVx = 0;
 let kickVz = 0;
 
-function showBanner(text: string, sec = 2.0): void {
+function showBanner(text: string, sec = 2.2): void {
   bannerEl.textContent = text;
   bannerEl.style.opacity = '1';
   bannerTimer = sec;
@@ -327,7 +324,7 @@ function addKick(dirX: number, dirZ: number, strength: number): void {
 }
 
 // ============================================================================
-// MINIMALIST MODALS (MENU, PAUSE [J], EVOLUTION, LEVEL-UP)
+// MODALS (MENU, PAUSE [J], EVOLUTION, LEVEL-UP)
 // ============================================================================
 function renderMetaMenu(titleText: string, statLine: string, isVictory = false): void {
   modalOverlay.style.display = 'flex';
@@ -489,8 +486,16 @@ function openLevelUpModal(): void {
   modalBox.innerHTML = '';
   modalKeyHandlers = [];
 
+  // Guarantee at least 1 Auto-Skill option early so the Halls-of-Torment arsenal builds fast!
+  const skills = avail.filter((u) => u.tag === 'ĮGŪDIS');
   const pool = [...avail];
   const choices: UpgradeDef[] = [];
+  if (skills.length > 0 && level <= 5) {
+    const pickedSkill = skills[Math.floor(Math.random() * skills.length)];
+    choices.push(pickedSkill);
+    const rmIdx = pool.indexOf(pickedSkill);
+    if (rmIdx >= 0) pool.splice(rmIdx, 1);
+  }
   while (choices.length < 3 && pool.length > 0) {
     choices.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
   }
@@ -509,9 +514,9 @@ function openLevelUpModal(): void {
       `padding:16px 12px;border-radius:5px;cursor:pointer;font-family:inherit;text-align:center;` +
       `background:rgba(24,31,42,0.96);border:1px solid ${u.color};color:#ffffff;`;
     btn.innerHTML =
-      `<div style="font-size:10px;color:${u.color};margin-bottom:6px;">[${idx + 1}] · ${nextR}/${u.maxRank}</div>` +
+      `<div style="font-size:10px;color:${u.color};margin-bottom:6px;">[${idx + 1}] ${u.tag} · ${nextR}/${u.maxRank}</div>` +
       `<div style="font-size:14px;font-weight:700;margin-bottom:8px;">${u.name}</div>` +
-      `<div style="font-size:11px;color:#c2d0de;">${u.stat}</div>`;
+      `<div style="font-size:10px;color:#c2d0de;">${u.stat}</div>`;
     const pick = () => {
       player.applyUpgrade(u.id);
       modalOverlay.style.display = 'none';
@@ -580,22 +585,130 @@ function openWorkshopModal(poi: WorldPoi): void {
 }
 
 // ============================================================================
-// WEAPON FIRE + PASSIVE FORTRESS PULSE + INSTANT RMB KINETIC BLAST
+// WEAPON FIRE, FUEL CISTERN CHAIN BLASTS & HALLS-OF-TORMENT AUTO-SKILLS
 // ============================================================================
+function handleFuelDetonation(box: WorldBox): void {
+  const bx = box.x;
+  const bz = box.z;
+  const rad = 8.4;
+
+  fx.spawnShockRing(bx, bz, rad, 0xff7838, 0.34);
+  fx.spawnChips(bx, 1.1, bz, 0, 1, 24, 0xff9842, 10.5, 1.35);
+  fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 10.0, 0.12);
+  addKick(player.x - bx, player.z - bz, 0.55);
+  hitstopTimer = Math.max(hitstopTimer, 0.032);
+
+  enemies.applyExplosion(bx, bz, rad, 22, 145, fx, enemyCbs, player);
+
+  // Chain-detonate nearby fuel cisterns!
+  const chained = world.damageFuelInRadius(bx, bz, rad + 1.0);
+  for (const nb of chained) {
+    if (nb.id !== box.id) handleFuelDetonation(nb);
+  }
+}
+
+function stepAutoSkills(dt: number): void {
+  // 1. AUTOMATIC MORTAR (targets densest horde cluster!)
+  const mortarRank = player.getRank('mortar');
+  if (mortarRank > 0) {
+    player.mortarTimer -= dt;
+    if (player.mortarTimer <= 0) {
+      const cluster = enemies.findDensestCluster(player.x, player.z, 25);
+      if (cluster) {
+        player.mortarTimer = Math.max(1.9, 4.3 - mortarRank * 0.55);
+        fx.queueMortar(cluster.x, cluster.z, 4.8 + mortarRank * 0.75, 75 + mortarRank * 25, 0.62);
+      } else {
+        player.mortarTimer = 0.4;
+      }
+    }
+  }
+
+  // 2. AUTOMATIC FLECHETTE BURST (fires piercing steel needles into closest approaching flank!)
+  const flechRank = player.getRank('flechette');
+  if (flechRank > 0) {
+    player.flechetteTimer -= dt;
+    if (player.flechetteTimer <= 0) {
+      const near = enemies.findNearestEnemy(player.x, player.z, 15.5);
+      if (near) {
+        player.flechetteTimer = Math.max(1.05, 2.5 - flechRank * 0.35);
+        const dx = near.x - player.x;
+        const dz = near.z - player.z;
+        const l = Math.hypot(dx, dz) || 1;
+        ballistics.spawnFragmentCone(
+          player.x + (dx / l) * 0.6,
+          player.z + (dz / l) * 0.6,
+          dx / l,
+          dz / l,
+          4 + flechRank * 2,
+          18 + flechRank * 6,
+          30,
+          0x8ac6e8
+        );
+      } else {
+        player.flechetteTimer = 0.35;
+      }
+    }
+  }
+
+  // 3. AUTOMATIC RAIL STRIKE (punches straight through 40+ enemies & shields in a line!)
+  const railRank = player.getRank('rail_strike');
+  if (railRank > 0) {
+    player.railTimer -= dt;
+    if (player.railTimer <= 0) {
+      const cluster = enemies.findDensestCluster(player.x, player.z, 26);
+      if (cluster) {
+        player.railTimer = Math.max(2.6, 5.4 - railRank * 0.65);
+        const dx = cluster.x - player.x;
+        const dz = cluster.z - player.z;
+        const l = Math.hypot(dx, dz) || 1;
+        enemies.applyRailLine(
+          player.x,
+          player.z,
+          dx / l,
+          dz / l,
+          28,
+          60 + railRank * 28,
+          player,
+          fx,
+          enemyCbs
+        );
+      } else {
+        player.railTimer = 0.45;
+      }
+    }
+  }
+
+  // 4. AUTOMATIC FORTRESS SHOCK RING (360° kinetic wave bowling surrounding hordes backward!)
+  const ringRank = player.getRank('shock_ring');
+  if (ringRank > 0) {
+    player.shockRingTimer -= dt;
+    if (player.shockRingTimer <= 0) {
+      const near = enemies.findNearestEnemy(player.x, player.z, 6.2 + ringRank * 0.6);
+      if (near) {
+        player.shockRingTimer = Math.max(2.3, 4.6 - ringRank * 0.55);
+        const r = 5.4 + ringRank * 0.85;
+        fx.spawnShockRing(player.x, player.z, r, 0x9f96e8, 0.3);
+        enemies.applyExplosion(player.x, player.z, r, 18 + ringRank * 2.5, 28 + ringRank * 10, fx, enemyCbs, player);
+      } else {
+        player.shockRingTimer = 0.35;
+      }
+    }
+  }
+}
+
 function fireWeapon(): void {
   const form = player.weaponForm;
   const braceFrac = player.brace / 100;
   const isBracedFull = player.brace >= 85;
-  const rateMul = 1 + player.getRank('fire_rate') * 0.10 + braceFrac * 0.14;
+  const rateMul = 1 + player.getRank('pierce') * 0.10 + braceFrac * 0.14;
   const isHeavyMod = player.hasWorkshop('heavy_caliber');
   const isTri = player.hasWorkshop('tri_fan');
 
-  // Pistol: deliberate & weighty; Uzi: rapid swarm shredder; Rifle: heavy piercer
-  let baseInterval = form === 'pistol' ? 0.36 : form === 'uzi' ? 0.10 : 0.23;
-  let baseSpeed = form === 'pistol' ? 40 : form === 'uzi' ? 35 : 52;
-  let baseDmg = form === 'pistol' ? 28 : form === 'uzi' ? 12 : 34;
-  let baseKb = form === 'pistol' ? 6.5 : form === 'uzi' ? 2.8 : 8.2;
-  let basePierce = form === 'pistol' ? 2 : form === 'uzi' ? 1 : 3;
+  let baseInterval = form === 'pistol' ? 0.34 : form === 'uzi' ? 0.095 : 0.22;
+  let baseSpeed = form === 'pistol' ? 42 : form === 'uzi' ? 36 : 54;
+  let baseDmg = form === 'pistol' ? 28 : form === 'uzi' ? 13 : 36;
+  let baseKb = form === 'pistol' ? 6.8 : form === 'uzi' ? 2.9 : 8.5;
+  let basePierce = form === 'pistol' ? 2 : form === 'uzi' ? 2 : 4;
   let baseSpread = (form === 'pistol' ? 0.015 : form === 'uzi' ? 0.068 : 0.014) * (1 - braceFrac * 0.5);
 
   if (isHeavyMod) {
@@ -604,12 +717,12 @@ function fireWeapon(): void {
     baseDmg *= 1.18;
   }
   if (isTri) {
-    baseDmg *= 0.75;
+    baseDmg *= 0.8;
   }
 
-  player.fireCooldown = Math.max(0.06, baseInterval / rateMul);
+  player.fireCooldown = Math.max(0.055, baseInterval / rateMul);
   player.muzzleTimer = 0.04;
-  player.recoilKick = (form === 'uzi' ? 0.26 : form === 'rifle' ? 0.75 : 0.6) * (1 - braceFrac * 0.35);
+  player.recoilKick = (form === 'uzi' ? 0.25 : form === 'rifle' ? 0.72 : 0.58) * (1 - braceFrac * 0.35);
 
   const muzzle = player.getMuzzleWorld();
   const ej = player.getEjectWorld();
@@ -618,17 +731,16 @@ function fireWeapon(): void {
 
   const fwdX = Math.sin(player.yaw);
   const fwdZ = Math.cos(player.yaw);
-  addKick(-fwdX, -fwdZ, form === 'uzi' ? 0.04 : 0.12);
+  addKick(-fwdX, -fwdZ, form === 'uzi' ? 0.04 : 0.11);
 
-  // Passive Fortress Brace payoff: every 5th shot while Braced unleashes an automatic Repulse Pulse!
   if (isBracedFull) {
     player.braceShotCounter++;
     if (player.braceShotCounter >= 5) {
       player.braceShotCounter = 0;
       const px = player.x + fwdX * 1.4;
       const pz = player.z + fwdZ * 1.4;
-      fx.spawnShockRing(px, pz, 3.6, 0xffe28a, 0.22);
-      enemies.applyPulsePush(px, pz, 3.6, 13.5, 16, fx, enemyCbs);
+      fx.spawnShockRing(px, pz, 3.8, 0xffe28a, 0.22);
+      enemies.applyExplosion(px, pz, 3.8, 14, 18, fx, enemyCbs, player);
     }
   }
 
@@ -684,34 +796,36 @@ function triggerKineticBlast(): void {
   const bx = player.x + fwdX * 1.2;
   const bz = player.z + fwdZ * 1.2;
 
-  fx.spawnShockRing(bx, bz, 5.2, 0xffe28a, 0.26);
+  fx.spawnShockRing(bx, bz, 5.4, 0xffe28a, 0.26);
   fx.spawnChips(bx, 1.0, bz, fwdX, fwdZ, 14, 0xffe28a, 8.8, 1.1);
   fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 7.5, 0.08);
   addKick(-fwdX, -fwdZ, 0.45);
 
   const hits = enemies.applyKineticBlast(player, fx, enemyCbs);
-  if (hits >= 3) hitstopTimer = Math.max(hitstopTimer, 0.028);
+  if (hits >= 4) hitstopTimer = Math.max(hitstopTimer, 0.025);
 }
 
 // ============================================================================
-// HORDE & SHIELD PHALANX DIRECTOR (MANAGEABLE MASSIVE TIDES -> 10:00 CLIMAX)
+// MASSIVE HORDE + SURPRISE EVENTS DIRECTOR (UP TO 550+ ENEMIES @ 120 FPS)
 // ============================================================================
 const enemyCbs: EnemyCallbacks = {
   onPlayerDamaged: (dmg, dirX, dirZ) => {
     if (state !== 'PLAYING' || player.slideIframe > 0) return;
     player.hp = Math.max(0, player.hp - dmg);
     dmgFlash = Math.min(0.9, dmgFlash + 0.55);
-    addKick(dirX, dirZ, 0.35);
+    addKick(dirX, dirZ, 0.32);
     fx.spawnChips(player.x, 1.0, player.z, -dirX, -dirZ, 6, 0xb8242a, 5.2, 0.9);
     if (player.hp <= 0) finishRun(false);
   },
-  onEnemyKilled: (enemy, _viaPhysics) => {
+  onEnemyKilled: (enemy) => {
     kills++;
-    const dataAmt = enemy.kind === 'boss' ? 120 : enemy.kind === 'ram' ? 6 : enemy.kind === 'shield' ? 3 : 1;
+    const dataAmt = enemy.kind === 'boss' ? 150 : enemy.kind === 'ram' ? 6 : enemy.kind === 'shield' ? 3 : 1;
     dataEarnedRun += dataAmt;
-    const xpAmt = enemy.kind === 'boss' ? 140 : enemy.kind === 'ram' ? 34 : enemy.kind === 'shield' ? 16 : 6;
-    spawnXp(enemy.x, enemy.z, xpAmt);
-
+    // Drop XP shards cleanly (always for elites, 50% for massive swarmers to keep XP crisp)
+    if (enemy.kind !== 'swarm' || kills % 2 === 0) {
+      const xpAmt = enemy.kind === 'boss' ? 160 : enemy.kind === 'ram' ? 32 : enemy.kind === 'shield' ? 16 : 8;
+      spawnXp(enemy.x, enemy.z, xpAmt);
+    }
     if (enemy.kind === 'boss') {
       world.clearTemporaryWalls();
       finishRun(true);
@@ -735,13 +849,15 @@ function startNewRun(): void {
   dataEarnedRun = 0;
   level = 1;
   xp = 0;
-  xpNext = 100;
+  xpNext = 95;
   weaponEvolved = false;
   climaxBossSpawned = false;
   workshopsUsed = 0;
-  swarmTimer = 0.4;
-  phalanxTimer = 70.0;
-  ramTimer = 180.0;
+  swarmTimer = 0.3;
+  phalanxTimer = 50.0;
+  ramTimer = 145.0;
+  surpriseTimer = 65.0;
+  surpriseCount = 0;
   hitstopTimer = 0;
   dmgFlash = 0;
   camFocusX = 0;
@@ -778,7 +894,7 @@ function findNearestPoi(maxDist: number): WorldPoi | null {
   let best: WorldPoi | null = null;
   let bestD = maxDist * maxDist;
   for (const p of list) {
-    if (p.kind === 'terminal') continue; // Keep world clean: only Workshops & Boss Beacons
+    if (p.kind === 'terminal') continue;
     const dSq = (p.x - player.x) ** 2 + (p.z - player.z) ** 2;
     if (dSq < bestD) {
       bestD = dSq;
@@ -788,72 +904,90 @@ function findNearestPoi(maxDist: number): WorldPoi | null {
   return best;
 }
 
-function stepFortressDirector(dt: number): void {
+function stepHordeDirector(dt: number): void {
+  const diff = 1 + runTime / 340;
+
   if (runTime >= BOSS_CLIMAX_SECONDS && !climaxBossSpawned) {
     climaxBossSpawned = true;
     const ang = player.yaw;
-    enemies.spawn('boss', player.x + Math.sin(ang) * 20, player.z + Math.cos(ang) * 20, 1 + runTime / 300);
+    enemies.spawn('boss', player.x + Math.sin(ang) * 22, player.z + Math.cos(ang) * 22, diff);
     showBanner('ARCHITEKTAS', 3.0);
   }
 
-  const living = enemies.getLivingCount();
-  const diff = 1 + runTime / 320;
+  // SURPRISE EVENTS (Avalanche of 120-180, Shield Encirclement Ring, Ram Stampede!)
+  surpriseTimer -= dt;
+  if (surpriseTimer <= 0) {
+    surpriseTimer = Math.max(55, 76 - runTime / 45);
+    const kindIdx = surpriseCount++ % 3;
+    if (kindIdx === 0) {
+      const count = Math.min(180, 95 + Math.floor(runTime * 0.22));
+      enemies.spawnAvalanche(player.x, player.z, Math.random() * Math.PI * 2, count, diff, world);
+      showBanner(`LAVINA · +${count}`, 2.6);
+    } else if (kindIdx === 1) {
+      const ringCount = Math.min(20, 12 + Math.floor(runTime / 90));
+      enemies.spawnShieldRing(player.x, player.z, ringCount, 22, diff, world);
+      showBanner('SKYDŲ APSUPTIS', 2.6);
+    } else {
+      const ramCount = Math.min(6, 3 + Math.floor(runTime / 150));
+      const baseA = Math.random() * Math.PI * 2;
+      for (let r = 0; r < ramCount; r++) {
+        const a = baseA + (r - (ramCount - 1) * 0.5) * 0.22;
+        const rx = player.x + Math.sin(a) * 27;
+        const rz = player.z + Math.cos(a) * 27;
+        if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
+      }
+      enemies.spawnAvalanche(player.x, player.z, baseA, 55, diff, world);
+      showBanner('TARANŲ ŠTURMAS', 2.6);
+    }
+  }
 
-  // 1. Massive, predictable Swarm rivers (scales smoothly from 24 up to 115 active enemies at 120 FPS!)
+  const living = enemies.getLivingCount();
+
+  // 1. Massive liquid swarm streams (scales smoothly from 45 up to 520 active enemies!)
   swarmTimer -= dt;
-  const targetMax = Math.min(115, 24 + Math.floor(runTime * 0.22));
+  const targetMax = Math.min(520, 45 + Math.floor(runTime * 0.85));
   if (swarmTimer <= 0 && living < targetMax) {
-    const batch = runTime < 45 ? 7 : runTime < 180 ? 11 : 15;
-    // Spawn in tight, readable river streams from 1-2 angles so you can manage & bowl them!
+    const batch = runTime < 45 ? 14 : runTime < 150 ? 24 : 34;
     const baseAng = Math.random() * Math.PI * 2;
-    const dist = 25 + Math.random() * 5;
+    const dist = 28 + Math.random() * 6;
     const cx = player.x + Math.sin(baseAng) * dist;
     const cz = player.z + Math.cos(baseAng) * dist;
 
     for (let k = 0; k < batch; k++) {
-      const sx = cx + (Math.random() - 0.5) * 7.5;
-      const sz = cz + (Math.random() - 0.5) * 7.5;
-      if (world.isPointBlocked(sx, sz, 0.5)) continue;
+      const sx = cx + (Math.random() - 0.5) * 11;
+      const sz = cz + (Math.random() - 0.5) * 11;
+      if (world.isPointBlocked(sx, sz, 0.45)) continue;
       enemies.spawn('swarm', sx, sz, diff);
     }
-    swarmTimer = Math.max(1.5, 2.7 - runTime / 420);
+    swarmTimer = Math.max(1.0, 2.2 - runTime / 450);
   }
 
-  // 2. LOTS of 5-stage Shield Phalanxes starting at 1:10 -> tactical shift!
+  // 2. Frequent Shield Phalanxes with swarmers pushing behind them!
   phalanxTimer -= dt;
-  if (phalanxTimer <= 0 && living < targetMax + 10) {
-    const phalanxCount = runTime < 180 ? 4 : runTime < 360 ? 5 : 6;
+  if (phalanxTimer <= 0 && living < targetMax + 30) {
+    const phCount = runTime < 180 ? 5 : runTime < 360 ? 7 : 9;
     const ang = Math.random() * Math.PI * 2;
-    const dist = 26;
-    const px = player.x + Math.sin(ang) * dist;
-    const pz = player.z + Math.cos(ang) * dist;
-    enemies.spawnShieldPhalanx(px, pz, player.x, player.z, phalanxCount, diff, world);
-    // Frequently spawn a second flanking phalanx later in the run!
-    if (runTime >= 240) {
-      const ang2 = ang + Math.PI * 0.65;
-      enemies.spawnShieldPhalanx(
-        player.x + Math.sin(ang2) * dist,
-        player.z + Math.cos(ang2) * dist,
-        player.x,
-        player.z,
-        Math.max(3, phalanxCount - 1),
-        diff,
-        world
-      );
-    }
-    phalanxTimer = Math.max(7.5, 13.5 - runTime / 90);
+    const dist = 29;
+    enemies.spawnShieldPhalanx(
+      player.x + Math.sin(ang) * dist,
+      player.z + Math.cos(ang) * dist,
+      player.x,
+      player.z,
+      phCount,
+      diff,
+      world
+    );
+    phalanxTimer = Math.max(6.5, 12.5 - runTime / 90);
   }
 
-  // 3. Heavy Battering Rams starting at 3:00
+  // 3. Heavy Battering Rams
   ramTimer -= dt;
-  if (ramTimer <= 0 && living < targetMax + 6) {
+  if (ramTimer <= 0 && living < targetMax + 15) {
     const ang = Math.random() * Math.PI * 2;
-    const rx = player.x + Math.sin(ang) * 26;
-    const rz = player.z + Math.cos(ang) * 26;
-    if (!world.isPointBlocked(rx, rz, 0.9)) {
-      enemies.spawn('ram', rx, rz, diff);
-    }
-    ramTimer = Math.max(10.0, 18.0 - runTime / 75);
+    const rx = player.x + Math.sin(ang) * 29;
+    const rz = player.z + Math.cos(ang) * 29;
+    if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
+    ramTimer = Math.max(8.5, 16.0 - runTime / 75);
   }
 }
 
@@ -866,18 +1000,18 @@ function updateXp(dt: number): void {
     const dx = player.x - s.x;
     const dz = player.z - s.z;
     const dSq = dx * dx + dz * dz;
-    if (dSq < 6.0 * 6.0) s.magnet = true;
+    if (dSq < 6.8 * 6.8) s.magnet = true;
     if (s.magnet) {
       const d = Math.sqrt(dSq) || 0.001;
-      s.x += (dx / d) * 16.0 * dt;
-      s.z += (dz / d) * 16.0 * dt;
-      if (dSq < 0.8 * 0.8) {
+      s.x += (dx / d) * 18.0 * dt;
+      s.z += (dz / d) * 18.0 * dt;
+      if (dSq < 0.85 * 0.85) {
         s.active = false;
         xp += s.xp;
         if (xp >= xpNext) {
           xp -= xpNext;
           level++;
-          xpNext = Math.round(100 + (level - 1) * 125 + (level - 1) * (level - 1) * 38);
+          xpNext = Math.round(95 + (level - 1) * 135 + (level - 1) * (level - 1) * 42);
           if (level === 3 && !weaponEvolved) openWeaponEvolutionModal();
           else openLevelUpModal();
         }
@@ -940,7 +1074,6 @@ window.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('keydown', (e) => {
   const code = e.code;
 
-  // Instant Pause / Resume with [J]
   if (code === 'KeyJ' && !e.repeat && (state === 'PLAYING' || state === 'PAUSED')) {
     e.preventDefault();
     togglePause();
@@ -1006,7 +1139,7 @@ function getMoveInput(): { moveX: number; moveZ: number } {
 }
 
 // ============================================================================
-// HUD UPDATE (MINIMAL TEXT)
+// HUD UPDATE
 // ============================================================================
 const projVec = new THREE.Vector3();
 function formatMMSS(sec: number): string {
@@ -1080,7 +1213,7 @@ function updateHud(): void {
     const p = pois[i];
     if (p.kind === 'terminal') continue;
     const dist = Math.hypot(p.x - player.x, p.z - player.z);
-    if (dist > 70 || dist < 6) continue;
+    if (dist > 72 || dist < 6) continue;
     projVec.set(p.x, 2.0, p.z).project(camera);
     const onScreen =
       projVec.z >= -1 && projVec.z <= 1 && Math.abs(projVec.x) <= 0.92 && Math.abs(projVec.y) <= 0.92;
@@ -1115,10 +1248,10 @@ function updateHud(): void {
 }
 
 // ============================================================================
-// MAIN LOOP (120 FPS LOCKED)
+// MAIN LOOP (120 FPS READY EVEN WITH 550+ ENEMIES)
 // ============================================================================
 let lastTime = performance.now();
-renderMetaMenu('TVIRTOVĖ // VILNIUS', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
+renderMetaMenu('ORDA // VILNIUS', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
 world.update(0, 0, 0);
 
 function tick(now: number): void {
@@ -1135,6 +1268,16 @@ function tick(now: number): void {
     dmgVignetteEl.style.opacity = dmgFlash.toFixed(3);
   }
 
+  const onMortarLand = (mx: number, mz: number, rad: number, dmg: number) => {
+    fx.spawnShockRing(mx, mz, rad, 0xe87d4a, 0.34);
+    fx.spawnChips(mx, 1.0, mz, 0, 1, 20, 0xffaa5c, 9.5, 1.25);
+    fx.triggerFlash(mx, 1.5, mz, 0xff9842, 9.0, 0.1);
+    addKick(player.x - mx, player.z - mz, 0.32);
+    enemies.applyExplosion(mx, mz, rad, 20, dmg, fx, enemyCbs, player);
+    const chained = world.damageFuelInRadius(mx, mz, rad);
+    for (const nb of chained) handleFuelDetonation(nb);
+  };
+
   if (state === 'PLAYING') {
     if (hitstopTimer > 0) {
       hitstopTimer = Math.max(0, hitstopTimer - dt);
@@ -1149,31 +1292,32 @@ function tick(now: number): void {
       }
 
       world.update(dt, player.x, player.z);
-      stepFortressDirector(dt);
+      stepHordeDirector(dt);
+      stepAutoSkills(dt);
 
       ballistics.update(dt, player, world, fx, {
-        getLivingEnemies: () => enemies.getHitQueries(),
-        onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) => {
-          return enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs);
-        },
+        queryEnemyCandidates: (minX, maxX, minZ, maxZ, out) =>
+          enemies.queryCandidates(minX, maxX, minZ, maxZ, out),
+        onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) =>
+          enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs),
         onBoxShattered: (box, dx, dz) => {
           addKick(dx, dz, box.material === 'concrete' ? 0.2 : 0.1);
-        }
+        },
+        onFuelDetonated: (box) => handleFuelDetonation(box)
       });
 
       enemies.update(dt, player, world, fx, enemyCbs);
       updateXp(dt);
-      fx.update(dt);
+      fx.update(dt, onMortarLand);
     }
   } else if (state !== 'PAUSED') {
     fx.update(dt);
   }
 
-  // Smooth zoomed-out Fortress camera
   const aimDx = aimWorld.x - player.x;
   const aimDz = aimWorld.z - player.z;
   const aimDist = Math.hypot(aimDx, aimDz);
-  const lead = state === 'PLAYING' && aimDist > 0.3 ? Math.min(2.6, aimDist * 0.14) : 0;
+  const lead = state === 'PLAYING' && aimDist > 0.3 ? Math.min(2.8, aimDist * 0.14) : 0;
   const desiredX = player.x + (aimDist > 0.3 ? (aimDx / aimDist) * lead : 0);
   const desiredZ = player.z + (aimDist > 0.3 ? (aimDz / aimDist) * lead : 0);
 
@@ -1193,14 +1337,14 @@ function tick(now: number): void {
   camera.position.set(fxCam + CAM_OFF_X, CAM_OFF_Y, fzCam + CAM_OFF_Z);
   camera.lookAt(fxCam, 0.85, fzCam);
 
-  const texel = 68 / 1024;
+  const texel = 76 / 1024;
   const sx = Math.round(camFocusX / texel) * texel;
   const sz = Math.round(camFocusZ / texel) * texel;
-  dirLight.position.set(sx + 18, 48, sz + 16);
+  dirLight.position.set(sx + 18, 52, sz + 16);
   dirLight.target.position.set(sx, 0, sz);
   dirLight.target.updateMatrixWorld();
 
-  playerLight.position.set(player.x, 2.8, player.z);
+  playerLight.position.set(player.x, 3.0, player.z);
 
   updateHud();
   renderer.render(scene, camera);

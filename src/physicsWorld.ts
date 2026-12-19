@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type MaterialKind = 'steel' | 'concrete' | 'glass';
+export type MaterialKind = 'steel' | 'concrete' | 'glass' | 'fuel';
 export type PoiKind = 'workshop' | 'terminal' | 'boss_beacon';
 
 export interface WorldBox {
@@ -140,6 +140,11 @@ export class PhysicsWorld {
     opacity: 0.52,
     flatShading: true
   });
+  private readonly fuelMat = new THREE.MeshLambertMaterial({
+    color: 0xc93b32,
+    emissive: 0x3a0c0a,
+    flatShading: true
+  });
 
   private readonly poiBaseGeo = new THREE.CylinderGeometry(1.1, 1.35, 0.35, 6);
   private readonly poiPostGeo = new THREE.BoxGeometry(0.68, 2.2, 0.68);
@@ -269,6 +274,8 @@ export class PhysicsWorld {
       this.addBox(group, boxes, key, ox, oz, -6.0, 6.0, 1.5, 1.1, 2.1, 'concrete');
       this.addBox(group, boxes, key, ox, oz, 6.0, 6.0, 1.5, 1.1, 2.1, 'concrete');
       this.addBox(group, boxes, key, ox, oz, 0, -9.0, 3.2, 0.22, 2.4, 'glass');
+      this.addBox(group, boxes, key, ox, oz, -10.5, 0.5, 0.85, 0.85, 1.55, 'fuel');
+      this.addBox(group, boxes, key, ox, oz, 10.5, -0.5, 0.85, 0.85, 1.55, 'fuel');
     } else {
       // POI placement (Workshop, Chaos Terminal, or Boss Beacon at distance >= 2)
       const poiRoll = hash2D(cx, cz, this.seed + 131);
@@ -337,6 +344,16 @@ export class PhysicsWorld {
       }
     }
 
+    if (! (cx === 0 && cz === 0)) {
+      const fuelCount = rng() < 0.55 ? 2 : 1;
+      for (let f = 0; f < fuelCount; f++) {
+        const fx = (rng() - 0.5) * 20;
+        const fz = (rng() - 0.5) * 20;
+        if (poi && Math.hypot(ox + fx - poi.x, oz + fz - poi.z) < 4.5) continue;
+        this.addBox(group, boxes, key, ox, oz, fx, fz, 0.85, 0.85, 1.55, 'fuel');
+      }
+    }
+
     return { cx, cz, key, group, boxes, poi };
   }
 
@@ -369,7 +386,9 @@ export class PhysicsWorld {
         ? this.steelMat
         : material === 'glass'
           ? this.glassMat
-          : this.concreteMats[0];
+          : material === 'fuel'
+            ? this.fuelMat
+            : this.concreteMats[0];
     const mesh = new THREE.Mesh(this.unitBoxGeo, mat);
     mesh.scale.set(halfW * 2, height, halfD * 2);
     mesh.position.set(lx, height * 0.5, lz);
@@ -377,7 +396,7 @@ export class PhysicsWorld {
     mesh.receiveShadow = true;
     group.add(mesh);
 
-    const maxHp = material === 'steel' ? 9999 : material === 'concrete' ? 95 : 14;
+    const maxHp = material === 'steel' ? 9999 : material === 'concrete' ? 95 : material === 'fuel' ? 18 : 14;
     boxes.push({
       id: this.nextBoxId++,
       chunkKey,
@@ -573,6 +592,21 @@ export class PhysicsWorld {
       }
     });
     return blocked;
+  }
+
+  damageFuelInRadius(cx: number, cz: number, radius: number): WorldBox[] {
+    const blown: WorldBox[] = [];
+    const rSq = radius * radius;
+    this.forEachBoxNear(cx - radius, cx + radius, cz - radius, cz + radius, (b) => {
+      if (b.material !== 'fuel' || b.destroyed) return;
+      const dx = b.x - cx;
+      const dz = b.z - cz;
+      if (dx * dx + dz * dz <= rSq) {
+        const res = this.damageBox(b, 999);
+        if (res.destroyedNow) blown.push(b);
+      }
+    });
+    return blown;
   }
 
   raycastSegment(
