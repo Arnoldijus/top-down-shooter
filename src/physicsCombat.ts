@@ -2,36 +2,29 @@ import * as THREE from 'three';
 import { PhysicsWorld, WorldBox } from './physicsWorld';
 
 export type WeaponForm = 'pistol' | 'uzi' | 'rifle';
-export type DoctrineId = 'kinetika' | 'geometrija' | 'skvarba' | 'slegis' | 'termika';
-export type WorkshopModId = 'tri_converger' | 'rail_burst' | 'ricochet_storm';
-export type DuoSynergyId =
-  | 'geo_kin_shock_bounce'
-  | 'sleg_term_inferno_cast'
-  | 'skv_geo_pierce_split'
-  | 'kin_term_vent_blast';
+export type UpgradeId =
+  | 'knockback'
+  | 'domino'
+  | 'pierce'
+  | 'shield_break'
+  | 'fire_rate'
+  | 'blast_cd'
+  | 'brace_speed'
+  | 'vitality';
+export type WorkshopModId = 'tri_fan' | 'heavy_caliber' | 'shrapnel_core';
 
-export interface DoctrineModuleDef {
-  id: string;
-  doctrine: DoctrineId;
+export interface UpgradeDef {
+  id: UpgradeId;
   name: string;
-  shortName: string;
+  stat: string;
+  color: string;
   maxRank: number;
-  desc: (nextRank: number) => string;
-}
-
-export interface DuoSynergyDef {
-  id: DuoSynergyId;
-  requires: [DoctrineId, DoctrineId];
-  name: string;
-  shortName: string;
-  desc: string;
 }
 
 export interface WorkshopModDef {
   id: WorkshopModId;
   name: string;
-  shortName: string;
-  desc: string;
+  stat: string;
 }
 
 export interface MetaSaveData {
@@ -40,157 +33,31 @@ export interface MetaSaveData {
   victories: number;
   bestTime: number;
   unlocks: {
-    startingRifleVelocity: number; // 0..3
-    extraCastCharge: number;       // 0..1
-    duoChanceBoost: number;        // 0..2
-    worldRichness: number;         // 0..2
+    baseVelocity: number;   // 0..3
+    baseBlast: number;      // 0..2
+    baseHp: number;         // 0..3
+    worldRichness: number;  // 0..2
   };
 }
 
-export const DOCTRINE_META: Record<DoctrineId, { label: string; color: string; hex: number }> = {
-  kinetika: { label: 'KINETIKA', color: '#e6b86a', hex: 0xe6b86a },
-  geometrija: { label: 'GEOMETRIJA', color: '#8ac6e8', hex: 0x8ac6e8 },
-  skvarba: { label: 'SKVARBA', color: '#d0dae6', hex: 0xd0dae6 },
-  slegis: { label: 'SLĖGIS', color: '#9f96e8', hex: 0x9f96e8 },
-  termika: { label: 'TERMIKA', color: '#e87d4a', hex: 0xe87d4a }
-};
-
-export const DOCTRINE_MODULES: readonly DoctrineModuleDef[] = [
-  {
-    id: 'kin_impact',
-    doctrine: 'kinetika',
-    name: 'SMŪGIO IMPULSAS',
-    shortName: 'IMPULSAS',
-    maxRank: 3,
-    desc: (r) => `+${r * 35}% kulkų atstūmimo jėgos ir +${r * 28} žalos, kai priešas trenkiasi į sieną`
-  },
-  {
-    id: 'kin_slide_boost',
-    doctrine: 'kinetika',
-    name: 'INERTINIS SLYDIMAS',
-    shortName: 'SLYDIMAS',
-    maxRank: 3,
-    desc: (r) => `Šūviai slydimo [SPACE] metu skrenda +${r * 22}% greičiau ir sukelia smūgio bangą`
-  },
-  {
-    id: 'geo_ricochet',
-    doctrine: 'geometrija',
-    name: 'RIKOŠETO KAMPAS',
-    shortName: 'RIKOŠETAS',
-    maxRank: 3,
-    desc: (r) => `+${r} papildomi atšokimai nuo plieno/skydų ir +${r * 30}% žalos po kiekvieno rikošeto`
-  },
-  {
-    id: 'geo_shrapnel',
-    doctrine: 'geometrija',
-    name: 'SKEVELDRŲ KŪGIS',
-    shortName: 'SKEVELDROS',
-    maxRank: 3,
-    desc: (r) => `Smūgis į plieną, skydą ar šarvus suskaldo kulką į ${2 + r} papildomas skeveldras`
-  },
-  {
-    id: 'skv_tungsten',
-    doctrine: 'skvarba',
-    name: 'VOLFRAMO ŠERDIS',
-    shortName: 'VOLFRAMAS',
-    maxRank: 3,
-    desc: (r) => `+${r * 22}% kulkos greičio, lengviau pramuša kiaurai tankią minią`
-  },
-  {
-    id: 'skv_armor_shred',
-    doctrine: 'skvarba',
-    name: 'SKYDŲ LAUŽYTOJAS',
-    shortName: 'LAUŽYTOJAS',
-    maxRank: 3,
-    desc: (r) => `+${r * 50}% greičiau sulamdo priešų skydus bei šarvus ir +${r * 28}% Omega [RMB] greičio`
-  },
-  {
-    id: 'sleg_vacuum',
-    doctrine: 'slegis',
-    name: 'VAKUUMO LAUKAS',
-    shortName: 'VAKUUMAS',
-    maxRank: 3,
-    desc: (r) => `Cast laukas [Q] traukia minią į centrą ir padidina spindulį +${(r * 0.7).toFixed(1)}m`
-  },
-  {
-    id: 'sleg_shock_deflect',
-    doctrine: 'slegis',
-    name: 'SLĖGIO BANGA',
-    shortName: 'BANGA',
-    maxRank: 3,
-    desc: (r) => `Omega [RMB] ir aušinimas [R] sukuria +${r * 35}% stipresnę bangą, atmušančią kulkas`
-  },
-  {
-    id: 'term_hot_casings',
-    doctrine: 'termika',
-    name: 'ĮKAITUSIOS GILZĖS',
-    shortName: 'GILZĖS',
-    maxRank: 3,
-    desc: (r) => `Išmetamos gilzės švyti karščiu ir degina tave besivejančius priešus (${16 + r * 9} dmg/s)`
-  },
-  {
-    id: 'term_vent_wave',
-    doctrine: 'termika',
-    name: 'KARŠČIO IŠLEIDIMAS',
-    shortName: 'AUŠINIMAS',
-    maxRank: 3,
-    desc: (r) => `Aktyvus aušinimas [R] padega aplinkinius priešus ir duoda +${r * 18}% šaudymo spartos 3.5s`
-  }
-];
-
-export const DUO_SYNERGIES: readonly DuoSynergyDef[] = [
-  {
-    id: 'geo_kin_shock_bounce',
-    requires: ['geometrija', 'kinetika'],
-    name: 'SINERGIJA: REZONANSINIS RIKOŠETAS',
-    shortName: '★ REZONANSAS',
-    desc: 'Kiekvienas kulkos rikošetas nuo plieno ar skydo sukuria kinetinę smūgio bangą atšokimo taške'
-  },
-  {
-    id: 'sleg_term_inferno_cast',
-    requires: ['slegis', 'termika'],
-    name: 'SINERGIJA: SLĖGIO KROSNIS',
-    shortName: '★ KROSNIS',
-    desc: 'Kulkos, atšokusios Cast lauke [Q], jį įkaitina ir pasibaigus laikui laukas sprogsta galinga banga'
-  },
-  {
-    id: 'skv_geo_pierce_split',
-    requires: ['skvarba', 'geometrija'],
-    name: 'SINERGIJA: SKVARBIOS SKEVELDROS',
-    shortName: '★ SKVARBA',
-    desc: 'Pramušus priešą kiaurai, kulka už jo nugaros išskyla į 2 rikošetuojančias skeveldras'
-  },
-  {
-    id: 'kin_term_vent_blast',
-    requires: ['kinetika', 'termika'],
-    name: 'SINERGIJA: GARO SMŪGIS',
-    shortName: '★ GARAS',
-    desc: 'Aktyvus aušinimas [R] išsviedžia priešus į sienas ir paleidžia 8 įkaitusias skeveldras aplinkui'
-  }
+export const UPGRADE_POOL: readonly UpgradeDef[] = [
+  { id: 'knockback', name: 'IMPULSAS', stat: '+25% ATSTŪMIMAS', color: '#e6b86a', maxRank: 4 },
+  { id: 'domino', name: 'DOMINO', stat: '+22 SUSIDŪRIMO ŽALA', color: '#e89b4a', maxRank: 4 },
+  { id: 'pierce', name: 'SKVARBA', stat: '+1 PRAMUŠIMAS', color: '#cfdbe6', maxRank: 4 },
+  { id: 'shield_break', name: 'LAUŽYMAS', stat: '+35% SKYDŲ ŽALA', color: '#8ac6e8', maxRank: 4 },
+  { id: 'fire_rate', name: 'SPARTA', stat: '+10% ŠŪVIŲ GREITIS', color: '#f0dcb4', maxRank: 4 },
+  { id: 'blast_cd', name: 'BANGA [RMB]', stat: '-18% LAUKIMAS · +15% PLOTIS', color: '#9f96e8', maxRank: 4 },
+  { id: 'brace_speed', name: 'TVIRTOVĖ', stat: '+35% ĮSITVIRTINIMAS', color: '#8fe0a4', maxRank: 3 },
+  { id: 'vitality', name: 'GYVYBĖS', stat: '+25 MAX HP · +25 HP', color: '#d96666', maxRank: 4 }
 ];
 
 export const WORKSHOP_MODS: readonly WorkshopModDef[] = [
-  {
-    id: 'tri_converger',
-    name: 'TRIJŲ KULKŲ KONVERGENCIJA',
-    shortName: '3X VĖDUOKLĖ',
-    desc: 'Ginklas šauna 3 kulkų vėduokle, kuri susieina ties taikikliu. Žiauriai efektyvu prieš minias ir rikošetams.'
-  },
-  {
-    id: 'rail_burst',
-    name: 'HIPERGARSINIS VAMZDIS',
-    shortName: 'HIPERGARSIS',
-    desc: 'Lėtesnis tempas, bet kiekviena kulka turi +65% greičio, pramuša minią kiaurai ir greitai lamdo skydus.'
-  },
-  {
-    id: 'ricochet_storm',
-    name: 'RIKOŠETŲ AUDRA',
-    shortName: 'AUDRA',
-    desc: '+32% šaudymo spartos, +2 garantuoti rikošetai nuo plieno ir mažesnis kaitimas.'
-  }
+  { id: 'tri_fan', name: '3X VĖDUOKLĖ', stat: '3 KULKOS · -25% ŽALA' },
+  { id: 'heavy_caliber', name: 'SUNKUS KALIBRAS', stat: '+45% SMŪGIS · +1 PRAMUŠIMAS' },
+  { id: 'shrapnel_core', name: 'SKEVELDROS', stat: 'SMŪGIS SKALDO Į 3' }
 ];
 
-const META_STORAGE_KEY = 'vilnius_physics_arpg_meta_v2';
+const META_STORAGE_KEY = 'vilnius_fortress_arpg_meta_v3';
 
 export function loadMetaSave(): MetaSaveData {
   try {
@@ -203,9 +70,9 @@ export function loadMetaSave(): MetaSaveData {
       victories: Math.max(0, Math.floor(p.victories ?? 0)),
       bestTime: Math.max(0, Number(p.bestTime ?? 0)),
       unlocks: {
-        startingRifleVelocity: Math.min(3, Math.max(0, Math.floor(p.unlocks?.startingRifleVelocity ?? 0))),
-        extraCastCharge: Math.min(1, Math.max(0, Math.floor(p.unlocks?.extraCastCharge ?? 0))),
-        duoChanceBoost: Math.min(2, Math.max(0, Math.floor(p.unlocks?.duoChanceBoost ?? 0))),
+        baseVelocity: Math.min(3, Math.max(0, Math.floor(p.unlocks?.baseVelocity ?? 0))),
+        baseBlast: Math.min(2, Math.max(0, Math.floor(p.unlocks?.baseBlast ?? 0))),
+        baseHp: Math.min(3, Math.max(0, Math.floor(p.unlocks?.baseHp ?? 0))),
         worldRichness: Math.min(2, Math.max(0, Math.floor(p.unlocks?.worldRichness ?? 0)))
       }
     };
@@ -215,12 +82,7 @@ export function loadMetaSave(): MetaSaveData {
       runsPlayed: 0,
       victories: 0,
       bestTime: 0,
-      unlocks: {
-        startingRifleVelocity: 0,
-        extraCastCharge: 0,
-        duoChanceBoost: 0,
-        worldRichness: 0
-      }
+      unlocks: { baseVelocity: 0, baseBlast: 0, baseHp: 0, worldRichness: 0 }
     };
   }
 }
@@ -229,7 +91,7 @@ export function saveMetaSave(data: MetaSaveData): void {
   try {
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(data));
   } catch {
-    // ignore storage errors
+    // ignore
   }
 }
 
@@ -240,7 +102,7 @@ function wrapAngle(a: number): number {
 }
 
 // ============================================================================
-// 120 FPS VISUAL FX + PHYSICAL BOUNCING BRASS SHELL CASINGS
+// 120 FPS FX POOL (TRACERS, SPARKS/DEBRIS, BOUNCING SHELLS, SHOCK RINGS)
 // ============================================================================
 interface TracerSeg {
   active: boolean;
@@ -269,7 +131,7 @@ interface ChipPart {
   color: number;
 }
 
-export interface ShellCasing {
+interface ShellCasing {
   active: boolean;
   x: number;
   y: number;
@@ -280,7 +142,6 @@ export interface ShellCasing {
   rotY: number;
   life: number;
   maxLife: number;
-  hot: boolean;
 }
 
 interface ShockRingFx {
@@ -306,7 +167,7 @@ export class PhysicsFx {
   private prevChips = 0;
 
   private readonly shellMesh: THREE.InstancedMesh;
-  readonly shells: ShellCasing[] = [];
+  private readonly shells: ShellCasing[] = [];
   private prevShells = 0;
 
   private readonly rings: ShockRingFx[] = [];
@@ -321,49 +182,37 @@ export class PhysicsFx {
   private readonly tmpColor = new THREE.Color();
 
   constructor() {
-    const tGeo = new THREE.BoxGeometry(0.042, 0.042, 1.0);
-    const tMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.86 });
+    const tGeo = new THREE.BoxGeometry(0.044, 0.044, 1.0);
+    const tMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
     this.tracerMesh = new THREE.InstancedMesh(tGeo, tMat, 96);
     this.tracerMesh.frustumCulled = false;
     this.tracerMesh.count = 0;
     this.tracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.tracerMesh);
     for (let i = 0; i < 96; i++) {
-      this.tracers.push({ active: false, x: 0, y: 1.1, z: 0, yaw: 0, len: 1, thick: 1, life: 0, maxLife: 0.06, color: 0xf2e4c2 });
+      this.tracers.push({ active: false, x: 0, y: 1.1, z: 0, yaw: 0, len: 1, thick: 1, life: 0, maxLife: 0.055, color: 0xf2e4c2 });
     }
 
     const cGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
     const cMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 240);
+    this.chipMesh = new THREE.InstancedMesh(cGeo, cMat, 260);
     this.chipMesh.frustumCulled = false;
     this.chipMesh.count = 0;
     this.chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.chipMesh);
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 260; i++) {
       this.chips.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, size: 1, color: 0xffffff });
     }
 
-    const sGeo = new THREE.BoxGeometry(0.06, 0.06, 0.16);
-    const sMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.shellMesh = new THREE.InstancedMesh(sGeo, sMat, 72);
+    const sGeo = new THREE.BoxGeometry(0.055, 0.055, 0.15);
+    const sMat = new THREE.MeshBasicMaterial({ color: 0xd4b26a });
+    this.shellMesh = new THREE.InstancedMesh(sGeo, sMat, 64);
     this.shellMesh.frustumCulled = false;
     this.shellMesh.count = 0;
     this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.shellMesh);
-    for (let i = 0; i < 72; i++) {
-      this.shells.push({
-        active: false,
-        x: 0,
-        y: 1,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        rotY: 0,
-        life: 0,
-        maxLife: 3.2,
-        hot: false
-      });
+    for (let i = 0; i < 64; i++) {
+      this.shells.push({ active: false, x: 0, y: 1, z: 0, vx: 0, vy: 0, vz: 0, rotY: 0, life: 0, maxLife: 2.6 });
     }
 
     const rGeo = new THREE.RingGeometry(0.84, 1.0, 28);
@@ -382,7 +231,7 @@ export class PhysicsFx {
       this.rings.push({ active: false, x: 0, z: 0, maxR: 3, life: 0, maxLife: 0.26, mesh, mat });
     }
 
-    this.flashLight = new THREE.PointLight(0xffd79e, 0, 13, 1.8);
+    this.flashLight = new THREE.PointLight(0xffd79e, 0, 14, 1.8);
     this.group.add(this.flashLight);
   }
 
@@ -455,30 +304,29 @@ export class PhysicsFx {
       slot.y = y + (Math.random() - 0.5) * 0.18;
       slot.z = z + (Math.random() - 0.5) * 0.2;
       slot.vx = Math.sin(ang) * spd;
-      slot.vy = 1.6 + Math.random() * 3.5;
+      slot.vy = 1.6 + Math.random() * 3.4;
       slot.vz = Math.cos(ang) * spd;
       slot.life = 0;
-      slot.maxLife = 0.22 + Math.random() * 0.26;
+      slot.maxLife = 0.2 + Math.random() * 0.24;
       slot.size = size * (0.65 + Math.random() * 0.65);
       slot.color = color;
     }
   }
 
-  spawnShell(x: number, y: number, z: number, ejectX: number, ejectZ: number, hot: boolean): void {
+  spawnShell(x: number, y: number, z: number, ejectX: number, ejectZ: number): void {
     let slot = this.shells.find((s) => !s.active);
     if (!slot) slot = this.shells.reduce((a, b) => (b.life > a.life ? b : a), this.shells[0]);
     slot.active = true;
     slot.x = x;
     slot.y = y;
     slot.z = z;
-    const spd = 2.6 + Math.random() * 1.4;
+    const spd = 2.6 + Math.random() * 1.3;
     slot.vx = ejectX * spd + (Math.random() - 0.5) * 0.8;
     slot.vy = 2.4 + Math.random() * 1.0;
     slot.vz = ejectZ * spd + (Math.random() - 0.5) * 0.8;
     slot.rotY = Math.random() * Math.PI * 2;
     slot.life = 0;
-    slot.maxLife = hot ? 4.0 : 3.0;
-    slot.hot = hot;
+    slot.maxLife = 2.5;
   }
 
   spawnShockRing(x: number, z: number, maxR: number, color = 0xe8d4b0, duration = 0.26): void {
@@ -591,20 +439,18 @@ export class PhysicsFx {
           s.vz *= 0.55;
         }
       }
-      const shrink = s.life > s.maxLife - 0.8 ? Math.max(0.05, (s.maxLife - s.life) / 0.8) : 1;
+      const shrink = s.life > s.maxLife - 0.7 ? Math.max(0.05, (s.maxLife - s.life) / 0.7) : 1;
       this.tmpPos.set(s.x, s.y, s.z);
       this.tmpEuler.set(0, s.rotY, 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.setScalar(s.hot ? 1.25 * shrink : shrink);
+      this.tmpScale.setScalar(shrink);
       this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
       this.shellMesh.setMatrixAt(sc, this.tmpMat);
-      this.shellMesh.setColorAt(sc, this.tmpColor.setHex(s.hot ? 0xff6e2b : 0xd4b26a));
       sc++;
     }
     this.shellMesh.count = sc;
     if (sc > 0 || this.prevShells > 0) {
       this.shellMesh.instanceMatrix.needsUpdate = true;
-      if (this.shellMesh.instanceColor) this.shellMesh.instanceColor.needsUpdate = true;
     }
     this.prevShells = sc;
 
@@ -626,28 +472,12 @@ export class PhysicsFx {
 }
 
 // ============================================================================
-// SLEEK KINETIC CONTAINMENT FIELD (CRISP RING + ROTATING INNER ARC, NO PANCAKE)
+// 2D ANALYTICAL BALLISTICS (PENETRATION, SHIELD RICOCHET, SHRAPNEL, GLASS)
 // ============================================================================
-export interface CastField {
-  active: boolean;
-  x: number;
-  z: number;
-  radius: number;
-  life: number;
-  maxLife: number;
-  heatStored: number;
-  group: THREE.Group;
-  ringMesh: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
-  innerRingMesh: THREE.Mesh;
-  innerRingMat: THREE.MeshBasicMaterial;
-}
-
 export interface Bullet {
   active: boolean;
-  fromPlayer: boolean;
   isFragment: boolean;
-  isOmega: boolean;
+  isHeavy: boolean;
   x: number;
   z: number;
   vx: number;
@@ -655,6 +485,7 @@ export interface Bullet {
   speed: number;
   damage: number;
   knockback: number;
+  pierceLeft: number;
   bouncesLeft: number;
   bounceCount: number;
   life: number;
@@ -669,10 +500,6 @@ export interface EnemyHitQuery {
   x: number;
   z: number;
   radius: number;
-  hasFrontShield: boolean;
-  yaw: number;
-  isArmored: boolean;
-  gravityPullRadius: number;
 }
 
 export interface BallisticCallbacks {
@@ -684,18 +511,15 @@ export interface BallisticCallbacks {
     hitZ: number,
     dirX: number,
     dirZ: number
-  ) => { reflected: boolean; nx: number; nz: number; armorHit: boolean; killed: boolean };
-  onBulletHitPlayer: (bullet: Bullet, dirX: number, dirZ: number) => void;
-  onShockwave: (x: number, z: number, radius: number, force: number, damage: number, color: number, ignites: boolean) => void;
+  ) => { reflected: boolean; nx: number; nz: number; shieldShattered: boolean; killed: boolean };
   onBoxShattered: (box: WorldBox, dirX: number, dirZ: number) => void;
 }
 
-const MAX_BULLETS = 240;
+const MAX_BULLETS = 220;
 
 export class BallisticSystem {
   readonly group = new THREE.Group();
   readonly bullets: Bullet[] = [];
-  readonly fields: CastField[] = [];
 
   private readonly bulletMesh: THREE.InstancedMesh;
   private prevBullets = 0;
@@ -718,70 +542,23 @@ export class BallisticSystem {
     for (let i = 0; i < MAX_BULLETS; i++) {
       this.bullets.push({
         active: false,
-        fromPlayer: true,
         isFragment: false,
-        isOmega: false,
+        isHeavy: false,
         x: 0,
         z: 0,
         vx: 0,
         vz: 0,
-        speed: 32,
-        damage: 18,
-        knockback: 3,
+        speed: 36,
+        damage: 20,
+        knockback: 4,
+        pierceLeft: 1,
         bouncesLeft: 1,
         bounceCount: 0,
         life: 0,
-        maxLife: 1.5,
+        maxLife: 1.4,
         color: 0xf2e4c2,
         ignoreBoxId: -1,
         hitEnemyIds: new Set<number>()
-      });
-    }
-
-    // Crisp hollow kinetic containment rings (no opaque flat pancake!)
-    const ringGeo = new THREE.RingGeometry(0.955, 1.0, 36);
-    ringGeo.rotateX(-Math.PI * 0.5);
-    const innerGeo = new THREE.RingGeometry(0.68, 0.705, 6);
-    innerGeo.rotateX(-Math.PI * 0.5);
-    for (let i = 0; i < 2; i++) {
-      const fGroup = new THREE.Group();
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: 0x8ac6e8,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      });
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-      ringMesh.position.y = 0.07;
-
-      const innerRingMat = new THREE.MeshBasicMaterial({
-        color: 0x8ac6e8,
-        transparent: true,
-        opacity: 0.35,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      });
-      const innerRingMesh = new THREE.Mesh(innerGeo, innerRingMat);
-      innerRingMesh.position.y = 0.05;
-
-      fGroup.add(ringMesh, innerRingMesh);
-      fGroup.visible = false;
-      this.group.add(fGroup);
-
-      this.fields.push({
-        active: false,
-        x: 0,
-        z: 0,
-        radius: 3.4,
-        life: 0,
-        maxLife: 4.5,
-        heatStored: 0,
-        group: fGroup,
-        ringMesh,
-        ringMat,
-        innerRingMesh,
-        innerRingMat
       });
     }
   }
@@ -791,30 +568,11 @@ export class BallisticSystem {
     this.bulletMesh.count = 0;
     this.prevBullets = 0;
     this.bulletMesh.instanceMatrix.needsUpdate = true;
-    for (const f of this.fields) {
-      f.active = false;
-      f.group.visible = false;
-    }
-  }
-
-  spawnCastField(x: number, z: number, radius: number, duration = 4.6): void {
-    const slot = this.fields.find((f) => !f.active) ?? this.fields[0];
-    slot.active = true;
-    slot.x = x;
-    slot.z = z;
-    slot.radius = radius;
-    slot.life = 0;
-    slot.maxLife = duration;
-    slot.heatStored = 0;
-    slot.group.position.set(x, 0, z);
-    slot.group.scale.setScalar(radius);
-    slot.group.visible = true;
   }
 
   spawnBullet(opts: {
-    fromPlayer: boolean;
     isFragment?: boolean;
-    isOmega?: boolean;
+    isHeavy?: boolean;
     x: number;
     z: number;
     dirX: number;
@@ -822,6 +580,7 @@ export class BallisticSystem {
     speed: number;
     damage: number;
     knockback: number;
+    pierceLeft: number;
     bouncesLeft: number;
     maxLife?: number;
     color?: number;
@@ -839,9 +598,8 @@ export class BallisticSystem {
     }
     if (!slot) slot = oldest;
     slot.active = true;
-    slot.fromPlayer = opts.fromPlayer;
     slot.isFragment = Boolean(opts.isFragment);
-    slot.isOmega = Boolean(opts.isOmega);
+    slot.isHeavy = Boolean(opts.isHeavy);
     slot.x = opts.x;
     slot.z = opts.z;
     slot.vx = opts.dirX * opts.speed;
@@ -849,36 +607,14 @@ export class BallisticSystem {
     slot.speed = opts.speed;
     slot.damage = opts.damage;
     slot.knockback = opts.knockback;
+    slot.pierceLeft = opts.pierceLeft;
     slot.bouncesLeft = opts.bouncesLeft;
     slot.bounceCount = 0;
     slot.life = 0;
-    slot.maxLife = opts.maxLife ?? (opts.isFragment ? 0.45 : 1.55);
-    slot.color = opts.color ?? (opts.fromPlayer ? 0xf2e4c2 : 0xe87058);
+    slot.maxLife = opts.maxLife ?? (opts.isFragment ? 0.38 : 1.35);
+    slot.color = opts.color ?? 0xf2e4c2;
     slot.ignoreBoxId = opts.ignoreBoxId ?? -1;
     slot.hitEnemyIds.clear();
-  }
-
-  displaceBulletsFromShockwave(cx: number, cz: number, radius: number, force: number): void {
-    const rSq = radius * radius;
-    for (let i = 0; i < this.bullets.length; i++) {
-      const b = this.bullets[i];
-      if (!b.active) continue;
-      const dx = b.x - cx;
-      const dz = b.z - cz;
-      const dSq = dx * dx + dz * dz;
-      if (dSq > rSq || dSq < 0.001) continue;
-      const d = Math.sqrt(dSq);
-      const falloff = 1 - d / radius;
-      b.vx += (dx / d) * force * falloff * 1.4;
-      b.vz += (dz / d) * force * falloff * 1.4;
-      b.speed = Math.hypot(b.vx, b.vz);
-      if (!b.fromPlayer) {
-        b.fromPlayer = true;
-        b.color = 0xf7d88b;
-        b.damage *= 1.8;
-        b.hitEnemyIds.clear();
-      }
-    }
   }
 
   spawnFragmentCone(
@@ -890,7 +626,6 @@ export class BallisticSystem {
     damage: number,
     speed: number,
     color: number,
-    bounces = 0,
     ignoreBoxId = -1
   ): void {
     const baseAng = Math.atan2(dirX, dirZ);
@@ -898,7 +633,6 @@ export class BallisticSystem {
       const frac = count > 1 ? k / (count - 1) - 0.5 : 0;
       const ang = baseAng + frac * 0.72 + (Math.random() - 0.5) * 0.14;
       this.spawnBullet({
-        fromPlayer: true,
         isFragment: true,
         x: x + Math.sin(ang) * 0.18,
         z: z + Math.cos(ang) * 0.18,
@@ -906,9 +640,10 @@ export class BallisticSystem {
         dirZ: Math.cos(ang),
         speed: speed * (0.85 + Math.random() * 0.3),
         damage,
-        knockback: 2.2,
-        bouncesLeft: bounces,
-        maxLife: 0.42,
+        knockback: 3.5,
+        pierceLeft: 1,
+        bouncesLeft: 0,
+        maxLife: 0.36,
         color,
         ignoreBoxId
       });
@@ -923,34 +658,7 @@ export class BallisticSystem {
     cbs: BallisticCallbacks
   ): void {
     const enemies = cbs.getLivingEnemies();
-    const hasShockBounce = player.hasDuo('geo_kin_shock_bounce');
-    const hasInfernoCast = player.hasDuo('sleg_term_inferno_cast');
-    const hasPierceSplit = player.hasDuo('skv_geo_pierce_split');
-    const geoRicRank = player.getModRank('geo_ricochet');
-    const geoShrapRank = player.getModRank('geo_shrapnel');
-    const skvRank = player.getModRank('skv_tungsten');
-
-    for (let i = 0; i < this.fields.length; i++) {
-      const f = this.fields[i];
-      if (!f.active) continue;
-      f.life += dt;
-      const frac = 1 - f.life / f.maxLife;
-      const heatFrac = Math.min(1, f.heatStored / 100);
-      f.innerRingMesh.rotation.y += dt * (1.2 + heatFrac * 2.4);
-      const col = heatFrac > 0.3 ? 0xe87d4a : 0x8ac6e8;
-      f.ringMat.color.setHex(col);
-      f.innerRingMat.color.setHex(col);
-      f.ringMat.opacity = Math.min(0.88, frac * 1.8);
-      f.innerRingMat.opacity = Math.min(0.45, frac * 0.9);
-
-      if (f.life >= f.maxLife) {
-        f.active = false;
-        f.group.visible = false;
-        if (hasInfernoCast && f.heatStored > 10) {
-          cbs.onShockwave(f.x, f.z, f.radius * 1.45, 14, 55 + f.heatStored * 0.7, 0xe87d4a, true);
-        }
-      }
-    }
+    const hasShrapnelMod = player.hasWorkshop('shrapnel_core');
 
     let activeCount = 0;
     for (let i = 0; i < this.bullets.length; i++) {
@@ -964,25 +672,9 @@ export class BallisticSystem {
       }
 
       if (b.isFragment) {
-        const drag = Math.max(0.2, 1 - dt * 2.4);
+        const drag = Math.max(0.2, 1 - dt * 2.6);
         b.vx *= drag;
         b.vz *= drag;
-      }
-
-      if (b.fromPlayer) {
-        for (let ei = 0; ei < enemies.length; ei++) {
-          const e = enemies[ei];
-          if (e.gravityPullRadius <= 0) continue;
-          const gx = e.x - b.x;
-          const gz = e.z - b.z;
-          const gSq = gx * gx + gz * gz;
-          if (gSq < e.gravityPullRadius * e.gravityPullRadius && gSq > 0.25) {
-            const gd = Math.sqrt(gSq);
-            const pull = (1 - gd / e.gravityPullRadius) * 44.0 * dt;
-            b.vx += (gx / gd) * pull;
-            b.vz += (gz / gd) * pull;
-          }
-        }
       }
 
       b.speed = Math.hypot(b.vx, b.vz);
@@ -996,118 +688,65 @@ export class BallisticSystem {
       const prevX = b.x;
       const prevZ = b.z;
 
-      let bouncedOnCast = false;
-      if (b.fromPlayer) {
-        for (let fi = 0; fi < this.fields.length; fi++) {
-          const f = this.fields[fi];
-          if (!f.active) continue;
-          const curD = Math.hypot(b.x - f.x, b.z - f.z);
-          const nextD = Math.hypot(b.x + dirX * stepDist - f.x, b.z + dirZ * stepDist - f.z);
-          if (curD <= f.radius && nextD > f.radius && b.bouncesLeft > 0) {
-            const nx = (f.x - b.x) / Math.max(0.01, curD);
-            const nz = (f.z - b.z) / Math.max(0.01, curD);
-            const dot = dirX * nx + dirZ * nz;
-            const rx = dirX - 2 * dot * nx;
-            const rz = dirZ - 2 * dot * nz;
-            b.vx = rx * b.speed;
-            b.vz = rz * b.speed;
-            b.bouncesLeft--;
-            b.bounceCount++;
-            b.damage *= 1 + 0.22 + geoRicRank * 0.25;
-            b.hitEnemyIds.clear();
-            if (hasInfernoCast) f.heatStored = Math.min(100, f.heatStored + 18);
-            fx.spawnChips(b.x, 1.05, b.z, nx, nz, 4, 0x8ac6e8, 4.5, 0.8);
-            bouncedOnCast = true;
-            break;
-          }
-        }
-      }
-
-      const wallHit = bouncedOnCast
-        ? null
-        : world.raycastSegment(b.x, b.z, dirX, dirZ, stepDist, b.ignoreBoxId);
+      const wallHit = world.raycastSegment(b.x, b.z, dirX, dirZ, stepDist, b.ignoreBoxId);
       const maxStep = wallHit ? wallHit.dist : stepDist;
-
       let bulletDead = false;
 
-      if (b.fromPlayer) {
-        for (let ei = 0; ei < enemies.length; ei++) {
-          const e = enemies[ei];
-          if (b.hitEnemyIds.has(e.id)) continue;
-          const fxE = e.x - b.x;
-          const fzE = e.z - b.z;
-          const proj = fxE * dirX + fzE * dirZ;
-          const hr = e.radius + (b.isOmega ? 0.3 : 0.16);
-          if (proj < -hr || proj > maxStep + hr) continue;
-          const ct = Math.max(0, Math.min(maxStep, proj));
-          const cx = b.x + dirX * ct - e.x;
-          const cz = b.z + dirZ * ct - e.z;
-          if (cx * cx + cz * cz > hr * hr) continue;
+      // Test enemy hits along segment
+      for (let ei = 0; ei < enemies.length; ei++) {
+        const e = enemies[ei];
+        if (b.hitEnemyIds.has(e.id)) continue;
+        const fxE = e.x - b.x;
+        const fzE = e.z - b.z;
+        const proj = fxE * dirX + fzE * dirZ;
+        const hr = e.radius + (b.isHeavy ? 0.24 : 0.16);
+        if (proj < -hr || proj > maxStep + hr) continue;
+        const ct = Math.max(0, Math.min(maxStep, proj));
+        const cx = b.x + dirX * ct - e.x;
+        const cz = b.z + dirZ * ct - e.z;
+        if (cx * cx + cz * cz > hr * hr) continue;
 
-          const hitX = b.x + dirX * ct;
-          const hitZ = b.z + dirZ * ct;
-          const res = cbs.onBulletHitEnemy(e.id, b, hitX, hitZ, dirX, dirZ);
+        const hitX = b.x + dirX * ct;
+        const hitZ = b.z + dirZ * ct;
+        const res = cbs.onBulletHitEnemy(e.id, b, hitX, hitZ, dirX, dirZ);
 
-          if (res.reflected) {
-            const dot = dirX * res.nx + dirZ * res.nz;
-            const rx = dirX - 2 * dot * res.nx;
-            const rz = dirZ - 2 * dot * res.nz;
-            b.x = hitX + res.nx * 0.14;
-            b.z = hitZ + res.nz * 0.14;
-            b.vx = rx * b.speed * 0.92;
-            b.vz = rz * b.speed * 0.92;
-            b.bounceCount++;
-            b.damage *= 1 + 0.25 + geoRicRank * 0.25;
-            b.hitEnemyIds.clear();
-            fx.spawnTracer(prevX, 1.08, prevZ, hitX, 1.08, hitZ, b.color);
-            fx.spawnChips(hitX, 1.08, hitZ, res.nx, res.nz, 7, 0xffd78a, 6.2, 0.9);
-            if (hasShockBounce) {
-              cbs.onShockwave(hitX, hitZ, 2.8, 9.5, 18, 0xe6b86a, false);
-            }
-            if (!b.isFragment && (geoShrapRank > 0 || b.isOmega)) {
-              this.spawnFragmentCone(hitX, hitZ, rx, rz, 2 + geoShrapRank, b.damage * 0.45, 22, 0xffd27a, 1);
-            }
-            bulletDead = b.bouncesLeft <= 0 && !b.isOmega;
-            b.bouncesLeft = Math.max(0, b.bouncesLeft - 1);
-            break;
-          }
-
-          b.hitEnemyIds.add(e.id);
-          const velKeep = b.isOmega ? 0.88 : 0.62 + skvRank * 0.08;
-          const nextSpeed = b.speed * velKeep;
-          if (!b.isFragment && hasPierceSplit && nextSpeed >= 12) {
-            this.spawnFragmentCone(hitX, hitZ, dirX, dirZ, 2, b.damage * 0.45, 22, 0x8ac6e8, 1);
-          }
-          if (!b.isFragment && res.armorHit && geoShrapRank > 0) {
-            this.spawnFragmentCone(hitX, hitZ, -dirX, -dirZ, 2 + geoShrapRank, b.damage * 0.4, 20, 0xf2c87a, 0);
-          }
-
-          if (nextSpeed < 13.5 || b.isFragment) {
-            fx.spawnTracer(prevX, 1.08, prevZ, hitX, 1.08, hitZ, b.color);
-            bulletDead = true;
-            break;
-          } else {
-            const defl = (Math.random() - 0.5) * 0.09;
-            const nAng = Math.atan2(dirX, dirZ) + defl;
-            b.vx = Math.sin(nAng) * nextSpeed;
-            b.vz = Math.cos(nAng) * nextSpeed;
-            b.speed = nextSpeed;
-            b.damage *= 0.82;
-          }
+        if (res.shieldShattered) {
+          // Shattered steel shield blasts metal shrapnel through the horde behind it!
+          this.spawnFragmentCone(hitX + dirX * 0.4, hitZ + dirZ * 0.4, dirX, dirZ, 5, 24, 24, 0x9fb4c8);
         }
-      } else {
-        const fxP = player.x - b.x;
-        const fzP = player.z - b.z;
-        const proj = fxP * dirX + fzP * dirZ;
-        const pr = 0.52;
-        if (proj >= -pr && proj <= maxStep + pr) {
-          const ct = Math.max(0, Math.min(maxStep, proj));
-          const cx = b.x + dirX * ct - player.x;
-          const cz = b.z + dirZ * ct - player.z;
-          if (cx * cx + cz * cz <= pr * pr) {
-            cbs.onBulletHitPlayer(b, dirX, dirZ);
-            bulletDead = true;
-          }
+
+        if (res.reflected) {
+          const dot = dirX * res.nx + dirZ * res.nz;
+          const rx = dirX - 2 * dot * res.nx;
+          const rz = dirZ - 2 * dot * res.nz;
+          b.x = hitX + res.nx * 0.14;
+          b.z = hitZ + res.nz * 0.14;
+          b.vx = rx * b.speed * 0.85;
+          b.vz = rz * b.speed * 0.85;
+          b.bounceCount++;
+          b.hitEnemyIds.clear();
+          fx.spawnTracer(prevX, 1.08, prevZ, hitX, 1.08, hitZ, b.color);
+          fx.spawnChips(hitX, 1.08, hitZ, res.nx, res.nz, 6, 0xffd78a, 6.0, 0.9);
+          if (b.bouncesLeft <= 0) bulletDead = true;
+          b.bouncesLeft = Math.max(0, b.bouncesLeft - 1);
+          break;
+        }
+
+        b.hitEnemyIds.add(e.id);
+        b.pierceLeft--;
+        if (!b.isFragment && hasShrapnelMod && b.pierceLeft <= 0) {
+          this.spawnFragmentCone(hitX, hitZ, dirX, dirZ, 3, b.damage * 0.42, 22, 0xffcf78);
+        }
+
+        if (b.pierceLeft <= 0 || b.isFragment) {
+          fx.spawnTracer(prevX, 1.08, prevZ, hitX, 1.08, hitZ, b.color);
+          bulletDead = true;
+          break;
+        } else {
+          // Velocity drop + slight deflection when punching through bodies
+          b.vx *= 0.84;
+          b.vz *= 0.84;
+          b.damage *= 0.84;
         }
       }
 
@@ -1124,35 +763,17 @@ export class BallisticSystem {
           const dot = dirX * wallHit.nx + dirZ * wallHit.nz;
           const rx = dirX - 2 * dot * wallHit.nx;
           const rz = dirZ - 2 * dot * wallHit.nz;
-          fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 6, 0xffd78a, 6.2, 0.9);
-          if (hasShockBounce && b.fromPlayer) {
-            cbs.onShockwave(wallHit.x, wallHit.z, 2.8, 9.5, 18, 0xe6b86a, false);
-          }
-
+          fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 5, 0xffd78a, 5.8, 0.85);
           if (b.bouncesLeft > 0) {
             b.x = wallHit.x + wallHit.nx * 0.08;
             b.z = wallHit.z + wallHit.nz * 0.08;
-            b.vx = rx * b.speed * 0.94;
-            b.vz = rz * b.speed * 0.94;
+            b.vx = rx * b.speed * 0.9;
+            b.vz = rz * b.speed * 0.9;
             b.bouncesLeft--;
             b.bounceCount++;
-            b.damage *= 1 + 0.28 + geoRicRank * 0.3;
+            b.damage *= 1.18;
             b.color = 0xffe296;
             b.hitEnemyIds.clear();
-            if (!b.isFragment && b.fromPlayer && (geoShrapRank > 0 || b.isOmega)) {
-              this.spawnFragmentCone(
-                b.x,
-                b.z,
-                rx,
-                rz,
-                2 + geoShrapRank,
-                b.damage * 0.42,
-                22,
-                0xffcf78,
-                geoShrapRank >= 2 ? 1 : 0,
-                box.id
-              );
-            }
           } else {
             b.active = false;
             continue;
@@ -1160,68 +781,33 @@ export class BallisticSystem {
         } else if (box.material === 'glass') {
           const dmgRes = world.damageBox(box, b.damage + 20);
           fx.spawnChips(wallHit.x, 1.1, wallHit.z, dirX, dirZ, 12, 0x9ce2f7, 7.2, 1.05);
-          if (dmgRes.destroyedNow && b.fromPlayer) {
+          if (dmgRes.destroyedNow) {
             cbs.onBoxShattered(box, dirX, dirZ);
-            this.spawnFragmentCone(
-              wallHit.x + dirX * 0.35,
-              wallHit.z + dirZ * 0.35,
-              dirX,
-              dirZ,
-              5,
-              22,
-              24,
-              0x9ce2f7,
-              0,
-              box.id
-            );
+            this.spawnFragmentCone(wallHit.x + dirX * 0.35, wallHit.z + dirZ * 0.35, dirX, dirZ, 5, 22, 24, 0x9ce2f7, box.id);
           }
           b.ignoreBoxId = box.id;
           b.x = wallHit.x + dirX * 0.15;
           b.z = wallHit.z + dirZ * 0.15;
-          b.vx *= 0.92;
-          b.vz *= 0.92;
         } else {
-          const dmgRes = world.damageBox(box, b.isOmega ? 65 : b.damage * 1.15);
-          fx.spawnChips(wallHit.x, 1.05, wallHit.z, wallHit.nx, wallHit.nz, 7, 0x8e8a82, 5.2, 1.0);
-          if (dmgRes.destroyedNow && b.fromPlayer) {
+          const dmgRes = world.damageBox(box, b.isHeavy ? 48 : b.damage * 1.1);
+          fx.spawnChips(wallHit.x, 1.05, wallHit.z, wallHit.nx, wallHit.nz, 6, 0x8e8a82, 5.0, 0.95);
+          if (dmgRes.destroyedNow) {
             cbs.onBoxShattered(box, dirX, dirZ);
-            this.spawnFragmentCone(
-              box.x + dirX * 0.5,
-              box.z + dirZ * 0.5,
-              dirX,
-              dirZ,
-              5,
-              28,
-              20,
-              0xa8a298,
-              0,
-              box.id
-            );
+            this.spawnFragmentCone(box.x + dirX * 0.5, box.z + dirZ * 0.5, dirX, dirZ, 5, 26, 20, 0xa8a298, box.id);
           }
-          if (b.isOmega) {
-            b.ignoreBoxId = box.id;
-            b.x = wallHit.x + dirX * 0.3;
-            b.z = wallHit.z + dirZ * 0.3;
-            b.vx *= 0.78;
-            b.vz *= 0.78;
-          } else {
-            b.active = false;
-            continue;
-          }
+          b.active = false;
+          continue;
         }
       } else {
         b.x += b.vx * dt;
         b.z += b.vz * dt;
-        if (b.isOmega) {
-          fx.spawnTracer(prevX, 1.08, prevZ, b.x, 1.08, b.z, 0xffe8a6, 1.65, 0.08);
-        }
       }
 
       this.tmpPos.set(b.x, 1.08, b.z);
       this.tmpEuler.set(0, Math.atan2(b.vx, b.vz), 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      const sx = b.isOmega ? 1.55 : b.isFragment ? 0.75 : 1.0;
-      const sz = b.isOmega ? 1.9 : b.isFragment ? 0.62 : 1.0;
+      const sx = b.isHeavy ? 1.35 : b.isFragment ? 0.72 : 1.0;
+      const sz = b.isHeavy ? 1.55 : b.isFragment ? 0.6 : 1.0;
       this.tmpScale.set(sx, sx, sz);
       this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
       this.bulletMesh.setMatrixAt(activeCount, this.tmpMat);
@@ -1239,7 +825,7 @@ export class BallisticSystem {
 }
 
 // ============================================================================
-// ARTICULATED PLAYER WITH EVOLVING WEAPON (PISTOL -> UZI OR LARGE RIFLE)
+// FORTRESS PLAYER (PASSIVE BRACE STANCE + RMB KINETIC BLAST + SLIDE)
 // ============================================================================
 export class PhysicsPlayer {
   readonly root = new THREE.Group();
@@ -1252,6 +838,8 @@ export class PhysicsPlayer {
   private readonly uziGroup = new THREE.Group();
   private readonly rifleGroup = new THREE.Group();
   private readonly muzzleFlash: THREE.Mesh;
+  private readonly braceRing: THREE.Mesh;
+  private readonly braceRingMat: THREE.MeshBasicMaterial;
 
   x = 0;
   z = 0;
@@ -1264,18 +852,15 @@ export class PhysicsPlayer {
   autoFire = false;
   weaponForm: WeaponForm = 'pistol';
 
-  heat = 0;
-  ventBoostTimer = 0;
-  ventCooldown = 0;
+  // Passive Fortress Brace (replaces manual overheat! Stand your ground -> become a fortress!)
+  brace = 0; // 0..100
+  braceShotCounter = 0;
 
-  omegaEnergy = 100;
-  omegaCharging = false;
-  omegaChargeTime = 0;
+  // Instant RMB Kinetic Blast (bowls whole lanes of enemies backward!)
+  blastCooldown = 0;
+  blastMaxCooldown = 2.8;
 
-  castCharges = 1;
-  maxCastCharges = 1;
-  castRechargeTimer = 0;
-
+  // Momentum Slide
   slideTimer = 0;
   slideCooldown = 0;
   slideIframe = 0;
@@ -1287,10 +872,10 @@ export class PhysicsPlayer {
   recoilKick = 0;
   walkPhase = 0;
 
-  modules: Record<string, number> = {};
-  duos = new Set<DuoSynergyId>();
+  upgrades: Partial<Record<UpgradeId, number>> = {};
   workshopMods = new Set<WorkshopModId>();
   metaVelocityRank = 0;
+  metaBlastRank = 0;
 
   private readonly moveOut = { x: 0, z: 0 };
 
@@ -1311,6 +896,20 @@ export class PhysicsPlayer {
     );
     sh.position.y = 0.03;
     this.root.add(sh);
+
+    // Subtle grounded Fortress Brace ring under player's feet
+    const brGeo = new THREE.RingGeometry(0.74, 0.84, 24);
+    brGeo.rotateX(-Math.PI * 0.5);
+    this.braceRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe6c882,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.braceRing = new THREE.Mesh(brGeo, this.braceRingMat);
+    this.braceRing.position.y = 0.05;
+    this.root.add(this.braceRing);
 
     this.pelvis.position.y = 0.72;
     this.root.add(this.pelvis);
@@ -1352,7 +951,7 @@ export class PhysicsPlayer {
     this.gunPivot.position.set(-0.24, 0.38, 0.2);
     this.torso.add(this.gunPivot);
 
-    // 1. PISTOL (Small, compact starting weapon — slow, every shot counts)
+    // 1. PISTOL
     const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.08, 0.28), metalMat);
     pSlide.position.set(0, 0.02, 0.12);
     const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.08), darkMat);
@@ -1360,7 +959,7 @@ export class PhysicsPlayer {
     pGrip.rotation.x = -0.22;
     this.pistolGroup.add(pSlide, pGrip);
 
-    // 2. UZI (Fast SMG evolution — compact boxy receiver + extended vertical mag)
+    // 2. UZI
     const uBody = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.42), darkMat);
     uBody.position.set(0, 0.02, 0.18);
     const uBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.18, 6), metalMat);
@@ -1371,7 +970,7 @@ export class PhysicsPlayer {
     this.uziGroup.add(uBody, uBarrel, uMag);
     this.uziGroup.visible = false;
 
-    // 3. LARGE RIFLE (Medium tempo, heavy long-barreled rifle with stock & optic)
+    // 3. LARGE RIFLE
     const rStock = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.12, 0.26), darkMat);
     rStock.position.set(0, 0.0, -0.14);
     const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.12, 0.62), darkMat);
@@ -1409,55 +1008,47 @@ export class PhysicsPlayer {
     this.vz = 0;
     this.yaw = 0;
     this.legYaw = 0;
-    this.maxHp = 100;
-    this.hp = 100;
+    this.maxHp = 100 + meta.unlocks.baseHp * 20;
+    this.hp = this.maxHp;
     this.setWeaponForm('pistol');
-    this.heat = 0;
-    this.ventBoostTimer = 0;
-    this.ventCooldown = 0;
-    this.omegaEnergy = 100;
-    this.omegaCharging = false;
-    this.omegaChargeTime = 0;
-    this.maxCastCharges = 1 + meta.unlocks.extraCastCharge;
-    this.castCharges = this.maxCastCharges;
-    this.castRechargeTimer = 0;
+    this.brace = 0;
+    this.braceShotCounter = 0;
+    this.metaVelocityRank = meta.unlocks.baseVelocity;
+    this.metaBlastRank = meta.unlocks.baseBlast;
+    this.blastMaxCooldown = Math.max(1.5, 2.8 - this.metaBlastRank * 0.35);
+    this.blastCooldown = 0;
     this.slideTimer = 0;
     this.slideCooldown = 0;
     this.slideIframe = 0;
     this.fireCooldown = 0;
     this.muzzleTimer = 0;
     this.recoilKick = 0;
-    this.modules = {};
-    this.duos.clear();
+    this.upgrades = {};
     this.workshopMods.clear();
-    this.metaVelocityRank = meta.unlocks.startingRifleVelocity;
     this.root.position.set(0, 0, 0);
   }
 
-  getModRank(id: string): number {
-    return this.modules[id] ?? 0;
-  }
-
-  hasDoctrine(doc: DoctrineId): boolean {
-    for (const m of DOCTRINE_MODULES) {
-      if (m.doctrine === doc && (this.modules[m.id] ?? 0) > 0) return true;
-    }
-    return false;
-  }
-
-  hasDuo(id: DuoSynergyId): boolean {
-    return this.duos.has(id);
+  getRank(id: UpgradeId): number {
+    return this.upgrades[id] ?? 0;
   }
 
   hasWorkshop(id: WorkshopModId): boolean {
     return this.workshopMods.has(id);
   }
 
-  addModule(id: string): number {
-    const def = DOCTRINE_MODULES.find((m) => m.id === id);
+  applyUpgrade(id: UpgradeId): number {
+    const def = UPGRADE_POOL.find((u) => u.id === id);
     if (!def) return 0;
-    const next = Math.min(def.maxRank, (this.modules[id] ?? 0) + 1);
-    this.modules[id] = next;
+    const prev = this.upgrades[id] ?? 0;
+    const next = Math.min(def.maxRank, prev + 1);
+    this.upgrades[id] = next;
+    if (id === 'vitality' && next > prev) {
+      this.maxHp += 25;
+      this.hp = Math.min(this.maxHp, this.hp + 25);
+    }
+    if (id === 'blast_cd') {
+      this.blastMaxCooldown = Math.max(1.1, (2.8 - this.metaBlastRank * 0.35) * Math.pow(0.82, next));
+    }
     return next;
   }
 
@@ -1471,9 +1062,10 @@ export class PhysicsPlayer {
       this.slideDirX = Math.sin(this.yaw);
       this.slideDirZ = Math.cos(this.yaw);
     }
-    this.slideTimer = 0.28;
-    this.slideIframe = 0.26;
-    this.slideCooldown = 0.88;
+    this.slideTimer = 0.27;
+    this.slideIframe = 0.28;
+    this.slideCooldown = 0.85;
+    this.brace = Math.max(0, this.brace - 45);
     fx.spawnChips(this.x, 0.14, this.z, -this.slideDirX, -this.slideDirZ, 6, 0x9aa4b0, 4.4, 0.85);
     return true;
   }
@@ -1489,26 +1081,9 @@ export class PhysicsPlayer {
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.slideCooldown = Math.max(0, this.slideCooldown - dt);
     this.slideIframe = Math.max(0, this.slideIframe - dt);
-    this.ventCooldown = Math.max(0, this.ventCooldown - dt);
-    this.ventBoostTimer = Math.max(0, this.ventBoostTimer - dt);
+    this.blastCooldown = Math.max(0, this.blastCooldown - dt);
     this.muzzleTimer = Math.max(0, this.muzzleTimer - dt);
     this.recoilKick *= Math.max(0, 1 - dt * 15);
-
-    this.omegaEnergy = Math.min(100, this.omegaEnergy + 22 * dt);
-    if (this.fireCooldown <= 0) {
-      this.heat = Math.max(0, this.heat - 24 * dt);
-    }
-    if (this.castCharges < this.maxCastCharges) {
-      this.castRechargeTimer += dt;
-      if (this.castRechargeTimer >= 6.0) {
-        this.castRechargeTimer = 0;
-        this.castCharges++;
-      }
-    }
-
-    if (this.omegaCharging) {
-      this.omegaChargeTime = Math.min(0.45, this.omegaChargeTime + dt);
-    }
 
     const toAimX = aimX - this.x;
     const toAimZ = aimZ - this.z;
@@ -1522,8 +1097,8 @@ export class PhysicsPlayer {
 
     if (this.slideTimer > 0) {
       this.slideTimer = Math.max(0, this.slideTimer - dt);
-      const frac = this.slideTimer / 0.28;
-      const spd = 8.8 + frac * 10.6;
+      const frac = this.slideTimer / 0.27;
+      const spd = 9.0 + frac * 10.8;
       this.vx = this.slideDirX * spd;
       this.vz = this.slideDirZ * spd;
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
@@ -1534,8 +1109,8 @@ export class PhysicsPlayer {
       const inLen = Math.hypot(moveX, moveZ);
       const nx = inLen > 0.01 ? moveX / inLen : 0;
       const nz = inLen > 0.01 ? moveZ / inLen : 0;
-      const formSpdMul = this.weaponForm === 'uzi' ? 1.08 : this.weaponForm === 'rifle' ? 0.96 : 1.02;
-      const spd = (this.omegaCharging ? 4.4 : 6.4) * formSpdMul * (this.ventBoostTimer > 0 ? 1.16 : 1.0);
+      const formSpdMul = this.weaponForm === 'uzi' ? 1.07 : this.weaponForm === 'rifle' ? 0.96 : 1.02;
+      const spd = 6.3 * formSpdMul;
       this.vx += (nx * spd - this.vx) * Math.min(1, dt * 22);
       this.vz += (nz * spd - this.vz) * Math.min(1, dt * 22);
       world.resolveCircleMove(this.x, this.z, this.x + this.vx * dt, this.z + this.vz * dt, 0.42, this.moveOut);
@@ -1552,8 +1127,23 @@ export class PhysicsPlayer {
       }
     }
 
-    const isSliding = this.slideTimer > 0;
+    // Passive Fortress Brace logic: stand your ground -> lock in like a fortress!
     const speed = Math.hypot(this.vx, this.vz);
+    const braceMul = 1 + this.getRank('brace_speed') * 0.35;
+    if (this.slideTimer <= 0 && speed < 1.3) {
+      this.brace = Math.min(100, this.brace + 44 * braceMul * dt);
+    } else {
+      this.brace = Math.max(0, this.brace - 48 * dt);
+    }
+
+    // Visual Brace Ring around boots
+    const braceFrac = this.brace / 100;
+    this.braceRingMat.opacity = braceFrac > 0.12 ? braceFrac * 0.65 : 0;
+    this.braceRingMat.color.setHex(braceFrac >= 0.85 ? 0xffe28a : 0x8ac6e8);
+    const ringS = 1.18 - braceFrac * 0.28;
+    this.braceRing.scale.setScalar(ringS);
+
+    const isSliding = this.slideTimer > 0;
     const swing = !isSliding && speed > 0.2 ? Math.sin(this.walkPhase) * 0.56 : 0;
     this.leftLeg.rotation.x = isSliding ? -0.9 : swing;
     this.rightLeg.rotation.x = isSliding ? 0.65 : -swing;

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import {
-  BallisticSystem,
   Bullet,
   EnemyHitQuery,
   PhysicsFx,
@@ -8,70 +7,56 @@ import {
 } from './physicsCombat';
 import { PhysicsWorld } from './physicsWorld';
 
-export type PhysicsEnemyKind = 'raider' | 'skirmisher' | 'riot' | 'tether' | 'juggernaut' | 'boss';
+export type HordeEnemyKind = 'swarm' | 'shield' | 'ram' | 'boss';
 
-interface ArmorPlates4 {
-  hp: [number, number, number, number]; // 0: front, 1: back, 2: right, 3: left
-  meshes: [THREE.Mesh, THREE.Mesh, THREE.Mesh, THREE.Mesh];
-}
-
-export interface PhysicsEnemy {
+export interface HordeEnemy {
   id: number;
-  kind: PhysicsEnemyKind;
+  kind: HordeEnemyKind;
   alive: boolean;
   dissolveProgress: number;
   x: number;
   z: number;
-  vx: number;
-  vz: number;
   knockVx: number;
   knockVz: number;
+  bowling: boolean;
   yaw: number;
   hp: number;
   maxHp: number;
   radius: number;
   hitFlash: number;
-  burnTimer: number;
-  burnTick: number;
   walkPhase: number;
-  flankSign: number;
-  actionTimer: number;
+  attackCd: number;
 
-  // Raider lunge state
-  subState: 'hunt' | 'windup' | 'lunge';
-  subTimer: number;
-  lungeDirX: number;
-  lungeDirZ: number;
-  lungeHitDone: boolean;
+  // Ram charge state
+  ramState: 'march' | 'windup' | 'charge' | 'stunned';
+  ramTimer: number;
+  ramDirX: number;
+  ramDirZ: number;
+  ramHitPlayer: boolean;
 
-  // 5-Stage Deforming Riot Shield (stages 1,2,3,4 -> 5 destroyed)
+  // 5-stage deforming steel shield (0..3 visible, 4 = shattered)
   shieldHp: number;
   shieldMaxHp: number;
-  shieldStage: number; // 0..3 visible, 4 = shattered/gone
+  shieldStage: number;
   shieldBroken: boolean;
   shieldRecoil: number;
 
   // Boss timers
   bossPhase: number;
   bossWallTimer: number;
-  bossShockTimer: number;
-  bossSummonTimer: number;
-
-  root: THREE.Group;
-  body: THREE.Group;
-  shieldMesh: THREE.Mesh | null;
-  gravityRing: THREE.Mesh | null;
-  plates: ArmorPlates4 | null;
-  mats: THREE.MeshLambertMaterial[];
-  baseHex: number[];
+  bossSlamTimer: number;
+  bossPhalanxTimer: number;
 }
 
 export interface EnemyCallbacks {
   onPlayerDamaged: (dmg: number, dirX: number, dirZ: number) => void;
-  onEnemyKilled: (enemy: PhysicsEnemy, viaRicochet: boolean) => void;
-  onShockwave: (x: number, z: number, radius: number, force: number, damage: number, color: number, ignites: boolean) => void;
+  onEnemyKilled: (enemy: HordeEnemy, viaPhysics: boolean) => void;
   onBossBanner: (text: string) => void;
 }
+
+const MAX_SWARM_INST = 150;
+const MAX_SHIELD_INST = 90;
+const MAX_RAM_INST = 24;
 
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -80,12 +65,7 @@ function wrapAngle(a: number): number {
 }
 
 /**
- * Generates 4 progressively dented, crumpled, jagged shield geometries matching the 5-stage sketch:
- * Stage 0 (1): Clean tall steel rectangle
- * Stage 1 (2): Dented edges & warped top-right corner
- * Stage 2 (3): Heavily battered, torn silhouette, narrower
- * Stage 3 (4): Tiny mangled scrap of metal
- * (Stage 4 / 5 = shattered & invisible)
+ * 4 progressively crumpled/dented steel shield meshes (Stage 5 = shattered)
  */
 function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
   if (stage === 0) {
@@ -93,7 +73,6 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
   }
   const shape = new THREE.Shape();
   if (stage === 1) {
-    // Stage 2: first big dents & bent corner
     shape.moveTo(-0.46, -0.60);
     shape.lineTo(0.42, -0.58);
     shape.lineTo(0.46, -0.10);
@@ -105,7 +84,6 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
     shape.lineTo(-0.38, -0.22);
     shape.closePath();
   } else if (stage === 2) {
-    // Stage 3: heavily crumpled & torn jagged steel
     shape.moveTo(-0.34, -0.46);
     shape.lineTo(0.24, -0.42);
     shape.lineTo(0.36, -0.06);
@@ -117,7 +95,6 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
     shape.lineTo(-0.36, -0.16);
     shape.closePath();
   } else {
-    // Stage 4: small battered scrap barely covering chest
     shape.moveTo(-0.18, -0.32);
     shape.lineTo(0.15, -0.24);
     shape.lineTo(0.20, 0.08);
@@ -127,14 +104,8 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
     shape.closePath();
   }
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.1,
-    bevelEnabled: false,
-    curveSegments: 1
-  });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.1, bevelEnabled: false, curveSegments: 1 });
   geo.translate(0, 0, -0.05);
-
-  // Add subtle 3D crumple bend along Z so light catches the dents!
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
@@ -147,69 +118,98 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
   return geo;
 }
 
-export class PhysicsEnemyManager {
+export class HordeEnemyManager {
   readonly group = new THREE.Group();
-  readonly enemies: PhysicsEnemy[] = [];
+  readonly enemies: HordeEnemy[] = [];
   private nextId = 1;
   private readonly moveOut = { x: 0, z: 0 };
   private readonly hitQueryScratch: EnemyHitQuery[] = [];
 
-  // Shared geometries (120 FPS Chromebook-safe even with 35+ enemies)
-  private readonly shadowGeo: THREE.CircleGeometry;
-  private readonly shadowMat: THREE.MeshBasicMaterial;
-
-  private readonly raiderBodyGeo = new THREE.BoxGeometry(0.42, 0.9, 0.28);
-  private readonly raiderHeadGeo = new THREE.SphereGeometry(0.15, 6, 5);
-
-  private readonly skirmBodyGeo = new THREE.BoxGeometry(0.44, 0.96, 0.28);
-  private readonly skirmGunGeo = new THREE.BoxGeometry(0.08, 0.09, 0.56);
-
-  private readonly riotBodyGeo = new THREE.BoxGeometry(0.54, 1.08, 0.34);
-  private readonly riotHeadGeo = new THREE.SphereGeometry(0.16, 7, 5);
-  private readonly shieldStageGeos: [
-    THREE.BufferGeometry,
-    THREE.BufferGeometry,
-    THREE.BufferGeometry,
-    THREE.BufferGeometry
+  // Ultra-fast InstancedMesh horde rendering (<10 draw calls for 140+ enemies!)
+  private readonly swarmBodyMesh: THREE.InstancedMesh;
+  private readonly swarmHeadMesh: THREE.InstancedMesh;
+  private readonly shieldStageMeshes: [
+    THREE.InstancedMesh,
+    THREE.InstancedMesh,
+    THREE.InstancedMesh,
+    THREE.InstancedMesh
   ];
+  private readonly ramBodyMesh: THREE.InstancedMesh;
+  private readonly ramHeadMesh: THREE.InstancedMesh;
+  private readonly shadowMesh: THREE.InstancedMesh;
 
-  private readonly tetherBodyGeo = new THREE.CylinderGeometry(0.24, 0.34, 1.45, 6);
-  private readonly tetherCoreGeo = new THREE.OctahedronGeometry(0.28, 0);
-  private readonly gravityRingGeo: THREE.RingGeometry;
+  // Dedicated 3D model for the 10:00 Boss
+  private readonly bossGroup = new THREE.Group();
+  private readonly bossMat: THREE.MeshLambertMaterial;
 
-  private readonly jugBodyGeo = new THREE.BoxGeometry(0.86, 1.32, 0.62);
-  private readonly jugHeadGeo = new THREE.BoxGeometry(0.36, 0.32, 0.34);
-  private readonly plateFBGeo = new THREE.BoxGeometry(0.92, 1.02, 0.14);
-  private readonly plateLRGeo = new THREE.BoxGeometry(0.14, 1.02, 0.68);
-
-  private readonly bossBodyGeo = new THREE.CylinderGeometry(0.58, 0.72, 2.05, 8);
-  private readonly bossCrownGeo = new THREE.OctahedronGeometry(0.42, 0);
+  private readonly tmpMat = new THREE.Matrix4();
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpColor = new THREE.Color();
 
   constructor() {
-    this.shadowGeo = new THREE.CircleGeometry(0.48, 8);
-    this.shadowGeo.rotateX(-Math.PI * 0.5);
-    this.shadowMat = new THREE.MeshBasicMaterial({
+    const makeInst = (geo: THREE.BufferGeometry, mat: THREE.Material, cap: number, castShadow = true) => {
+      const im = new THREE.InstancedMesh(geo, mat, cap);
+      im.frustumCulled = false;
+      im.count = 0;
+      im.castShadow = castShadow;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.group.add(im);
+      return im;
+    };
+
+    const bodyMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    const headMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    const shieldMat = new THREE.MeshLambertMaterial({ color: 0x8ea4ba, flatShading: true });
+    const shGeo = new THREE.CircleGeometry(0.46, 8);
+    shGeo.rotateX(-Math.PI * 0.5);
+    const shMat = new THREE.MeshBasicMaterial({
       color: 0x05070a,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.44,
       depthWrite: false
     });
-    this.shieldStageGeos = [
-      createShieldStageGeometry(0),
-      createShieldStageGeometry(1),
-      createShieldStageGeometry(2),
-      createShieldStageGeometry(3)
+
+    this.shadowMesh = makeInst(shGeo, shMat, MAX_SWARM_INST + MAX_RAM_INST, false);
+    this.swarmBodyMesh = makeInst(new THREE.BoxGeometry(0.44, 0.94, 0.3), bodyMat, MAX_SWARM_INST);
+    this.swarmHeadMesh = makeInst(new THREE.SphereGeometry(0.15, 6, 5), headMat, MAX_SWARM_INST, false);
+
+    this.shieldStageMeshes = [
+      makeInst(createShieldStageGeometry(0), shieldMat, MAX_SHIELD_INST),
+      makeInst(createShieldStageGeometry(1), shieldMat, MAX_SHIELD_INST),
+      makeInst(createShieldStageGeometry(2), shieldMat, MAX_SHIELD_INST),
+      makeInst(createShieldStageGeometry(3), shieldMat, MAX_SHIELD_INST)
     ];
-    this.gravityRingGeo = new THREE.RingGeometry(4.1, 4.3, 28);
-    this.gravityRingGeo.rotateX(-Math.PI * 0.5);
+
+    this.ramBodyMesh = makeInst(new THREE.BoxGeometry(0.96, 1.38, 0.72), bodyMat, MAX_RAM_INST);
+    this.ramHeadMesh = makeInst(new THREE.BoxGeometry(0.4, 0.36, 0.38), headMat, MAX_RAM_INST, false);
+
+    // Boss mesh
+    this.bossMat = new THREE.MeshLambertMaterial({ color: 0x2c3440, flatShading: true });
+    const bHull = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.82, 2.25, 8), this.bossMat);
+    bHull.position.y = 1.15;
+    bHull.castShadow = true;
+    const bCrown = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.45, 0),
+      new THREE.MeshLambertMaterial({ color: 0xe89b4a, emissive: 0x6e3a10, flatShading: true })
+    );
+    bCrown.position.y = 2.6;
+    this.bossGroup.add(bHull, bCrown);
+    this.bossGroup.visible = false;
+    this.group.add(this.bossGroup);
   }
 
   clear(): void {
-    for (const e of this.enemies) {
-      this.group.remove(e.root);
-      for (const m of e.mats) m.dispose();
-    }
     this.enemies.length = 0;
+    this.swarmBodyMesh.count = 0;
+    this.swarmHeadMesh.count = 0;
+    this.ramBodyMesh.count = 0;
+    this.ramHeadMesh.count = 0;
+    this.shadowMesh.count = 0;
+    for (const sm of this.shieldStageMeshes) sm.count = 0;
+    this.bossGroup.visible = false;
   }
 
   getLivingCount(): number {
@@ -218,7 +218,7 @@ export class PhysicsEnemyManager {
     return n;
   }
 
-  getActiveBoss(): PhysicsEnemy | null {
+  getActiveBoss(): HordeEnemy | null {
     for (let i = 0; i < this.enemies.length; i++) {
       if (this.enemies[i].alive && this.enemies[i].kind === 'boss') return this.enemies[i];
     }
@@ -231,26 +231,13 @@ export class PhysicsEnemyManager {
       const e = this.enemies[i];
       if (!e.alive) continue;
       if (count >= this.hitQueryScratch.length) {
-        this.hitQueryScratch.push({
-          id: e.id,
-          x: e.x,
-          z: e.z,
-          radius: e.radius,
-          hasFrontShield: e.kind === 'riot' && !e.shieldBroken,
-          yaw: e.yaw,
-          isArmored: e.kind === 'juggernaut',
-          gravityPullRadius: e.kind === 'tether' ? 4.4 : 0
-        });
+        this.hitQueryScratch.push({ id: e.id, x: e.x, z: e.z, radius: e.radius });
       } else {
         const q = this.hitQueryScratch[count];
         q.id = e.id;
         q.x = e.x;
         q.z = e.z;
         q.radius = e.radius;
-        q.hasFrontShield = e.kind === 'riot' && !e.shieldBroken;
-        q.yaw = e.yaw;
-        q.isArmored = e.kind === 'juggernaut';
-        q.gravityPullRadius = e.kind === 'tether' ? 4.4 : 0;
       }
       count++;
     }
@@ -258,198 +245,167 @@ export class PhysicsEnemyManager {
     return this.hitQueryScratch;
   }
 
-  spawn(kind: PhysicsEnemyKind, x: number, z: number, diffMul = 1.0): PhysicsEnemy {
+  spawn(kind: HordeEnemyKind, x: number, z: number, diffMul = 1.0): HordeEnemy {
     const id = this.nextId++;
-    const root = new THREE.Group();
-    root.position.set(x, 0, z);
-
-    const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
-    shadow.position.y = 0.025;
-    if (kind === 'juggernaut') shadow.scale.setScalar(1.65);
-    else if (kind === 'boss') shadow.scale.setScalar(2.1);
-    root.add(shadow);
-
-    const body = new THREE.Group();
-    root.add(body);
-
-    const mats: THREE.MeshLambertMaterial[] = [];
-    const baseHex: number[] = [];
-    const makeMat = (hex: number) => {
-      const m = new THREE.MeshLambertMaterial({ color: hex, flatShading: true });
-      mats.push(m);
-      baseHex.push(hex);
-      return m;
-    };
-
-    let shieldMesh: THREE.Mesh | null = null;
-    let gravityRing: THREE.Mesh | null = null;
-    let plates: ArmorPlates4 | null = null;
-    let maxHp = 34;
-    let radius = 0.42;
+    let maxHp = Math.round(24 * diffMul);
+    let radius = 0.4;
     let shieldMaxHp = 0;
 
-    if (kind === 'raider') {
-      // Unarmored, fast, aggressive flanker-lunger
-      maxHp = Math.round(30 * diffMul);
-      radius = 0.41;
-      const mBody = makeMat(0x6e3130);
-      const mHead = makeMat(0xcbb9a6);
-      const torso = new THREE.Mesh(this.raiderBodyGeo, mBody);
-      torso.position.y = 0.68;
-      torso.castShadow = true;
-      const head = new THREE.Mesh(this.raiderHeadGeo, mHead);
-      head.position.set(0, 1.24, 0.06);
-      body.add(torso, head);
-    } else if (kind === 'skirmisher') {
-      // Unarmored agile ranged shooter
-      maxHp = Math.round(36 * diffMul);
-      radius = 0.42;
-      const mBody = makeMat(0x525d4c);
-      const mHead = makeMat(0xc8b8a4);
-      const mGun = makeMat(0x23272c);
-      const torso = new THREE.Mesh(this.skirmBodyGeo, mBody);
-      torso.position.y = 0.72;
-      torso.castShadow = true;
-      const head = new THREE.Mesh(this.raiderHeadGeo, mHead);
-      head.position.set(0, 1.32, 0.04);
-      const gun = new THREE.Mesh(this.skirmGunGeo, mGun);
-      gun.position.set(-0.24, 0.88, 0.28);
-      body.add(torso, head, gun);
-    } else if (kind === 'riot') {
-      // Rare Elite with 5-Stage Deforming / Denting Steel Shield!
-      maxHp = Math.round(68 * diffMul);
-      shieldMaxHp = Math.round(95 * diffMul);
-      radius = 0.52;
-      const mBody = makeMat(0x2f3742);
-      const mHead = makeMat(0xc4b6a4);
-      const mShield = makeMat(0x889cb0);
-      const torso = new THREE.Mesh(this.riotBodyGeo, mBody);
-      torso.position.y = 0.78;
-      torso.castShadow = true;
-      const head = new THREE.Mesh(this.riotHeadGeo, mHead);
-      head.position.set(0, 1.46, 0.04);
-      shieldMesh = new THREE.Mesh(this.shieldStageGeos[0], mShield);
-      shieldMesh.position.set(0.06, 0.84, 0.44);
-      shieldMesh.rotation.y = 0.22;
-      shieldMesh.castShadow = true;
-      body.add(torso, head, shieldMesh);
-    } else if (kind === 'tether') {
-      maxHp = Math.round(78 * diffMul);
-      radius = 0.48;
-      const mHull = makeMat(0x2d2b3d);
-      const mCore = makeMat(0x9b8ce8);
-      mCore.emissive.setHex(0x3a2d75);
-      const hull = new THREE.Mesh(this.tetherBodyGeo, mHull);
-      hull.position.y = 1.15;
-      hull.castShadow = true;
-      const core = new THREE.Mesh(this.tetherCoreGeo, mCore);
-      core.position.y = 2.08;
-      gravityRing = new THREE.Mesh(
-        this.gravityRingGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0x9b8ce8,
-          transparent: true,
-          opacity: 0.2,
-          side: THREE.DoubleSide,
-          depthWrite: false
-        })
-      );
-      gravityRing.position.y = 0.06;
-      root.add(gravityRing);
-      body.add(hull, core);
-    } else if (kind === 'juggernaut') {
-      maxHp = Math.round(145 * diffMul);
+    if (kind === 'shield') {
+      maxHp = Math.round(48 * diffMul);
+      shieldMaxHp = Math.round(85 * diffMul);
+      radius = 0.5;
+    } else if (kind === 'ram') {
+      maxHp = Math.round(160 * diffMul);
       radius = 0.78;
-      const mCore = makeMat(0x6e3634);
-      const mHead = makeMat(0x42464e);
-      const torso = new THREE.Mesh(this.jugBodyGeo, mCore);
-      torso.position.y = 0.98;
-      torso.castShadow = true;
-      const head = new THREE.Mesh(this.jugHeadGeo, mHead);
-      head.position.set(0, 1.78, 0.04);
-      body.add(torso, head);
-
-      const pMatF = makeMat(0x7d8690);
-      const pMatB = makeMat(0x7d8690);
-      const pMatR = makeMat(0x7d8690);
-      const pMatL = makeMat(0x7d8690);
-      const pF = new THREE.Mesh(this.plateFBGeo, pMatF);
-      pF.position.set(0, 0.98, 0.41);
-      const pB = new THREE.Mesh(this.plateFBGeo, pMatB);
-      pB.position.set(0, 0.98, -0.41);
-      const pR = new THREE.Mesh(this.plateLRGeo, pMatR);
-      pR.position.set(-0.52, 0.98, 0);
-      const pL = new THREE.Mesh(this.plateLRGeo, pMatL);
-      pL.position.set(0.52, 0.98, 0);
-      body.add(pF, pB, pR, pL);
-
-      const plateHp = Math.round(55 * diffMul);
-      plates = {
-        hp: [plateHp, plateHp, plateHp, plateHp],
-        meshes: [pF, pB, pR, pL]
-      };
-    } else {
-      // 10-MINUTE CLIMAX BOSS: ARCHITEKTAS
-      maxHp = Math.round(920 * diffMul);
-      radius = 0.98;
-      const mBody = makeMat(0x282f3a);
-      const mCrown = makeMat(0xe89b4a);
-      mCrown.emissive.setHex(0x6e3a10);
-      const hull = new THREE.Mesh(this.bossBodyGeo, mBody);
-      hull.position.y = 1.15;
-      hull.castShadow = true;
-      const crown = new THREE.Mesh(this.bossCrownGeo, mCrown);
-      crown.position.y = 2.48;
-      body.add(hull, crown);
+    } else if (kind === 'boss') {
+      maxHp = Math.round(1100 * diffMul);
+      radius = 1.05;
     }
 
-    this.group.add(root);
-
-    const e: PhysicsEnemy = {
+    const e: HordeEnemy = {
       id,
       kind,
       alive: true,
       dissolveProgress: 0,
       x,
       z,
-      vx: 0,
-      vz: 0,
       knockVx: 0,
       knockVz: 0,
-      yaw: Math.random() * Math.PI * 2,
+      bowling: false,
+      yaw: 0,
       hp: maxHp,
       maxHp,
       radius,
       hitFlash: 0,
-      burnTimer: 0,
-      burnTick: 0,
       walkPhase: Math.random() * 6.28,
-      flankSign: id % 2 === 0 ? 1 : -1,
-      actionTimer: 0.9 + Math.random() * 1.1,
-      subState: 'hunt',
-      subTimer: 0,
-      lungeDirX: 0,
-      lungeDirZ: 1,
-      lungeHitDone: false,
+      attackCd: 0.4 + Math.random() * 0.6,
+      ramState: 'march',
+      ramTimer: 1.5 + Math.random() * 1.2,
+      ramDirX: 0,
+      ramDirZ: 1,
+      ramHitPlayer: false,
       shieldHp: shieldMaxHp,
       shieldMaxHp,
       shieldStage: 0,
-      shieldBroken: kind !== 'riot',
+      shieldBroken: kind !== 'shield',
       shieldRecoil: 0,
       bossPhase: 1,
       bossWallTimer: 2.0,
-      bossShockTimer: 3.4,
-      bossSummonTimer: 7.0,
-      root,
-      body,
-      shieldMesh,
-      gravityRing,
-      plates,
-      mats,
-      baseHex
+      bossSlamTimer: 3.4,
+      bossPhalanxTimer: 6.5
     };
     this.enemies.push(e);
     return e;
+  }
+
+  /**
+   * Spawns a tight horizontal Shield Phalanx (3..6 shields abreast) marching toward player!
+   */
+  spawnShieldPhalanx(
+    centerX: number,
+    centerZ: number,
+    targetX: number,
+    targetZ: number,
+    count: number,
+    diffMul: number,
+    world: PhysicsWorld
+  ): void {
+    const dx = targetX - centerX;
+    const dz = targetZ - centerZ;
+    const len = Math.hypot(dx, dz) || 1;
+    const rightX = -dz / len;
+    const rightZ = dx / len;
+    const yaw = Math.atan2(dx, dz);
+
+    for (let i = 0; i < count; i++) {
+      const off = (i - (count - 1) * 0.5) * 1.18;
+      const sx = centerX + rightX * off;
+      const sz = centerZ + rightZ * off;
+      if (world.isPointBlocked(sx, sz, 0.55)) continue;
+      const u = this.spawn('shield', sx, sz, diffMul);
+      u.yaw = yaw;
+    }
+  }
+
+  /**
+   * RMB Kinetic Blast: heavy physics wave that launches a whole lane of enemies into the crowd behind them!
+   */
+  applyKineticBlast(
+    player: PhysicsPlayer,
+    fx: PhysicsFx,
+    cbs: EnemyCallbacks
+  ): number {
+    const dirX = Math.sin(player.yaw);
+    const dirZ = Math.cos(player.yaw);
+    const widthRank = player.getRank('blast_cd');
+    const range = 7.8 + widthRank * 0.7;
+    const cosHalf = Math.max(0.45, 0.66 - widthRank * 0.05);
+    const kbMul = 1 + player.getRank('knockback') * 0.25;
+    const shieldMul = 1 + player.getRank('shield_break') * 0.35;
+    let hits = 0;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive) continue;
+      const dx = e.x - player.x;
+      const dz = e.z - player.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range + e.radius) continue;
+      const nx = d > 0.01 ? dx / d : dirX;
+      const nz = d > 0.01 ? dz / d : dirZ;
+      if (d > 1.3 && nx * dirX + nz * dirZ < cosHalf) continue;
+
+      hits++;
+      const fall = Math.max(0.45, 1 - d / (range + 1.5));
+      const launchSpd = (e.kind === 'boss' ? 4.5 : e.kind === 'ram' ? 9.5 : 19.5) * kbMul * fall;
+      e.knockVx += nx * launchSpd;
+      e.knockVz += nz * launchSpd;
+      e.bowling = e.kind !== 'boss';
+      e.hitFlash = 0.1;
+
+      // Cracks shields hard & staggers charging Rams
+      if (e.kind === 'shield' && !e.shieldBroken) {
+        this.damageShield(e, 48 * shieldMul, e.x, e.z, nx, nz, fx);
+      } else if (e.kind === 'ram' && e.ramState === 'windup') {
+        e.ramState = 'stunned';
+        e.ramTimer = 1.6;
+      }
+
+      this.applyDirectDamage(e, 24 * fall, 0, 0, fx, cbs, true);
+    }
+    return hits;
+  }
+
+  private damageShield(
+    e: HordeEnemy,
+    dmg: number,
+    hitX: number,
+    hitZ: number,
+    dirX: number,
+    dirZ: number,
+    fx: PhysicsFx
+  ): boolean {
+    if (e.shieldBroken) return false;
+    e.shieldHp -= dmg;
+    e.shieldRecoil = 1.0;
+
+    if (e.shieldHp <= 0) {
+      e.shieldHp = 0;
+      e.shieldStage = 4;
+      e.shieldBroken = true;
+      fx.spawnChips(hitX, 1.0, hitZ, -dirX, -dirZ, 16, 0x9fb4c8, 8.2, 1.2);
+      fx.spawnShockRing(e.x, e.z, 2.3, 0xffd78a, 0.22);
+      return true;
+    }
+
+    const frac = e.shieldHp / Math.max(1, e.shieldMaxHp);
+    const nextStage: 0 | 1 | 2 | 3 = frac <= 0.25 ? 3 : frac <= 0.52 ? 2 : frac <= 0.78 ? 1 : 0;
+    if (nextStage !== e.shieldStage) {
+      e.shieldStage = nextStage;
+      fx.spawnChips(hitX, 1.05, hitZ, -dirX, -dirZ, 9, 0x9fb4c8, 6.8, 1.05);
+    }
+    return false;
   }
 
   handleBulletHit(
@@ -461,168 +417,77 @@ export class PhysicsEnemyManager {
     dirZ: number,
     player: PhysicsPlayer,
     fx: PhysicsFx,
-    cbs: EnemyCallbacks,
-    straightDamageMul: number
-  ): { reflected: boolean; nx: number; nz: number; armorHit: boolean; killed: boolean } {
+    cbs: EnemyCallbacks
+  ): { reflected: boolean; nx: number; nz: number; shieldShattered: boolean; killed: boolean } {
     const e = this.enemies.find((u) => u.id === enemyId);
-    if (!e || !e.alive) return { reflected: false, nx: 0, nz: 1, armorHit: false, killed: false };
+    if (!e || !e.alive) return { reflected: false, nx: 0, nz: 1, shieldShattered: false, killed: false };
 
     const fwdX = Math.sin(e.yaw);
     const fwdZ = Math.cos(e.yaw);
-    const rightX = -Math.cos(e.yaw);
-    const rightZ = Math.sin(e.yaw);
 
-    // 1. 5-STAGE DEFORMING / DENTING RIOT SHIELD
-    if (e.kind === 'riot' && !e.shieldBroken && e.shieldMesh) {
+    // 5-stage denting steel shield
+    if (e.kind === 'shield' && !e.shieldBroken) {
       const dot = dirX * fwdX + dirZ * fwdZ;
-      // As the shield crumples & shrinks (stages 0..3), its blocking cone narrows so side shots slip past!
-      const blockDotThreshold = e.shieldStage === 0 ? -0.22 : e.shieldStage === 1 ? -0.32 : e.shieldStage === 2 ? -0.46 : -0.62;
-      if (dot < blockDotThreshold) {
-        const shredMul = 1 + player.getModRank('skv_armor_shred') * 0.5;
-        const shieldDmg = bullet.damage * (bullet.isOmega ? 2.4 : 1.0) * shredMul;
-        e.shieldHp -= shieldDmg;
-        e.shieldRecoil = 1.0;
-        e.knockVx += dirX * bullet.knockback * 0.35;
-        e.knockVz += dirZ * bullet.knockback * 0.35;
-
-        if (e.shieldHp <= 0) {
-          // STAGE 5: Shield completely shatters & disappears!
-          e.shieldHp = 0;
-          e.shieldStage = 4;
-          e.shieldBroken = true;
-          e.shieldMesh.visible = false;
-          fx.spawnChips(hitX, 1.0, hitZ, -dirX, -dirZ, 16, 0x9fb4c8, 8.2, 1.2);
-          fx.spawnShockRing(e.x, e.z, 2.4, 0xffd78a, 0.22);
-        } else {
-          const frac = e.shieldHp / Math.max(1, e.shieldMaxHp);
-          const nextStage: 0 | 1 | 2 | 3 =
-            frac <= 0.25 ? 3 : frac <= 0.52 ? 2 : frac <= 0.78 ? 1 : 0;
-          if (nextStage !== e.shieldStage) {
-            e.shieldStage = nextStage;
-            e.shieldMesh.geometry = this.shieldStageGeos[nextStage];
-            fx.spawnChips(hitX, 1.05, hitZ, -dirX, -dirZ, 10, 0x9fb4c8, 6.8, 1.05);
-          }
-        }
-
-        // Deflect regular bullets off the dented shield angle; Omega punches straight through on break
-        if (!bullet.isOmega) {
-          const sYaw = e.yaw + 0.22 + (e.shieldStage * 0.08 * (e.id % 2 === 0 ? 1 : -1));
-          return {
-            reflected: true,
-            nx: Math.sin(sYaw),
-            nz: Math.cos(sYaw),
-            armorHit: true,
-            killed: false
-          };
-        }
+      const blockDot = e.shieldStage === 0 ? -0.22 : e.shieldStage === 1 ? -0.32 : e.shieldStage === 2 ? -0.46 : -0.62;
+      if (dot < blockDot) {
+        const shieldMul = 1 + player.getRank('shield_break') * 0.35;
+        const shattered = this.damageShield(e, bullet.damage * shieldMul, hitX, hitZ, dirX, dirZ, fx);
+        e.knockVx += dirX * bullet.knockback * 0.4;
+        e.knockVz += dirZ * bullet.knockback * 0.4;
+        const sYaw = e.yaw + 0.18 + e.shieldStage * 0.08 * (e.id % 2 === 0 ? 1 : -1);
+        return {
+          reflected: !shattered,
+          nx: Math.sin(sYaw),
+          nz: Math.cos(sYaw),
+          shieldShattered: shattered,
+          killed: false
+        };
       }
     }
 
-    const effectiveMul = bullet.bounceCount > 0 ? 1.0 : straightDamageMul;
-    let dmg = bullet.damage * effectiveMul;
-    let armorHit = false;
-
-    // 2. ABLATIVE JUGGERNAUT: 4 Directional Destructible Armor Plates
-    if (e.kind === 'juggernaut' && e.plates) {
-      const toHitX = hitX - e.x;
-      const toHitZ = hitZ - e.z;
-      const localF = toHitX * fwdX + toHitZ * fwdZ;
-      const localR = toHitX * rightX + toHitZ * rightZ;
-      let sideIdx: 0 | 1 | 2 | 3 = 0;
-      if (Math.abs(localF) >= Math.abs(localR)) sideIdx = localF >= 0 ? 0 : 1;
-      else sideIdx = localR >= 0 ? 2 : 3;
-
-      if (e.plates.hp[sideIdx] > 0) {
-        armorHit = true;
-        const shredMul = 1 + player.getModRank('skv_armor_shred') * 0.5;
-        e.plates.hp[sideIdx] -= dmg * shredMul;
-        dmg *= 0.25;
-        fx.spawnChips(hitX, 1.05, hitZ, -dirX, -dirZ, 6, 0xffd78a, 5.8, 0.9);
-
-        if (e.plates.hp[sideIdx] <= 0) {
-          e.plates.hp[sideIdx] = 0;
-          e.plates.meshes[sideIdx].visible = false;
-          fx.spawnChips(hitX, 1.1, hitZ, -dirX, -dirZ, 14, 0x9aa4b0, 8.2, 1.25);
-          for (const o of this.enemies) {
-            if (!o.alive || o.id === e.id) continue;
-            if (Math.hypot(o.x - e.x, o.z - e.z) <= 3.2) {
-              this.applyDirectDamage(o, 28, (o.x - e.x) * 2, (o.z - e.z) * 2, fx, cbs, false);
-            }
-          }
-        }
-      }
+    const kbMul = 1 + player.getRank('knockback') * 0.25;
+    const kbScale = e.kind === 'boss' ? 0.16 : e.kind === 'ram' ? 0.42 : 1.0;
+    const impX = dirX * bullet.knockback * kbMul * kbScale;
+    const impZ = dirZ * bullet.knockback * kbMul * kbScale;
+    if (Math.hypot(impX, impZ) >= 6.0 && e.kind !== 'boss') {
+      e.bowling = true;
     }
 
-    // Interrupt Raider windup/lunge if hit by high knockback
-    if (e.kind === 'raider' && e.subState !== 'hunt' && bullet.knockback >= 5.0) {
-      e.subState = 'hunt';
-      e.actionTimer = 1.1;
-    }
-
-    const kinMul = 1 + player.getModRank('kin_impact') * 0.35;
-    const kbScale = e.kind === 'boss' ? 0.2 : e.kind === 'juggernaut' ? 0.45 : 1.0;
-    const killed = this.applyDirectDamage(
-      e,
-      dmg,
-      dirX * bullet.knockback * kinMul * kbScale,
-      dirZ * bullet.knockback * kinMul * kbScale,
-      fx,
-      cbs,
-      bullet.bounceCount > 0
-    );
-
-    return { reflected: false, nx: -dirX, nz: -dirZ, armorHit, killed };
+    const killed = this.applyDirectDamage(e, bullet.damage, impX, impZ, fx, cbs, bullet.bounceCount > 0);
+    return { reflected: false, nx: -dirX, nz: -dirZ, shieldShattered: false, killed };
   }
 
   applyDirectDamage(
-    e: PhysicsEnemy,
+    e: HordeEnemy,
     dmg: number,
     impVx: number,
     impVz: number,
     fx: PhysicsFx,
     cbs: EnemyCallbacks,
-    viaRicochet: boolean
+    viaPhysics: boolean
   ): boolean {
     if (!e.alive) return false;
     e.hp -= dmg;
-    e.hitFlash = 0.085;
+    e.hitFlash = 0.08;
     e.knockVx += impVx;
     e.knockVz += impVz;
-    fx.spawnChips(e.x, 1.0, e.z, impVx, impVz, 4, 0x9e2228, 4.8, 0.85);
+    fx.spawnChips(e.x, 0.95, e.z, impVx, impVz, 3, 0x9e2228, 4.6, 0.85);
 
     if (e.hp <= 0) {
       e.alive = false;
       e.dissolveProgress = 0;
-      if (e.gravityRing) e.gravityRing.visible = false;
-
-      if (e.kind === 'tether') {
-        fx.spawnShockRing(e.x, e.z, 5.2, 0x9b8ce8, 0.32);
-        fx.spawnChips(e.x, 1.1, e.z, 0, 1, 14, 0x9b8ce8, 6.2, 1.05);
-        for (const o of this.enemies) {
-          if (!o.alive || o.id === e.id) continue;
-          const dx = e.x - o.x;
-          const dz = e.z - o.z;
-          const d = Math.hypot(dx, dz);
-          if (d > 0.3 && d <= 5.6) {
-            o.knockVx += (dx / d) * 11.0;
-            o.knockVz += (dz / d) * 11.0;
-          }
-        }
-      }
-
-      cbs.onEnemyKilled(e, viaRicochet);
+      cbs.onEnemyKilled(e, viaPhysics);
       return true;
     }
     return false;
   }
 
-  applyShockwaveToEnemies(
+  applyPulsePush(
     cx: number,
     cz: number,
     radius: number,
     force: number,
     damage: number,
-    ignites: boolean,
     fx: PhysicsFx,
     cbs: EnemyCallbacks
   ): void {
@@ -635,10 +500,9 @@ export class PhysicsEnemyManager {
       const dSq = dx * dx + dz * dz;
       if (dSq > rSq) continue;
       const d = Math.sqrt(dSq) || 0.01;
-      const fall = Math.max(0.35, 1 - d / radius);
-      const scale = e.kind === 'boss' ? 0.22 : e.kind === 'juggernaut' ? 0.55 : 1.0;
-      if (ignites) e.burnTimer = Math.max(e.burnTimer, 3.2);
-      if (e.kind === 'raider') e.subState = 'hunt';
+      const fall = Math.max(0.4, 1 - d / radius);
+      const scale = e.kind === 'boss' ? 0.2 : e.kind === 'ram' ? 0.5 : 1.0;
+      e.bowling = e.kind !== 'boss';
       this.applyDirectDamage(
         e,
         damage * fall,
@@ -646,7 +510,7 @@ export class PhysicsEnemyManager {
         (dz / d) * force * fall * scale,
         fx,
         cbs,
-        false
+        true
       );
     }
   }
@@ -655,26 +519,20 @@ export class PhysicsEnemyManager {
     dt: number,
     player: PhysicsPlayer,
     world: PhysicsWorld,
-    ballistics: BallisticSystem,
     fx: PhysicsFx,
     cbs: EnemyCallbacks
   ): void {
-    const wallSlamBonus = player.getModRank('kin_impact') * 28;
-    const vacuumRank = player.getModRank('sleg_vacuum');
-    const hotCasingRank = player.getModRank('term_hot_casings');
-    const now = performance.now() * 0.001;
+    const dominoDmg = 18 + player.getRank('domino') * 22;
+    const wallDmg = 22 + player.getRank('domino') * 18;
+    const n = this.enemies.length;
 
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
+    // 1. Physics & AI Step
+    for (let i = n - 1; i >= 0; i--) {
       const e = this.enemies[i];
 
       if (!e.alive) {
-        e.dissolveProgress += dt / 0.3;
-        const s = Math.max(0.01, 1 - e.dissolveProgress * e.dissolveProgress);
-        e.body.scale.set(s, s * 0.72, s);
+        e.dissolveProgress += dt / 0.26;
         if (e.dissolveProgress >= 1) {
-          fx.spawnChips(e.x, 0.45, e.z, 0, 1, 4, e.baseHex[0] ?? 0x454d58, 3.8, 0.8);
-          this.group.remove(e.root);
-          for (const m of e.mats) m.dispose();
           this.enemies.splice(i, 1);
         }
         continue;
@@ -683,9 +541,7 @@ export class PhysicsEnemyManager {
       const toPX = player.x - e.x;
       const toPZ = player.z - e.z;
       const distP = Math.hypot(toPX, toPZ) || 0.001;
-      if (e.kind !== 'boss' && distP > 48) {
-        this.group.remove(e.root);
-        for (const m of e.mats) m.dispose();
+      if (e.kind !== 'boss' && distP > 54) {
         this.enemies.splice(i, 1);
         continue;
       }
@@ -693,57 +549,12 @@ export class PhysicsEnemyManager {
       const dirPZ = toPZ / distP;
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
-      e.actionTimer = Math.max(0, e.actionTimer - dt);
-      if (e.shieldRecoil > 0) {
-        e.shieldRecoil = Math.max(0, e.shieldRecoil - dt * 8.5);
-        if (e.shieldMesh && !e.shieldBroken) {
-          e.shieldMesh.position.z = 0.44 - e.shieldRecoil * 0.14;
-          e.shieldMesh.rotation.z = Math.sin(e.shieldRecoil * 14) * 0.12;
-        }
-      }
+      e.attackCd = Math.max(0, e.attackCd - dt);
+      if (e.shieldRecoil > 0) e.shieldRecoil = Math.max(0, e.shieldRecoil - dt * 9);
 
-      if (e.burnTimer > 0) {
-        e.burnTimer = Math.max(0, e.burnTimer - dt);
-        e.burnTick += dt;
-        if (e.burnTick >= 0.4) {
-          e.burnTick = 0;
-          fx.spawnChips(e.x, 0.9, e.z, 0, 1, 2, 0xe87d4a, 2.8, 0.75);
-          this.applyDirectDamage(e, 11, 0, 0, fx, cbs, false);
-          if (!e.alive) continue;
-        }
-      }
-
-      if (hotCasingRank > 0) {
-        for (let si = 0; si < fx.shells.length; si++) {
-          const sh = fx.shells[si];
-          if (!sh.active || !sh.hot) continue;
-          const sdx = e.x - sh.x;
-          const sdz = e.z - sh.z;
-          if (sdx * sdx + sdz * sdz <= (e.radius + 0.55) * (e.radius + 0.55)) {
-            e.burnTimer = Math.max(e.burnTimer, 1.6);
-            break;
-          }
-        }
-      }
-
-      let slowMul = 1.0;
-      for (let fi = 0; fi < ballistics.fields.length; fi++) {
-        const f = ballistics.fields[fi];
-        if (!f.active) continue;
-        const fdx = f.x - e.x;
-        const fdz = f.z - e.z;
-        const fd = Math.hypot(fdx, fdz);
-        if (fd <= f.radius) {
-          slowMul = 0.42;
-          if (vacuumRank > 0 && fd > 0.35) {
-            e.knockVx += (fdx / fd) * (5.5 + vacuumRank * 2.5) * dt;
-            e.knockVz += (fdz / fd) * (5.5 + vacuumRank * 2.5) * dt;
-          }
-        }
-      }
-
+      // Knockback + Wall Crush + Domino Crowd Bowling!
       const kbSpd = Math.hypot(e.knockVx, e.knockVz);
-      if (kbSpd > 0.15) {
+      if (kbSpd > 0.2) {
         const mv = world.resolveCircleMove(
           e.x,
           e.z,
@@ -754,188 +565,139 @@ export class PhysicsEnemyManager {
         );
         e.x = this.moveOut.x;
         e.z = this.moveOut.z;
-        if (mv.hitWall && kbSpd > 6.5) {
-          const slamDmg = 20 + wallSlamBonus;
-          fx.spawnChips(e.x, 1.0, e.z, -e.knockVx, -e.knockVz, 7, 0xd8d2c8, 5.2, 0.95);
+
+        if (mv.hitWall && kbSpd > 6.2) {
+          fx.spawnChips(e.x, 1.0, e.z, -e.knockVx, -e.knockVz, 6, 0xd8d2c8, 5.2, 0.9);
           e.knockVx *= -0.25;
           e.knockVz *= -0.25;
-          this.applyDirectDamage(e, slamDmg, 0, 0, fx, cbs, false);
+          e.bowling = false;
+          this.applyDirectDamage(e, wallDmg, 0, 0, fx, cbs, true);
           if (!e.alive) continue;
         }
-        const drag = Math.max(0, 1 - dt * 7.5);
+
+        const drag = Math.max(0, 1 - dt * 6.8);
         e.knockVx *= drag;
         e.knockVz *= drag;
+        if (kbSpd < 4.5) e.bowling = false;
+      } else {
+        e.bowling = false;
       }
 
-      // Reset pose
-      e.body.rotation.x = 0;
-
-      if (e.kind === 'raider') {
-        if (e.subState === 'windup') {
-          e.subTimer -= dt;
-          e.lungeDirX = dirPX;
-          e.lungeDirZ = dirPZ;
-          e.yaw = Math.atan2(dirPX, dirPZ);
-          e.body.position.y = -0.18;
-          e.body.rotation.x = 0.36;
-          if (e.subTimer <= 0) {
-            e.subState = 'lunge';
-            e.subTimer = 0.25;
-            e.lungeHitDone = false;
-          }
-        } else if (e.subState === 'lunge') {
-          e.subTimer -= dt;
-          const lSpd = 12.2 * slowMul;
-          world.resolveCircleMove(e.x, e.z, e.x + e.lungeDirX * lSpd * dt, e.z + e.lungeDirZ * lSpd * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-          e.body.rotation.x = 0.48;
-          if (!e.lungeHitDone && Math.hypot(player.x - e.x, player.z - e.z) <= 1.15) {
-            e.lungeHitDone = true;
-            cbs.onPlayerDamaged(12, e.lungeDirX, e.lungeDirZ);
-          }
-          if (e.subTimer <= 0) {
-            e.subState = 'hunt';
-            e.actionTimer = 1.45;
-          }
-        } else {
-          // Fast flanking swarm pressure
-          const flank = distP > 5.0 ? 0.42 : 0.12;
-          const mx = dirPX - dirPZ * e.flankSign * flank;
-          const mz = dirPZ + dirPX * e.flankSign * flank;
-          const ml = Math.hypot(mx, mz) || 1;
-          const spd = 4.5 * slowMul;
-          world.resolveCircleMove(e.x, e.z, e.x + (mx / ml) * spd * dt, e.z + (mz / ml) * spd * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-          e.yaw = Math.atan2(mx, mz);
-          e.walkPhase += dt * 11 * slowMul;
-          e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.07;
-          if (distP <= 4.4 && e.actionTimer <= 0) {
-            e.subState = 'windup';
-            e.subTimer = 0.34;
-          }
-        }
-      } else if (e.kind === 'skirmisher') {
+      // Movement & Melee AI (ZERO ranged shooters!)
+      if (e.kind === 'swarm') {
+        const spd = 4.35;
         e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = 3.5 * slowMul;
-        if (distP > 11.5) {
+        if (distP > 0.95) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-        } else if (distP < 6.5) {
-          world.resolveCircleMove(e.x, e.z, e.x - dirPX * spd * 0.85 * dt, e.z - dirPZ * spd * 0.85 * dt, e.radius, this.moveOut);
+          e.walkPhase += dt * 11;
+        } else if (e.attackCd <= 0) {
+          e.attackCd = 0.85;
+          cbs.onPlayerDamaged(8, dirPX, dirPZ);
+        }
+      } else if (e.kind === 'shield') {
+        const targetYaw = Math.atan2(dirPX, dirPZ);
+        const maxTurn = (e.shieldBroken ? 6.5 : 2.5) * dt;
+        e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, wrapAngle(targetYaw - e.yaw))));
+        const spd = e.shieldBroken ? 4.4 : 2.95;
+        if (distP > 1.35) {
+          world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-        } else {
-          world.resolveCircleMove(
+          e.walkPhase += dt * (e.shieldBroken ? 10 : 7);
+        } else if (e.attackCd <= 0) {
+          e.attackCd = 1.05;
+          cbs.onPlayerDamaged(13, dirPX, dirPZ);
+        }
+      } else if (e.kind === 'ram') {
+        if (e.ramState === 'stunned') {
+          e.ramTimer -= dt;
+          if (e.ramTimer <= 0) e.ramState = 'march';
+        } else if (e.ramState === 'windup') {
+          e.ramTimer -= dt;
+          e.ramDirX = dirPX;
+          e.ramDirZ = dirPZ;
+          e.yaw = Math.atan2(dirPX, dirPZ);
+          if (e.ramTimer <= 0) {
+            e.ramState = 'charge';
+            e.ramTimer = 0.85;
+            e.ramHitPlayer = false;
+            fx.spawnShockRing(e.x, e.z, 2.2, 0xe89b4a, 0.22);
+          }
+        } else if (e.ramState === 'charge') {
+          e.ramTimer -= dt;
+          const cSpd = 13.8;
+          const mv = world.resolveCircleMove(
             e.x,
             e.z,
-            e.x - dirPZ * e.flankSign * spd * 0.75 * dt,
-            e.z + dirPX * e.flankSign * spd * 0.75 * dt,
+            e.x + e.ramDirX * cSpd * dt,
+            e.z + e.ramDirZ * cSpd * dt,
             e.radius,
             this.moveOut
           );
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-        }
-        e.walkPhase += dt * 8 * slowMul;
-        e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.05;
-        if (e.actionTimer <= 0 && distP <= 16.5) {
-          e.actionTimer = 1.9 + Math.random() * 0.5;
-          const aimA = Math.atan2(dirPX, dirPZ) + (Math.random() - 0.5) * 0.08;
-          ballistics.spawnBullet({
-            fromPlayer: false,
-            x: e.x + Math.sin(aimA) * 0.55,
-            z: e.z + Math.cos(aimA) * 0.55,
-            dirX: Math.sin(aimA),
-            dirZ: Math.cos(aimA),
-            speed: 14.5,
-            damage: 11,
-            knockback: 2.5,
-            bouncesLeft: 0,
-            maxLife: 1.8,
-            color: 0xe86c52
-          });
-        }
-      } else if (e.kind === 'riot') {
-        const targetYaw = Math.atan2(dirPX, dirPZ);
-        const maxTurn = (e.shieldBroken ? 6.5 : 2.7) * dt * slowMul;
-        const diff = wrapAngle(targetYaw - e.yaw);
-        e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-        const spd = (e.shieldBroken ? 4.2 : 2.95) * slowMul;
-        if (distP > 1.55) {
-          world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-          e.walkPhase += dt * (e.shieldBroken ? 10 : 7) * slowMul;
-          e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.06;
-        } else if (e.actionTimer <= 0) {
-          e.actionTimer = 1.1;
-          cbs.onPlayerDamaged(15, dirPX, dirPZ);
-        }
-      } else if (e.kind === 'tether') {
-        e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = 2.6 * slowMul;
-        if (distP > 7.5) {
-          world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
+
+          // Slam into wall -> self-stun!
+          if (mv.hitWall) {
+            e.ramState = 'stunned';
+            e.ramTimer = 2.0;
+            fx.spawnShockRing(e.x, e.z, 3.0, 0xd8c6a8, 0.28);
+            fx.spawnChips(e.x, 1.1, e.z, -e.ramDirX, -e.ramDirZ, 12, 0xb8b2a8, 6.5, 1.1);
+            this.applyDirectDamage(e, 35, 0, 0, fx, cbs, true);
+            if (!e.alive) continue;
+          } else {
+            // Plow right through smaller enemies in its path!
+            for (let j = 0; j < this.enemies.length; j++) {
+              const o = this.enemies[j];
+              if (!o.alive || o.id === e.id || o.kind === 'ram' || o.kind === 'boss') continue;
+              const od = Math.hypot(o.x - e.x, o.z - e.z);
+              if (od < e.radius + o.radius + 0.2) {
+                const side = (o.id % 2 === 0 ? 1 : -1);
+                o.knockVx += (-e.ramDirZ * side + e.ramDirX * 0.6) * 12;
+                o.knockVz += (e.ramDirX * side + e.ramDirZ * 0.6) * 12;
+                o.bowling = true;
+                this.applyDirectDamage(o, 22, 0, 0, fx, cbs, true);
+              }
+            }
+            if (!e.ramHitPlayer && Math.hypot(player.x - e.x, player.z - e.z) <= 1.35) {
+              e.ramHitPlayer = true;
+              cbs.onPlayerDamaged(24, e.ramDirX, e.ramDirZ);
+            }
+            if (e.ramTimer <= 0) {
+              e.ramState = 'march';
+              e.ramTimer = 2.2;
+            }
+          }
         } else {
-          world.resolveCircleMove(e.x, e.z, e.x - dirPZ * spd * 0.7 * dt, e.z + dirPX * spd * 0.7 * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-        }
-        e.body.position.y = Math.sin(now * 3.8 + e.id) * 0.14;
-        if (e.actionTimer <= 0 && distP <= 15.5) {
-          e.actionTimer = 2.1;
-          ballistics.spawnBullet({
-            fromPlayer: false,
-            x: e.x + dirPX * 0.6,
-            z: e.z + dirPZ * 0.6,
-            dirX: dirPX,
-            dirZ: dirPZ,
-            speed: 12.5,
-            damage: 14,
-            knockback: 3,
-            bouncesLeft: 0,
-            maxLife: 2.2,
-            color: 0xb0a2f5
-          });
-        }
-      } else if (e.kind === 'juggernaut') {
-        const targetYaw = Math.atan2(dirPX, dirPZ);
-        const maxTurn = 2.3 * dt * slowMul;
-        const diff = wrapAngle(targetYaw - e.yaw);
-        e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, diff)));
-        const spd = 2.6 * slowMul;
-        if (distP > 2.2) {
+          const spd = 2.6;
+          e.yaw = wrapAngle(e.yaw + wrapAngle(Math.atan2(dirPX, dirPZ) - e.yaw) * Math.min(1, dt * 4));
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-          e.walkPhase += dt * 5.5 * slowMul;
-          e.body.position.y = Math.abs(Math.sin(e.walkPhase)) * 0.05;
-        } else if (e.actionTimer <= 0) {
-          e.actionTimer = 1.45;
-          fx.spawnShockRing(e.x, e.z, 3.2, 0xd8c6a8, 0.25);
-          if (distP <= 3.2) cbs.onPlayerDamaged(22, dirPX, dirPZ);
+          e.walkPhase += dt * 5.5;
+          e.ramTimer -= dt;
+          if (distP <= 11.5 && e.ramTimer <= 0) {
+            e.ramState = 'windup';
+            e.ramTimer = 0.58;
+          }
         }
       } else {
-        // 10-MINUTE CLIMAX BOSS: ARCHITEKTAS
+        // 10:00 MELEE SIEGE BOSS: ARCHITEKTAS (Zero bullet spam!)
         if (e.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
           e.bossPhase = 2;
-          cbs.onBossBanner('ARCHITEKTAS · 2 FAZĖ · SIENŲ SPROGIMAS IR PASTIPRINIMAS!');
+          cbs.onBossBanner('ARCHITEKTAS · 2 FAZĖ');
           const shattered = world.clearTemporaryWalls();
           for (const b of shattered) {
             fx.spawnShockRing(b.x, b.z, 3.8, 0xe89b4a, 0.35);
             fx.spawnChips(b.x, 1.2, b.z, 0, 1, 14, 0x8fa4b8, 7.5, 1.2);
           }
-          cbs.onShockwave(e.x, e.z, 6.2, 13, 0, 0xe89b4a, false);
         }
 
         e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = (e.bossPhase === 2 ? 3.8 : 2.6) * slowMul;
-        if (distP > 5.0) {
+        const spd = e.bossPhase === 2 ? 3.5 : 2.5;
+        if (distP > 2.6) {
           world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
@@ -943,83 +705,211 @@ export class PhysicsEnemyManager {
 
         e.bossWallTimer -= dt;
         if (e.bossWallTimer <= 0) {
-          e.bossWallTimer = e.bossPhase === 2 ? 6.5 : 8.5;
+          e.bossWallTimer = 8.5;
           world.clearTemporaryWalls();
           const ang = Math.atan2(dirPX, dirPZ);
           for (let k = 0; k < 3; k++) {
             const wa = ang + (k - 1) * 1.45;
-            const wx = e.x + Math.sin(wa) * 6.5;
-            const wz = e.z + Math.cos(wa) * 6.5;
+            const wx = e.x + Math.sin(wa) * 7.5;
+            const wz = e.z + Math.cos(wa) * 7.5;
             const horiz = Math.abs(Math.sin(wa)) < 0.7;
             world.spawnTemporarySteelWall(wx, wz, horiz ? 2.4 : 0.45, horiz ? 0.45 : 2.4, 2.6);
             fx.spawnShockRing(wx, wz, 2.4, 0x8ac6e8, 0.3);
           }
         }
 
-        e.bossShockTimer -= dt;
-        if (e.bossShockTimer <= 0) {
-          e.bossShockTimer = e.bossPhase === 2 ? 2.1 : 2.9;
-          const count = e.bossPhase === 2 ? 7 : 4;
-          const baseA = Math.atan2(dirPX, dirPZ);
-          for (let k = 0; k < count; k++) {
-            const a = baseA + (k - (count - 1) * 0.5) * 0.24;
-            ballistics.spawnBullet({
-              fromPlayer: false,
-              x: e.x + Math.sin(a) * 1.1,
-              z: e.z + Math.cos(a) * 1.1,
-              dirX: Math.sin(a),
-              dirZ: Math.cos(a),
-              speed: 14.5,
-              damage: 16,
-              knockback: 4,
-              bouncesLeft: 1,
-              maxLife: 2.6,
-              color: 0xe87d4a
-            });
+        e.bossSlamTimer -= dt;
+        if (e.bossSlamTimer <= 0 && distP <= 5.2) {
+          e.bossSlamTimer = e.bossPhase === 2 ? 2.2 : 3.0;
+          fx.spawnShockRing(e.x, e.z, 4.6, 0xe89b4a, 0.32);
+          if (distP <= 4.6) cbs.onPlayerDamaged(22, dirPX, dirPZ);
+        }
+
+        e.bossPhalanxTimer -= dt;
+        if (e.bossPhalanxTimer <= 0 && this.getLivingCount() < 45) {
+          e.bossPhalanxTimer = e.bossPhase === 2 ? 6.5 : 9.0;
+          this.spawnShieldPhalanx(
+            e.x - dirPX * 3.5,
+            e.z - dirPZ * 3.5,
+            player.x,
+            player.z,
+            e.bossPhase === 2 ? 5 : 3,
+            1.25,
+            world
+          );
+        }
+      }
+    }
+
+    // 2. Pairwise Crowd Separation + Domino Crowd Bowling Collisions!
+    const len = this.enemies.length;
+    for (let i = 0; i < len; i++) {
+      const a = this.enemies[i];
+      if (!a.alive) continue;
+      for (let j = i + 1; j < len; j++) {
+        const b = this.enemies[j];
+        if (!b.alive) continue;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const minD = a.radius + b.radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= 0.0001 || dSq >= minD * minD) continue;
+
+        const d = Math.sqrt(dSq);
+        const nx = dx / d;
+        const nz = dz / d;
+        const push = (minD - d) * 0.42;
+        a.x -= nx * push;
+        a.z -= nz * push;
+        b.x += nx * push;
+        b.z += nz * push;
+
+        // Domino bowling momentum transfer!
+        if (a.bowling && !b.bowling && b.kind !== 'boss') {
+          const spd = Math.hypot(a.knockVx, a.knockVz);
+          if (spd > 5.8) {
+            b.knockVx += a.knockVx * 0.72;
+            b.knockVz += a.knockVz * 0.72;
+            b.bowling = true;
+            a.knockVx *= 0.45;
+            a.knockVz *= 0.45;
+            a.bowling = false;
+            fx.spawnChips(b.x, 0.95, b.z, nx, nz, 5, 0xf2d99b, 5.2, 0.9);
+            this.applyDirectDamage(b, dominoDmg, 0, 0, fx, cbs, true);
+          }
+        } else if (b.bowling && !a.bowling && a.kind !== 'boss') {
+          const spd = Math.hypot(b.knockVx, b.knockVz);
+          if (spd > 5.8) {
+            a.knockVx += b.knockVx * 0.72;
+            a.knockVz += b.knockVz * 0.72;
+            a.bowling = true;
+            b.knockVx *= 0.45;
+            b.knockVz *= 0.45;
+            b.bowling = false;
+            fx.spawnChips(a.x, 0.95, a.z, -nx, -nz, 5, 0xf2d99b, 5.2, 0.9);
+            this.applyDirectDamage(a, dominoDmg, 0, 0, fx, cbs, true);
           }
         }
+      }
+    }
 
-        if (e.bossPhase === 2) {
-          e.bossSummonTimer -= dt;
-          if (e.bossSummonTimer <= 0 && this.getLivingCount() < 16) {
-            e.bossSummonTimer = 7.5;
-            for (let k = 0; k < 4; k++) {
-              const a = (k / 4) * Math.PI * 2 + Math.random();
-              const sx = e.x + Math.sin(a) * 5.2;
-              const sz = e.z + Math.cos(a) * 5.2;
-              if (!world.isPointBlocked(sx, sz, 0.5)) this.spawn('raider', sx, sz, 1.4);
-            }
-          }
+    // 3. Batch-write all InstancedMesh matrices (under 10 draw calls total!)
+    let swIdx = 0;
+    let ramIdx = 0;
+    let shIdx = 0;
+    const shieldCounts = [0, 0, 0, 0];
+    let bossVisible = false;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      const aliveScale = e.alive ? 1.0 : Math.max(0.02, 1 - e.dissolveProgress * e.dissolveProgress);
+
+      if (e.kind === 'boss') {
+        bossVisible = true;
+        this.bossGroup.visible = true;
+        this.bossGroup.position.set(e.x, 0, e.z);
+        this.bossGroup.rotation.y = e.yaw;
+        this.bossGroup.scale.setScalar(aliveScale);
+        this.bossMat.emissive.setHex(e.hitFlash > 0 ? 0xa8b2bc : 0x0c0f14);
+        continue;
+      }
+
+      if (shIdx < MAX_SWARM_INST + MAX_RAM_INST && e.alive) {
+        this.tmpPos.set(e.x, 0.025, e.z);
+        this.tmpQuat.identity();
+        this.tmpScale.setScalar(e.kind === 'ram' ? 1.7 : 1.0);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.shadowMesh.setMatrixAt(shIdx++, this.tmpMat);
+      }
+
+      if (e.kind === 'ram') {
+        if (ramIdx >= MAX_RAM_INST) continue;
+        const bob = e.alive ? Math.abs(Math.sin(e.walkPhase)) * 0.06 : 0;
+        const lean = e.ramState === 'charge' ? 0.34 : e.ramState === 'windup' ? -0.18 : 0;
+        this.tmpPos.set(e.x, (0.98 + bob) * aliveScale, e.z);
+        this.tmpEuler.set(lean, e.yaw, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.setScalar(aliveScale);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.ramBodyMesh.setMatrixAt(ramIdx, this.tmpMat);
+
+        const col = e.hitFlash > 0 ? 0xdde4ec : e.ramState === 'windup' || e.ramState === 'charge' ? 0xc85838 : e.ramState === 'stunned' ? 0x5c6672 : 0x484e58;
+        this.ramBodyMesh.setColorAt(ramIdx, this.tmpColor.setHex(col));
+
+        this.tmpPos.set(e.x, (1.82 + bob) * aliveScale, e.z);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.ramHeadMesh.setMatrixAt(ramIdx, this.tmpMat);
+        this.ramHeadMesh.setColorAt(ramIdx, this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : 0x7c5c54));
+        ramIdx++;
+        continue;
+      }
+
+      // Swarm & Shield-Bearer bodies share the same 2 InstancedMeshes
+      if (swIdx >= MAX_SWARM_INST) continue;
+      const bob = e.alive ? Math.abs(Math.sin(e.walkPhase)) * 0.06 : 0;
+      const isShield = e.kind === 'shield';
+      const bodyTilt = e.bowling ? -0.45 : isShield ? 0.06 : 0.16;
+
+      this.tmpPos.set(e.x, (0.72 + bob) * aliveScale, e.z);
+      this.tmpEuler.set(bodyTilt, e.yaw, 0);
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.set(isShield ? 1.15 * aliveScale : aliveScale, aliveScale, isShield ? 1.1 * aliveScale : aliveScale);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.swarmBodyMesh.setMatrixAt(swIdx, this.tmpMat);
+
+      const bCol = e.hitFlash > 0 ? 0xe0e6ec : isShield ? 0x333f4d : 0x6e3130;
+      this.swarmBodyMesh.setColorAt(swIdx, this.tmpColor.setHex(bCol));
+
+      this.tmpPos.set(e.x, (1.32 + bob) * aliveScale, e.z);
+      this.tmpScale.setScalar(aliveScale);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.swarmHeadMesh.setMatrixAt(swIdx, this.tmpMat);
+      this.swarmHeadMesh.setColorAt(swIdx, this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : 0xc8b8a4));
+      swIdx++;
+
+      // 5-stage denting steel shield instance
+      if (isShield && e.alive && !e.shieldBroken && e.shieldStage >= 0 && e.shieldStage <= 3) {
+        const st = e.shieldStage as 0 | 1 | 2 | 3;
+        const idx = shieldCounts[st];
+        if (idx < MAX_SHIELD_INST) {
+          const fwdX = Math.sin(e.yaw);
+          const fwdZ = Math.cos(e.yaw);
+          const reach = 0.44 - e.shieldRecoil * 0.14;
+          this.tmpPos.set(e.x + fwdX * reach, 0.84 + bob, e.z + fwdZ * reach);
+          this.tmpEuler.set(0, e.yaw + 0.18, Math.sin(e.shieldRecoil * 14) * 0.12);
+          this.tmpQuat.setFromEuler(this.tmpEuler);
+          this.tmpScale.set(1, 1, 1);
+          this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+          this.shieldStageMeshes[st].setMatrixAt(idx, this.tmpMat);
+          shieldCounts[st]++;
         }
       }
+    }
 
-      // Fast pairwise separation
-      for (let j = i - 1; j >= 0; j--) {
-        const o = this.enemies[j];
-        if (!o.alive) continue;
-        const sdx = e.x - o.x;
-        const sdz = e.z - o.z;
-        const minD = e.radius + o.radius;
-        const dSq = sdx * sdx + sdz * sdz;
-        if (dSq > 0.0001 && dSq < minD * minD) {
-          const d = Math.sqrt(dSq);
-          const push = (minD - d) * 0.36;
-          e.x += (sdx / d) * push;
-          e.z += (sdz / d) * push;
-          o.x -= (sdx / d) * push;
-          o.z -= (sdz / d) * push;
-        }
-      }
+    if (!bossVisible) this.bossGroup.visible = false;
 
-      e.root.position.set(e.x, 0, e.z);
-      e.root.rotation.y = e.yaw;
-      for (let m = 0; m < e.mats.length; m++) {
-        const mat = e.mats[m];
-        if (e.hitFlash > 0) mat.emissive.setHex(0xa8b2bc);
-        else if (e.subState === 'windup') mat.emissive.setHex(0x6e2a18);
-        else if (e.burnTimer > 0) mat.emissive.setHex(0x6e280a);
-        else mat.emissive.setHex(0x0c0f14);
-      }
+    this.shadowMesh.count = shIdx;
+    this.shadowMesh.instanceMatrix.needsUpdate = true;
+
+    this.swarmBodyMesh.count = swIdx;
+    this.swarmBodyMesh.instanceMatrix.needsUpdate = true;
+    if (this.swarmBodyMesh.instanceColor) this.swarmBodyMesh.instanceColor.needsUpdate = true;
+
+    this.swarmHeadMesh.count = swIdx;
+    this.swarmHeadMesh.instanceMatrix.needsUpdate = true;
+    if (this.swarmHeadMesh.instanceColor) this.swarmHeadMesh.instanceColor.needsUpdate = true;
+
+    this.ramBodyMesh.count = ramIdx;
+    this.ramBodyMesh.instanceMatrix.needsUpdate = true;
+    if (this.ramBodyMesh.instanceColor) this.ramBodyMesh.instanceColor.needsUpdate = true;
+
+    this.ramHeadMesh.count = ramIdx;
+    this.ramHeadMesh.instanceMatrix.needsUpdate = true;
+    if (this.ramHeadMesh.instanceColor) this.ramHeadMesh.instanceColor.needsUpdate = true;
+
+    for (let st = 0; st < 4; st++) {
+      this.shieldStageMeshes[st].count = shieldCounts[st];
+      this.shieldStageMeshes[st].instanceMatrix.needsUpdate = true;
     }
   }
 }
