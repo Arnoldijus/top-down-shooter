@@ -287,6 +287,112 @@ function createWeatheredPackTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export type RunPerkId =
+  | 'shrapnel_split'
+  | 'overpressure_shells'
+  | 'buckshot_wall'
+  | 'tungsten_core'
+  | 'dash_mine'
+  | 'ricochet_storm'
+  | 'adrenaline_reload'
+  | 'rapid_cycle'
+  | 'heavy_caliber'
+  | 'vampiric_surge';
+
+export interface RunPerkDef {
+  id: RunPerkId;
+  name: string;
+  tag: 'SHOTGUN' | 'RIFLE' | 'COMBAT' | 'MOBILITY';
+  maxRank: number;
+  summary: (nextRank: number) => string;
+}
+
+export interface PendingDashMine {
+  x: number;
+  z: number;
+  timer: number;
+  maxTimer: number;
+  radius: number;
+  damage: number;
+  sparkAccum: number;
+}
+
+export const RUN_PERK_POOL: readonly RunPerkDef[] = [
+  {
+    id: 'shrapnel_split',
+    name: 'SKEVELDRŲ SPROGIMAS',
+    tag: 'COMBAT',
+    maxRank: 3,
+    summary: (r) => `Nukautas priešas ištaško ${2 + r} skeveldras už savęs į minią`
+  },
+  {
+    id: 'overpressure_shells',
+    name: 'SPROGSTAMIEJI ŠOVINIAI',
+    tag: 'COMBAT',
+    maxRank: 3,
+    summary: (r) => `Kas ${Math.max(2, 5 - r)}-as šūvis sukelia smūgio bangą (${(2.6 + r * 0.65).toFixed(1)}m AoE)`
+  },
+  {
+    id: 'buckshot_wall',
+    name: 'ŠRATŲ SIENA',
+    tag: 'SHOTGUN',
+    maxRank: 4,
+    summary: (r) => `Šratinis šauna +${r * 2} papildomus šratus ir +${r * 20}% atstūmimo jėgos`
+  },
+  {
+    id: 'tungsten_core',
+    name: 'VOLFRAMO ŠERDIS',
+    tag: 'RIFLE',
+    maxRank: 4,
+    summary: (r) => `Automatas pramuša +${r * 2} papildomus priešus kiaurai ir +${r * 22}% žalos`
+  },
+  {
+    id: 'ricochet_storm',
+    name: 'RIKOŠETŲ KRUŠA',
+    tag: 'COMBAT',
+    maxRank: 3,
+    summary: (r) => `Pataikiusios kulkos atšoka į ${r} artimiausius priešus (${(7.5 + r).toFixed(0)}m)`
+  },
+  {
+    id: 'dash_mine',
+    name: 'ŠRAPNELIO MINA',
+    tag: 'MOBILITY',
+    maxRank: 3,
+    summary: (r) => `Dash palieka sprogstančią miną už nugaros (${(3.2 + r * 0.65).toFixed(1)}m spindulys)`
+  },
+  {
+    id: 'adrenaline_reload',
+    name: 'ADRENALINO UŽSITAISYMAS',
+    tag: 'MOBILITY',
+    maxRank: 3,
+    summary: (r) =>
+      r === 1
+        ? 'Dash užpildo 50% dėtuvės ir +20% šaudymo greičio 2.5s'
+        : `Dash pilnai užtaiso ginklą ir +${r * 20}% šaudymo greičio 2.8s`
+  },
+  {
+    id: 'rapid_cycle',
+    name: 'GREITA UGNIS',
+    tag: 'COMBAT',
+    maxRank: 4,
+    summary: (r) => `-${r * 13}% šūvio intervalo, +${r * 25}% dėtuvės ir -${r * 15}% užsitaisymo laiko`
+  },
+  {
+    id: 'heavy_caliber',
+    name: 'SUNKUSIS KALIBRAS',
+    tag: 'COMBAT',
+    maxRank: 4,
+    summary: (r) => `+${r * 25}% ginklų žalos ir +${r * 28}% smūgio bei pargriovimo jėgos`
+  },
+  {
+    id: 'vampiric_surge',
+    name: 'KOVOS ADRENALINAS',
+    tag: 'MOBILITY',
+    maxRank: 3,
+    summary: (r) => `+${r * 20} Max HP, +${r * 10}% bėgimo greičio ir +${r * 2} HP už kiekvieną nukautą`
+  }
+];
+
 export class PlayerController {
   readonly root = new THREE.Group();
   private readonly pelvisGroup = new THREE.Group();
@@ -339,6 +445,10 @@ export class PlayerController {
 
   runEchoes: EchoStackMap = {};
   vaultEchoes: EchoStackMap = {};
+  runPerks: Partial<Record<RunPerkId, number>> = {};
+  shotsFiredCount = 0;
+  adrenalineFireTimer = 0;
+  readonly pendingDashMines: PendingDashMine[] = [];
   weaponProg: Record<WeaponId, WeaponProgressionState> = {
     pistol: createInitialWeaponProgression(),
     rifle: createInitialWeaponProgression()
@@ -1172,7 +1282,13 @@ export class PlayerController {
     this.aimYaw = spawnYaw;
     if (clearRun) {
       this.runEchoes = {};
+      this.runPerks = {};
+      this.maxHp = 100;
+      this.hp = 100;
     }
+    this.shotsFiredCount = 0;
+    this.adrenalineFireTimer = 0;
+    this.pendingDashMines.length = 0;
     this.weaponProg.pistol.heat = 0;
     this.weaponProg.pistol.overheated = false;
     this.weaponProg.rifle.heat = 0;
@@ -1267,6 +1383,48 @@ export class PlayerController {
 
   clearRunEchoes(): void {
     this.runEchoes = {};
+  }
+
+  getRunPerkRank(id: RunPerkId): number {
+    return this.runPerks[id] ?? 0;
+  }
+
+  getTotalRunPerkRanks(): number {
+    let sum = 0;
+    for (const v of Object.values(this.runPerks)) {
+      if (typeof v === 'number') sum += v;
+    }
+    return sum;
+  }
+
+  applyRunPerk(id: RunPerkId, settings: GameSettings): number {
+    const def = RUN_PERK_POOL.find((p) => p.id === id);
+    if (!def) return 0;
+    const prev = this.runPerks[id] ?? 0;
+    const next = Math.min(def.maxRank, prev + 1);
+    this.runPerks[id] = next;
+
+    if (id === 'vampiric_surge' && next > prev) {
+      this.maxHp += 20;
+      this.hp = Math.min(this.maxHp, this.hp + 25);
+    }
+    if (id === 'rapid_cycle' && next > prev) {
+      this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+      this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
+    }
+    return next;
+  }
+
+  rollRunPerkChoices(count = 3): RunPerkDef[] {
+    const available = RUN_PERK_POOL.filter((p) => (this.runPerks[p.id] ?? 0) < p.maxRank);
+    const pool = [...available];
+    const picked: RunPerkDef[] = [];
+    while (picked.length < count && pool.length > 0) {
+      // Slight preference toward perks that fit active weapon or general combat
+      const idx = Math.floor(Math.random() * pool.length);
+      picked.push(pool.splice(idx, 1)[0]);
+    }
+    return picked;
   }
 
   equipEchoFromSource(
@@ -1523,6 +1681,30 @@ export class PlayerController {
       heatPerShot *= resFactor;
     }
 
+    // Apply in-run Level-Up Perks
+    const rapidRank = this.getRunPerkRank('rapid_cycle');
+    if (rapidRank > 0) {
+      fireIntervalMul *= Math.pow(0.87, rapidRank);
+      magMul *= 1 + rapidRank * 0.25;
+      reloadMul *= Math.pow(0.85, rapidRank);
+    }
+    const heavyRank = this.getRunPerkRank('heavy_caliber');
+    if (heavyRank > 0) {
+      damageMul *= 1 + heavyRank * 0.25;
+      knockbackMul *= 1 + heavyRank * 0.28;
+    }
+    if (weaponId === 'pistol') {
+      const buckRank = this.getRunPerkRank('buckshot_wall');
+      if (buckRank > 0) knockbackMul *= 1 + buckRank * 0.2;
+    } else {
+      const tungRank = this.getRunPerkRank('tungsten_core');
+      if (tungRank > 0) damageMul *= 1 + tungRank * 0.22;
+    }
+    if (this.adrenalineFireTimer > 0) {
+      const adrRank = Math.max(1, this.getRunPerkRank('adrenaline_reload'));
+      fireIntervalMul *= Math.max(0.45, 1 - adrRank * 0.18);
+    }
+
     return {
       spreadMul: Math.max(0.08, Math.min(4.0, spreadMul)),
       burstCount: Math.max(1, Math.min(8, Math.round(burstCount))),
@@ -1757,6 +1939,28 @@ export class PlayerController {
       );
     }
     fx.spawnChipBurst(this.x, 0.12, this.z, -this.dashDirX, -this.dashDirZ, 6, 0xbec4c8, 0.75);
+    const adrRank = this.getRunPerkRank('adrenaline_reload');
+    if (adrRank > 0) {
+      const maxM = this.getEffectiveMagSize(this.weapon, settings);
+      const refill = adrRank >= 2 ? maxM : Math.ceil(maxM * 0.5);
+      this.ammo[this.weapon] = Math.min(maxM, this.ammo[this.weapon] + refill);
+      this.reloading = false;
+      this.reloadTimer = 0;
+      this.reloadLower = 0;
+      this.adrenalineFireTimer = adrRank >= 2 ? 2.8 : 2.5;
+    }
+    const mineRank = this.getRunPerkRank('dash_mine');
+    if (mineRank > 0) {
+      this.pendingDashMines.push({
+        x: this.x,
+        z: this.z,
+        timer: 0.52,
+        maxTimer: 0.52,
+        radius: 3.2 + mineRank * 0.65,
+        damage: 75 + mineRank * 30,
+        sparkAccum: 0
+      });
+    }
     fx.applyBlastImpulse(this.x, this.z, 2.5, 3.2);
     return true;
   }
@@ -1973,6 +2177,7 @@ export class PlayerController {
       }
     }
     this.empoweredShotTimer = Math.max(0, this.empoweredShotTimer - dt);
+    this.adrenalineFireTimer = Math.max(0, this.adrenalineFireTimer - dt);
     if (this.momentumTimer > 0) {
       this.momentumTimer = Math.max(0, this.momentumTimer - dt);
     }
@@ -2090,17 +2295,12 @@ export class PlayerController {
         this.dashSprintTimer = inLen > 0.01 ? Math.max(0, this.dashSprintTimer - dt) : 0;
       }
       const dashSprintMul = 1.0 + 0.34 * (this.dashSprintTimer / 0.42);
-      const crouchMul = this.crouchAmount > 0.5 ? 0.72 : 1.0;
-      const weaponMul = this.weapon === 'rifle' ? 0.95 : 1.0;
+      const crouchMul = this.crouchAmount > 0.5 ? 0.78 : 1.0;
+      const perkSpdMul = 1.0 + this.getRunPerkRank('vampiric_surge') * 0.10;
       const momentumMul = this.momentumTimer > 0 ? 1.18 : 1.0;
-      const firingMul =
-        this.firingMoveTimer > 0
-          ? this.weapon === 'pistol'
-            ? 0.96
-            : Math.max(0.86, settings.firingSpeedMul)
-          : 1.0;
+      // Frictionless Halls-of-Torment movement: firing never bogs down your footwork
       const maxSpd =
-        settings.playerMoveSpeed * crouchMul * weaponMul * momentumMul * firingMul * dashSprintMul;
+        settings.playerMoveSpeed * crouchMul * perkSpdMul * momentumMul * dashSprintMul;
 
       const targetVx = nx * maxSpd;
       const targetVz = nz * maxSpd;
@@ -2192,7 +2392,7 @@ export class PlayerController {
     const spreadMod = activeMods.spreadMul;
     this.bloomSpread = Math.max(0, this.bloomSpread - dt * 0.14 * settings.aimSettleSpeed);
     const crouchTighten = 1.0 - this.crouchAmount * 0.34;
-    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor * spreadMod;
+    const moveBloom = (speed / Math.max(1.0, settings.playerMoveSpeed)) * spec.moveSpreadFactor * 0.45 * spreadMod;
     const turnLagBloom =
       Math.min(1.0, Math.abs(yawErr) * 1.4 + actualTurnRate * 0.06) * spec.turnSpreadFactor * spreadMod;
     const suppSpread = 0;
@@ -2459,6 +2659,7 @@ export class PlayerController {
     const prog = this.weaponProg[this.weapon];
 
     this.ammo[this.weapon]--;
+    this.shotsFiredCount++;
     if (this.ammo[this.weapon] <= 0) {
       this.autoReloadTimer = 0.12;
     }
@@ -2568,6 +2769,13 @@ export class PlayerController {
     let eliteKills = 0;
     let anyArmorBroke = false;
     let bestMarker: HitMarkerKind | null = null;
+    let primaryImpactX = clampedX;
+    let primaryImpactZ = clampedZ;
+    let hasPrimaryImpact = false;
+    let primaryHitEnemyId = -1;
+    let primaryHitDirX = aimDirX;
+    let primaryHitDirZ = aimDirZ;
+    const killedForShrapnel: Array<{ x: number; y: number; z: number; dx: number; dz: number; id: number }> = [];
     const recordMarker = (kind: HitMarkerKind): void => {
       if (kind === 'kill') bestMarker = 'kill';
       else if (kind === 'normal' && bestMarker !== 'kill') bestMarker = 'normal';
@@ -2576,7 +2784,7 @@ export class PlayerController {
 
     if (this.weapon === 'pistol') {
       // Slot 1: 6-pellet Shotgun with cursor-zone scatter & close-range shred/falloff
-      const pelletCount = 6;
+      const pelletCount = 6 + this.getRunPerkRank('buckshot_wall') * 2;
       const baseR = (0.16 + clampedDist * 0.09) * mods.spreadMul;
       const spreadContrib = clampedDist * this.currentSpread * 0.75;
       const scatterR = Math.min(clampedDist * 0.35, (baseR + spreadContrib) * spreadScale);
@@ -2665,10 +2873,19 @@ export class PlayerController {
             { empowered, shotgunOrBlast: true }
           );
           totalDealtDamage += out.effectiveDamage;
+          if (!hasPrimaryImpact) {
+            hasPrimaryImpact = true;
+            primaryImpactX = enemyHit.hitX;
+            primaryImpactZ = enemyHit.hitZ;
+            primaryHitEnemyId = enemyHit.enemy.id;
+            primaryHitDirX = dirX;
+            primaryHitDirZ = dirZ;
+          }
           if (out.killed) {
             totalKills++;
             if (out.isElite) eliteKills++;
             recordMarker('kill');
+            killedForShrapnel.push({ x: enemyHit.hitX, y: enemyHit.hitY, z: enemyHit.hitZ, dx: dirX, dz: dirZ, id: enemyHit.enemy.id });
           } else if (out.shielded) {
             recordMarker('shield');
           } else {
@@ -2797,7 +3014,7 @@ export class PlayerController {
             ignoreSet
           );
 
-      const maxPierceHits = empowered ? 3 : 2;
+      const maxPierceHits = (empowered ? 3 : 2) + this.getRunPerkRank('tungsten_core') * 2;
       const hitCount = enemies.raycastEnemiesPiercing(
         this.x,
         this.z,
@@ -2860,10 +3077,19 @@ export class PlayerController {
           { empowered, shotgunOrBlast: false }
         );
         totalDealtDamage += out.effectiveDamage;
+        if (!hasPrimaryImpact) {
+          hasPrimaryImpact = true;
+          primaryImpactX = eh.hitX;
+          primaryImpactZ = eh.hitZ;
+          primaryHitEnemyId = eh.enemy.id;
+          primaryHitDirX = dirX;
+          primaryHitDirZ = dirZ;
+        }
         if (out.killed) {
           totalKills++;
           if (out.isElite) eliteKills++;
           recordMarker('kill');
+          killedForShrapnel.push({ x: eh.hitX, y: eh.hitY, z: eh.hitZ, dx: dirX, dz: dirZ, id: eh.enemy.id });
         } else if (out.shielded) {
           recordMarker('shield');
         } else {
@@ -3087,6 +3313,124 @@ export class PlayerController {
       }
     }
 
+    // --- IN-RUN PERK CHAIN EFFECTS (Physical Shrapnel, Ricochet Storm, Overpressure Blast) ---
+    const shrapRank = this.getRunPerkRank('shrapnel_split');
+    if (shrapRank > 0 && killedForShrapnel.length > 0) {
+      const shrapCount = 2 + shrapRank;
+      const maxShrapSources = Math.min(2, killedForShrapnel.length);
+      for (let s = 0; s < maxShrapSources; s++) {
+        const src = killedForShrapnel[s];
+        const baseAng = Math.atan2(src.dx, src.dz);
+        fx.spawnChipBurst(src.x, src.y, src.z, src.dx, src.dz, 7, 0xffc864, 1.45);
+        for (let k = 0; k < shrapCount; k++) {
+          const frac = shrapCount > 1 ? k / (shrapCount - 1) - 0.5 : 0;
+          const ang = baseAng + frac * 1.1 + (Math.random() - 0.5) * 0.14;
+          const sdx = Math.sin(ang);
+          const sdz = Math.cos(ang);
+          const sDist = 7.5;
+          const sWall = spatialHash.raycast2D(src.x, src.z, sdx, sdz, sDist, -1, true);
+          const sMax = sWall ? sWall.dist : sDist;
+          const sHit = enemies.raycastEnemiesHeightAware(src.x, src.z, sdx, sdz, sMax, null);
+          if (sHit && sHit.enemy.id !== src.id) {
+            fx.spawnTracer(src.x, src.y, src.z, sHit.hitX, sHit.hitY, sHit.hitZ, 0xffb84d);
+            const sOut = enemies.applyHit(
+              sHit.enemy,
+              sHit.hitX,
+              sHit.hitY,
+              sHit.hitZ,
+              sdx,
+              sdz,
+              (18 + shrapRank * 9) * mods.damageMul,
+              14 * mods.damageMul,
+              0.85 * mods.knockbackMul,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: true }
+            );
+            totalDealtDamage += sOut.effectiveDamage;
+            if (sOut.killed) {
+              totalKills++;
+              if (sOut.isElite) eliteKills++;
+              recordMarker('kill');
+            }
+          } else {
+            const exS = sWall ? sWall.x : src.x + sdx * sMax;
+            const ezS = sWall ? sWall.z : src.z + sdz * sMax;
+            fx.spawnTracer(src.x, src.y, src.z, exS, Math.max(0.15, src.y - 0.25), ezS, 0xffb84d);
+          }
+        }
+      }
+    }
+
+    const ricRank = this.getRunPerkRank('ricochet_storm');
+    if (ricRank > 0 && primaryHitEnemyId >= 0) {
+      const targets = enemies.findNearestEnemies(
+        primaryImpactX,
+        primaryImpactZ,
+        7.5 + ricRank,
+        primaryHitEnemyId,
+        ricRank
+      );
+      for (let ti = 0; ti < targets.length; ti++) {
+        const t = targets[ti];
+        const rdx = t.x - primaryImpactX;
+        const rdz = t.z - primaryImpactZ;
+        const rLen = Math.hypot(rdx, rdz) || 1;
+        fx.spawnTracer(primaryImpactX, 1.12, primaryImpactZ, t.x, 1.12, t.z, 0xffe48a);
+        const rOut = enemies.applyHit(
+          t,
+          t.x,
+          1.12,
+          t.z,
+          rdx / rLen,
+          rdz / rLen,
+          spec.damage * (0.58 + ricRank * 0.12) * mods.damageMul,
+          spec.armorDamage * 0.65 * mods.damageMul,
+          spec.knockback * 0.7 * mods.knockbackMul,
+          settings,
+          spatialHash,
+          fx,
+          { empowered: false, shotgunOrBlast: false }
+        );
+        totalDealtDamage += rOut.effectiveDamage;
+        if (rOut.killed) {
+          totalKills++;
+          if (rOut.isElite) eliteKills++;
+          recordMarker('kill');
+        }
+      }
+    }
+
+    const overRank = this.getRunPerkRank('overpressure_shells');
+    if (overRank > 0 && hasPrimaryImpact) {
+      const cadence = Math.max(2, 5 - overRank);
+      if (this.shotsFiredCount % cadence === 0) {
+        const blastR = 2.6 + overRank * 0.65;
+        fx.spawnBlastRing(primaryImpactX, primaryImpactZ, blastR, 0xff9a3c, 0.36);
+        fx.triggerPointLight(primaryImpactX, 1.1, primaryImpactZ, 0xff9a3c, 7.5, 0.08);
+        fx.spawnChipBurst(primaryImpactX, 0.85, primaryImpactZ, -primaryHitDirX, -primaryHitDirZ, 12, 0xffbe55, 1.5);
+        fx.applyBlastImpulse(primaryImpactX, primaryImpactZ, blastR * 1.15, 5.5);
+        const aoeRes = enemies.applyExplosionDamage(
+          primaryImpactX,
+          primaryImpactZ,
+          blastR,
+          new Set<number>(),
+          spatialHash,
+          settings,
+          fx,
+          false
+        );
+        totalDealtDamage += aoeRes.dealtDamage;
+        if (aoeRes.killCount > 0) {
+          totalKills += aoeRes.killCount;
+          eliteKills += aoeRes.eliteKillCount;
+          recordMarker('kill');
+        }
+        if (aoeRes.armorBroke) anyArmorBroke = true;
+      }
+    }
+
     if (totalDealtDamage > 0) {
       this.recoverContestedHealth(totalDealtDamage);
     }
@@ -3094,6 +3438,10 @@ export class PlayerController {
       feedback?.onHitMarker?.(bestMarker);
     }
     if (totalKills > 0) {
+      const vampRank = this.getRunPerkRank('vampiric_surge');
+      if (vampRank > 0) {
+        this.hp = Math.min(this.maxHp, this.hp + totalKills * vampRank * 2);
+      }
       this.recordKills(totalKills);
       feedback?.onKill?.(totalKills, eliteKills > 0);
     }

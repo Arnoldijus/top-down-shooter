@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { EnemyManager, EnemyUnit } from './enemies';
 import { FxPoolManager } from './particles';
-import { PlayerController } from './player';
+import { PlayerController, RunPerkDef } from './player';
 import { DEFAULT_VISUAL_OVERRIDES, PixelRenderer, VisualOverrides } from './renderer';
 import { SettingsUI } from './settingsUI';
 import {
@@ -508,6 +508,499 @@ const supplyCrate = {
   phase: 0
 };
 let supplyCrateDelay = -1;
+
+
+// ============================================================================
+// CONTINUOUS RUN DIRECTOR, XP SHARDS (1 DRAW CALL) & 1-OF-3 LEVEL-UP SYSTEM
+// ============================================================================
+const MAX_XP_SHARDS = 120;
+interface XpShardItem {
+  active: boolean;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  xp: number;
+  magnetized: boolean;
+  phase: number;
+  scale: number;
+  colorHex: number;
+}
+
+const xpShardGeo = new THREE.OctahedronGeometry(0.18, 0);
+const xpShardMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const xpShardMesh = new THREE.InstancedMesh(xpShardGeo, xpShardMat, MAX_XP_SHARDS);
+xpShardMesh.frustumCulled = false;
+xpShardMesh.count = 0;
+xpShardMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+pixelRenderer.scene.add(xpShardMesh);
+
+const xpShards: XpShardItem[] = [];
+for (let i = 0; i < MAX_XP_SHARDS; i++) {
+  xpShards.push({
+    active: false,
+    x: 0,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    xp: 12,
+    magnetized: false,
+    phase: 0,
+    scale: 1,
+    colorHex: 0xf4b942
+  });
+}
+const xpTmpMatrix = new THREE.Matrix4();
+const xpTmpPos = new THREE.Vector3();
+const xpTmpQuat = new THREE.Quaternion();
+const xpTmpEuler = new THREE.Euler();
+const xpTmpScale = new THREE.Vector3();
+const xpTmpColor = new THREE.Color();
+let prevActiveXpShards = 0;
+
+let runLevel = 1;
+let runXp = 0;
+let runXpToNext = 55;
+let threatLevel = 1.0;
+let directorSpawnTimer = 0.6;
+let directorBossIndex = 0;
+let directorNextBossTime = 105;
+let directorBossActive = false;
+let levelUpOpen = false;
+let levelUpChoices: RunPerkDef[] = [];
+
+// Slim XP / Level / Threat / Run Timer HUD bar
+const xpHudWrap = document.createElement('div');
+xpHudWrap.id = 'run-xp-hud';
+xpHudWrap.style.cssText =
+  'position:fixed;bottom:34px;left:50%;transform:translateX(-50%);width:min(460px,74vw);' +
+  'z-index:16;pointer-events:none;display:none;font-family:monospace;';
+const xpHudTop = document.createElement('div');
+xpHudTop.style.cssText =
+  'display:flex;justify-content:space-between;align-items:center;font-size:11px;' +
+  'letter-spacing:0.08em;color:#d6e0ea;margin-bottom:4px;text-shadow:0 1px 3px rgba(0,0,0,0.85);';
+const xpHudLeft = document.createElement('span');
+xpHudLeft.textContent = 'LVL 1';
+const xpHudCenter = document.createElement('span');
+xpHudCenter.style.color = '#f4b942';
+xpHudCenter.textContent = 'THREAT 1.0x';
+const xpHudRight = document.createElement('span');
+xpHudRight.textContent = '00:00';
+xpHudTop.append(xpHudLeft, xpHudCenter, xpHudRight);
+
+const xpTrack = document.createElement('div');
+xpTrack.style.cssText =
+  'height:6px;width:100%;background:rgba(10,14,20,0.78);border:1px solid rgba(255,255,255,0.16);' +
+  'border-radius:3px;overflow:hidden;';
+const xpFill = document.createElement('div');
+xpFill.style.cssText =
+  'height:100%;width:0%;background:linear-gradient(90deg,#d98a2b,#ffe07d);' +
+  'transition:width 0.14s ease-out;';
+xpTrack.appendChild(xpFill);
+xpHudWrap.append(xpHudTop, xpTrack);
+gameRootEl.appendChild(xpHudWrap);
+
+// 1-of-3 Level-Up Card Overlay
+const levelUpOverlayEl = document.createElement('div');
+levelUpOverlayEl.id = 'levelup-overlay';
+levelUpOverlayEl.style.cssText =
+  'position:fixed;inset:0;z-index:48;display:none;align-items:center;justify-content:center;' +
+  'background:rgba(6,10,16,0.72);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);' +
+  'font-family:monospace;';
+const levelUpBox = document.createElement('div');
+levelUpBox.style.cssText =
+  'width:min(760px,92vw);padding:22px 24px;border-radius:8px;' +
+  'background:rgba(13,19,28,0.96);border:1px solid rgba(244,185,66,0.45);' +
+  'box-shadow:0 18px 48px rgba(0,0,0,0.65);text-align:center;';
+const levelUpTitle = document.createElement('div');
+levelUpTitle.style.cssText =
+  'font-size:18px;font-weight:700;letter-spacing:0.14em;color:#ffd978;margin-bottom:4px;';
+const levelUpSub = document.createElement('div');
+levelUpSub.style.cssText =
+  'font-size:11px;letter-spacing:0.08em;color:#9eb3c8;margin-bottom:18px;';
+const levelUpGrid = document.createElement('div');
+levelUpGrid.style.cssText =
+  'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;';
+levelUpBox.append(levelUpTitle, levelUpSub, levelUpGrid);
+levelUpOverlayEl.appendChild(levelUpBox);
+gameRootEl.appendChild(levelUpOverlayEl);
+
+for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) {
+  levelUpOverlayEl.addEventListener(ev, (e) => e.stopPropagation());
+}
+
+function clearXpShards(): void {
+  for (let i = 0; i < xpShards.length; i++) {
+    xpShards[i].active = false;
+  }
+  xpShardMesh.count = 0;
+  prevActiveXpShards = 0;
+  xpShardMesh.instanceMatrix.needsUpdate = true;
+}
+
+function spawnXpShard(x: number, z: number, xp: number, isElite: boolean, autoMagnet = false): void {
+  let slot: XpShardItem | null = null;
+  for (let i = 0; i < xpShards.length; i++) {
+    if (!xpShards[i].active) {
+      slot = xpShards[i];
+      break;
+    }
+  }
+  if (!slot) slot = xpShards[Math.floor(Math.random() * xpShards.length)];
+
+  const ang = Math.random() * Math.PI * 2;
+  const spd = 1.4 + Math.random() * 1.8;
+  slot.active = true;
+  slot.x = x;
+  slot.z = z;
+  slot.vx = Math.cos(ang) * spd;
+  slot.vz = Math.sin(ang) * spd;
+  slot.xp = xp;
+  slot.magnetized = autoMagnet;
+  slot.phase = Math.random() * Math.PI * 2;
+  slot.scale = isElite ? 1.42 : 1.0;
+  slot.colorHex = isElite ? 0x6be8f5 : 0xf4b942;
+}
+
+function recomputeThreatLevel(): void {
+  threatLevel = 1.0 + (runLevel - 1) * 0.22 + runTimeSeconds / 95.0;
+  if (enemyMgr) {
+    enemyMgr.setThreatLevel(threatLevel);
+  }
+}
+
+function selectLevelUpChoice(index: number): void {
+  if (!levelUpOpen) return;
+  const perk = levelUpChoices[index];
+  if (!perk) return;
+  const newRank = player.applyRunPerk(perk.id, settings);
+  playerMaxHp = player.maxHp;
+  levelUpOpen = false;
+  levelUpChoices = [];
+  levelUpOverlayEl.style.display = 'none';
+  recomputeThreatLevel();
+  showEchoToast(`${perk.name} [RANK ${newRank}/${perk.maxRank}] · THREAT ${threatLevel.toFixed(1)}x`, 2.6);
+  fx.spawnBlastRing(player.x, player.z, 3.2, 0xf4b942, 0.42);
+  fx.triggerPointLight(player.x, 1.3, player.z, 0xffd978, 5.5, 0.14);
+  leftMouseDown = false;
+  keys.clear();
+  syncGameState();
+  updateHudAndReticle();
+  exposeDebugState();
+}
+
+function openLevelUpModal(): void {
+  const choices = player.rollRunPerkChoices(3);
+  if (choices.length === 0) {
+    // Fallback if all perks maxed: heal + threat boost
+    player.hp = Math.min(player.maxHp, player.hp + 35);
+    recomputeThreatLevel();
+    showEchoToast(`MAX POWER · +35 HP · THREAT ${threatLevel.toFixed(1)}x`, 2.4);
+    return;
+  }
+  levelUpChoices = choices;
+  levelUpOpen = true;
+  leftMouseDown = false;
+  keys.clear();
+  if (settingsUI.isOpen) settingsUI.setOpen(false);
+  if (inventoryOpen) inventoryOpen = false;
+
+  levelUpTitle.textContent = `LEVEL ${runLevel} · PASIRINK PATOBULINIMĄ`;
+  levelUpSub.textContent = `PASPAUSK KORTELĘ ARBA [1] [2] [3] · GRĖSMĖ KILSTELĖS IKI ${(1.0 + (runLevel - 1) * 0.22 + runTimeSeconds / 95.0).toFixed(1)}x`;
+  levelUpGrid.replaceChildren();
+
+  for (let i = 0; i < choices.length; i++) {
+    const perk = choices[i];
+    const curRank = player.getRunPerkRank(perk.id);
+    const nextRank = curRank + 1;
+    const tagColor =
+      perk.tag === 'SHOTGUN'
+        ? '#f4a24c'
+        : perk.tag === 'RIFLE'
+          ? '#6cc8ff'
+          : perk.tag === 'MOBILITY'
+            ? '#7ce098'
+            : '#ffd978';
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.style.cssText =
+      'text-align:left;padding:14px 14px 16px;border-radius:6px;cursor:pointer;' +
+      'background:rgba(22,31,45,0.92);border:1px solid rgba(160,190,225,0.28);' +
+      'color:#e6eef7;transition:transform 0.12s,border-color 0.12s,background 0.12s;font-family:inherit;';
+    card.addEventListener('mouseenter', () => {
+      card.style.borderColor = tagColor;
+      card.style.background = 'rgba(30,44,64,0.96)';
+      card.style.transform = 'translateY(-2px)';
+    });
+    card.addEventListener('mouseleave', () => {
+      card.style.borderColor = 'rgba(160,190,225,0.28)';
+      card.style.background = 'rgba(22,31,45,0.92)';
+      card.style.transform = 'translateY(0)';
+    });
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:10px;letter-spacing:0.08em;';
+    const tagEl = document.createElement('span');
+    tagEl.textContent = `[${i + 1}] ${perk.tag}`;
+    tagEl.style.color = tagColor;
+    tagEl.style.fontWeight = '700';
+    const rankEl = document.createElement('span');
+    rankEl.textContent = `RANK ${nextRank}/${perk.maxRank}`;
+    rankEl.style.color = '#9eb3c8';
+    top.append(tagEl, rankEl);
+
+    const nameEl = document.createElement('div');
+    nameEl.textContent = perk.name;
+    nameEl.style.cssText = 'font-size:13px;font-weight:700;color:#ffffff;margin-bottom:8px;letter-spacing:0.04em;';
+
+    const descEl = document.createElement('div');
+    descEl.textContent = perk.summary(nextRank);
+    descEl.style.cssText = 'font-size:11px;line-height:1.45;color:#c2d2e2;';
+
+    card.append(top, nameEl, descEl);
+    card.addEventListener('click', () => selectLevelUpChoice(i));
+    levelUpGrid.appendChild(card);
+  }
+
+  levelUpOverlayEl.style.display = 'flex';
+  syncGameState();
+}
+
+function grantRunXp(amount: number): void {
+  if (amount <= 0 || currentLocation !== 'SQUARE') return;
+  runXp += amount;
+  if (runXp >= runXpToNext) {
+    runXp -= runXpToNext;
+    runLevel++;
+    // Smooth Halls-of-Torment cadence: Lvl 2 at ~20-30s, then every ~25-40s as kill speed grows
+    runXpToNext = Math.round(55 + (runLevel - 1) * 42 + (runLevel - 1) * (runLevel - 1) * 8);
+    openLevelUpModal();
+  }
+}
+
+function updateXpShards(dt: number): void {
+  let activeCount = 0;
+  const magnetR = 4.8 + player.getRunPerkRank('vampiric_surge') * 0.9;
+  const magnetRSq = magnetR * magnetR;
+  const pickupRSq = 0.85 * 0.85;
+
+  for (let i = 0; i < xpShards.length; i++) {
+    const s = xpShards[i];
+    if (!s.active) continue;
+
+    s.phase += dt * 4.2;
+    const dx = player.x - s.x;
+    const dz = player.z - s.z;
+    const dSq = dx * dx + dz * dz;
+
+    if (dSq <= magnetRSq) {
+      s.magnetized = true;
+    }
+
+    if (s.magnetized) {
+      const dist = Math.sqrt(dSq) || 0.001;
+      const pullSpd = 12.5 + Math.min(10, (magnetR - Math.min(magnetR, dist)) * 1.8);
+      s.x += (dx / dist) * pullSpd * dt;
+      s.z += (dz / dist) * pullSpd * dt;
+      if (dSq <= pickupRSq) {
+        s.active = false;
+        fx.spawnChipBurst(player.x, 0.6, player.z, 0, 1, 2, s.colorHex, 0.55);
+        grantRunXp(s.xp);
+        continue;
+      }
+    } else {
+      s.x += s.vx * dt;
+      s.z += s.vz * dt;
+      const drag = Math.max(0, 1 - dt * 5.8);
+      s.vx *= drag;
+      s.vz *= drag;
+    }
+
+    xpTmpPos.set(s.x, 0.24 + Math.sin(s.phase) * 0.07, s.z);
+    xpTmpEuler.set(0.35, s.phase * 0.9, 0.2);
+    xpTmpQuat.setFromEuler(xpTmpEuler);
+    xpTmpScale.setScalar(s.scale);
+    xpTmpMatrix.compose(xpTmpPos, xpTmpQuat, xpTmpScale);
+    xpShardMesh.setMatrixAt(activeCount, xpTmpMatrix);
+    xpShardMesh.setColorAt(activeCount, xpTmpColor.setHex(s.colorHex));
+    activeCount++;
+  }
+
+  xpShardMesh.count = activeCount;
+  if (activeCount > 0 || prevActiveXpShards > 0) {
+    xpShardMesh.instanceMatrix.needsUpdate = true;
+    if (xpShardMesh.instanceColor) xpShardMesh.instanceColor.needsUpdate = true;
+  }
+  prevActiveXpShards = activeCount;
+}
+
+function updateDashMines(dt: number): void {
+  const mines = player.pendingDashMines;
+  for (let i = mines.length - 1; i >= 0; i--) {
+    const mine = mines[i];
+    mine.timer -= dt;
+    mine.sparkAccum += dt;
+    if (mine.sparkAccum >= 0.08) {
+      mine.sparkAccum = 0;
+      fx.spawnChipBurst(mine.x, 0.14, mine.z, 0, 1, 3, 0xff8c2b, 0.7);
+    }
+    if (mine.timer <= 0) {
+      mines.splice(i, 1);
+      fx.spawnGrenadeExplosion(mine.x, mine.z, mine.radius);
+      fx.spawnBlastRing(mine.x, mine.z, mine.radius, 0xff8a2b, 0.42);
+      builtWorld.damageStructuresInRadius(mine.x, mine.z, mine.radius + 0.8, 95, (hx, hy, hz, dx, dz, info) => {
+        fx.spawnStructureHitEffects(hx, hy, hz, dx, dz, info, true);
+      });
+      const res = enemyMgr.applyExplosionDamage(
+        mine.x,
+        mine.z,
+        mine.radius,
+        fragEmptyColliderIds,
+        builtWorld.spatialHash,
+        settings,
+        fx,
+        true
+      );
+      if (res.killCount > 0) {
+        player.recordKills(res.killCount);
+        if (gameState === 'PLAYING') runKills += res.killCount;
+        triggerHitMarker('kill');
+      } else if (res.hitCount > 0) {
+        triggerHitMarker('normal');
+      }
+    }
+  }
+}
+
+function resetRunDirector(): void {
+  runLevel = 1;
+  runXp = 0;
+  runXpToNext = 55;
+  threatLevel = 1.0;
+  directorSpawnTimer = 0.4;
+  directorBossIndex = 0;
+  directorNextBossTime = 105;
+  directorBossActive = false;
+  levelUpOpen = false;
+  levelUpChoices = [];
+  levelUpOverlayEl.style.display = 'none';
+  clearXpShards();
+  if (enemyMgr) enemyMgr.setThreatLevel(1.0);
+}
+
+function stepContinuousDirector(dt: number): void {
+  if (sandboxWaveHold || currentLocation !== 'SQUARE') return;
+
+  recomputeThreatLevel();
+
+  // Check if a boss is currently alive
+  let bossLiving = false;
+  for (let i = 0; i < enemyMgr.enemies.length; i++) {
+    const e = enemyMgr.enemies[i];
+    if (e.alive && e.bossKind) {
+      bossLiving = true;
+      break;
+    }
+  }
+  if (directorBossActive && !bossLiving) {
+    directorBossActive = false;
+    wavesCleared = Math.min(TOTAL_WAVES, wavesCleared + 4);
+    if (directorBossIndex >= 4) {
+      // All 4 boss milestones cleared -> Victory!
+      enterVictoryState();
+      return;
+    }
+    const bonusEcho = rollWeightedEcho();
+    player.addRunEcho(bonusEcho.id, 1);
+    enterCheckpointState(bonusEcho.name);
+    return;
+  }
+
+  // Trigger timed Boss milestones (every ~105s)
+  if (!directorBossActive && runTimeSeconds >= directorNextBossTime && directorBossIndex < 4) {
+    directorBossActive = true;
+    const bossIdx = directorBossIndex++;
+    directorNextBossTime = runTimeSeconds + 110;
+    if (bossIdx === 0) {
+      currentWave = 8;
+      spawnUnitBatch([
+        { archetype: 'shield', street: 1, bossKind: 'taranas' },
+        { archetype: 'rusher', street: 0 },
+        { archetype: 'rusher', street: 2 }
+      ]);
+      showWaveBanner('BOSS · TARANAS · BREAK THE CHARGE', 4.0);
+    } else if (bossIdx === 1) {
+      currentWave = 12;
+      spawnUnitBatch([
+        { archetype: 'heavy', street: 0, bossKind: 'twin_heavy' },
+        { archetype: 'grenadier', street: 1, bossKind: 'twin_grenadier' }
+      ]);
+      showWaveBanner('MINI-BOSS · DVYNIAI', 4.0);
+    } else if (bossIdx === 2) {
+      currentWave = 16;
+      spawnUnitBatch([
+        { archetype: 'grenadier', street: 1, bossKind: 'pirotechnikas' },
+        { archetype: 'trooper', street: 0 },
+        { archetype: 'trooper', street: 2 }
+      ]);
+      showWaveBanner('BOSS · PIROTECHNIKAS', 4.0);
+    } else {
+      currentWave = 20;
+      spawnUnitBatch([
+        { archetype: 'heavy', street: 1, bossKind: 'budelis' },
+        { archetype: 'shield', street: 0 },
+        { archetype: 'shield', street: 2 }
+      ]);
+      showWaveBanner('FINAL BOSS · ROTUŠĖS BUDELIS', 4.5);
+    }
+    return;
+  }
+
+  // Smoothly update displayed act/wave number from elapsed time + threat
+  if (!directorBossActive) {
+    currentWave = Math.max(1, Math.min(19, 1 + Math.floor(runTimeSeconds / 22)));
+    enemyMgr.setCurrentWave(currentWave);
+  }
+
+  // Continuous, calm-to-relentless 360° spawn flow (zero empty dead pauses)
+  directorSpawnTimer -= dt;
+  const living = enemyMgr.getLivingCount();
+
+  // Calm opening (0–25s): small readable pods so player feels weapon & grabs first level-up
+  const calmPhase = runTimeSeconds < 24;
+  const targetActive = calmPhase
+    ? 4 + Math.floor(runTimeSeconds / 5)
+    : Math.min(38, 9 + Math.floor(runTimeSeconds * 0.14) + runLevel * 2);
+
+  if (directorSpawnTimer <= 0 && living < targetActive) {
+    const podSize = calmPhase
+      ? 3
+      : Math.min(7, 3 + Math.floor((threatLevel - 1.0) * 1.4));
+    const batch: WaveUnitSpec[] = [];
+    for (let k = 0; k < podSize; k++) {
+      const street = ((sandboxStreetCursor++ + k) % 3) as 0 | 1 | 2;
+      const r = Math.random();
+      let arch: EnemyArchetype = 'rusher';
+      if (!calmPhase) {
+        if (threatLevel >= 2.1 && r < 0.11) arch = 'heavy';
+        else if (threatLevel >= 1.65 && r < 0.24) arch = 'grenadier';
+        else if (threatLevel >= 1.35 && r < 0.38) arch = 'shield';
+        else if (threatLevel >= 1.15 && r < 0.62) arch = 'trooper';
+      } else if (runTimeSeconds >= 14 && k === 0) {
+        arch = 'trooper';
+      }
+      batch.push({ archetype: arch, street });
+    }
+    spawnUnitBatch(batch);
+
+    // Faster cadence as threat rises, calm at the start
+    const baseInterval = calmPhase
+      ? 4.6
+      : Math.max(1.55, 3.6 - (threatLevel - 1.0) * 0.45);
+    directorSpawnTimer = directorBossActive ? baseInterval * 1.65 : baseInterval;
+  }
+}
 
 let inventoryOpen = false;
 let selectedInventoryWeapon: WeaponId = 'pistol';
@@ -1884,6 +2377,21 @@ function loadLocation(
   enemyMgr.setCallbacks({
     onEnemyKilled: (enemy: EnemyUnit) => {
       if (currentLocation !== 'SQUARE') return;
+      const isEliteUnit =
+        enemy.archetype === 'shield' ||
+        enemy.archetype === 'heavy' ||
+        enemy.archetype === 'grenadier';
+      const distToPlayer = Math.hypot(enemy.x - player.x, enemy.z - player.z);
+      const autoPull = distToPlayer <= 4.2;
+      if (enemy.bossKind) {
+        for (let sx = 0; sx < 6; sx++) {
+          spawnXpShard(enemy.x, enemy.z, 26, true, true);
+        }
+      } else if (isEliteUnit) {
+        spawnXpShard(enemy.x, enemy.z, 34, true, autoPull);
+      } else {
+        spawnXpShard(enemy.x, enemy.z, 13, false, autoPull);
+      }
       const streakMul = 1 + continueStreak * 0.25;
       if (enemy.bossKind) {
         if (enemy.bossKind === 'twin_heavy' || enemy.bossKind === 'twin_grenadier') {
@@ -1992,8 +2500,13 @@ function loadLocation(
     builtWorld.spatialHash.updateFlowField(player.x, player.z);
   }
   if (location === 'SQUARE' && startCombat) {
-    startWave(1);
+    resetRunDirector();
+    playerMaxHp = player.maxHp;
+    showWaveBanner('ROTUŠĖS AIKŠTĖ · SURVIVE & EVOLVE', 2.6);
   } else {
+    clearXpShards();
+    levelUpOpen = false;
+    levelUpOverlayEl.style.display = 'none';
     waveBannerEl.classList.add('hidden');
     waveBannerTimer = 0;
   }
@@ -2378,12 +2891,12 @@ function syncOverlayUi(): void {
   checkpointOverlayEl.classList.toggle('hidden', !onCheckpoint);
   endScreenOverlayEl.classList.toggle('hidden', !onEnd);
   inventoryOverlayEl.classList.toggle('hidden', !inventoryOpen);
-  gameRootEl.classList.toggle('menu-open', onMenu || onCheckpoint || onEnd || inventoryOpen);
+  gameRootEl.classList.toggle('menu-open', onMenu || onCheckpoint || onEnd || inventoryOpen || levelUpOpen);
 }
 
 function syncGameState(): void {
   if (gameState === 'PLAYING' || gameState === 'PAUSED') {
-    gameState = settingsUI.isOpen || inventoryOpen ? 'PAUSED' : 'PLAYING';
+    gameState = settingsUI.isOpen || inventoryOpen || levelUpOpen ? 'PAUSED' : 'PLAYING';
   }
   syncOverlayUi();
 }
@@ -2683,8 +3196,9 @@ btnCheckpointContinueEl.addEventListener('click', () => {
   keys.clear();
   leftMouseDown = false;
   syncOverlayUi();
-  startWave(currentWave + 1);
-  showEchoToast(`PUSHING DEEPER · ECHO DROPS +${continueStreak * 25}%`, 2.6);
+  directorSpawnTimer = 0.8;
+  recomputeThreatLevel();
+  showEchoToast(`PUSHING DEEPER · THREAT ${threatLevel.toFixed(1)}x · ECHO +${continueStreak * 25}%`, 2.8);
   updateHudAndReticle();
   debugStateAccum = 0;
   exposeDebugState();
@@ -2801,6 +3315,19 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (gameState === 'CHECKPOINT') {
+    return;
+  }
+  if (levelUpOpen) {
+    if (code === 'Digit1' && !e.repeat) {
+      e.preventDefault();
+      selectLevelUpChoice(0);
+    } else if (code === 'Digit2' && !e.repeat) {
+      e.preventDefault();
+      selectLevelUpChoice(1);
+    } else if (code === 'Digit3' && !e.repeat) {
+      e.preventDefault();
+      selectLevelUpChoice(2);
+    }
     return;
   }
   if (code === 'KeyI' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
@@ -3054,6 +3581,7 @@ function updateHudAndReticle(): void {
   }
 
   // Health bar, contested health & damage vignette
+  playerMaxHp = Math.max(1, player.maxHp);
   const clampedHp = Math.max(0, Math.min(playerMaxHp, player.hp));
   const clampedContested = Math.max(0, Math.min(playerMaxHp - clampedHp, player.contestedHp));
   const hpFrac = playerMaxHp > 0 ? clampedHp / playerMaxHp : 0;
@@ -3118,11 +3646,17 @@ function updateHudAndReticle(): void {
 
   // Sub-area name, 20-wave act indicator, streak badge, Boss HUD & remaining hostiles
   if (currentLocation === 'HUB') {
+    xpHudWrap.style.display = 'none';
     subareaLabelEl.textContent = 'VILNIUS TOWN HALL · INTERIOR';
     streakBadgeEl.classList.add('hidden');
     bossHudEl.classList.add('hidden');
     gameRootEl.classList.remove('boss-active');
   } else {
+    xpHudWrap.style.display = gameState === 'PLAYING' || gameState === 'PAUSED' ? 'block' : 'none';
+    xpHudLeft.textContent = `LVL ${runLevel} (${Math.floor(runXp)}/${runXpToNext} XP)`;
+    xpHudCenter.textContent = `THREAT ${threatLevel.toFixed(1)}x`;
+    xpHudRight.textContent = formatRunTime(runTimeSeconds);
+    xpFill.style.width = `${Math.max(0, Math.min(100, (runXp / Math.max(1, runXpToNext)) * 100)).toFixed(1)}%`;
     const g = builtWorld.grid;
     const gx = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.x + g.halfWorld) / g.cellSize)));
     const gz = Math.max(0, Math.min(g.gridSize - 1, Math.floor((player.z + g.halfWorld) / g.cellSize)));
@@ -4209,60 +4743,9 @@ function tick(now: number): void {
           showWaveBanner(`WAVE 18 · RELENTLESS (${relentlessStage}/3)`, 2.6);
         }
 
-        // Wave banner fadeout, 3.5-second intermission, 4-wave Extraction Checkpoint, or Wave 20 Victory
-        if (
-          !sandboxWaveHold &&
-          relentlessSubWaves.length === 0 &&
-          waveQueue.length === 0 &&
-          wavePendingSpawns === 0 &&
-          enemyMgr.getLivingCount() === 0
-        ) {
-          if (currentWave >= TOTAL_WAVES) {
-            if (!executionState.active && !executionState.recovering) {
-              wavesCleared = TOTAL_WAVES;
-              clearSupplyCrate();
-              for (let i = groundEchoes.length - 1; i >= 0; i--) {
-                player.addRunEcho(groundEchoes[i].echo.id, 1);
-                pixelRenderer.scene.remove(groundEchoes[i].mesh);
-              }
-              groundEchoes.length = 0;
-              enterVictoryState();
-            }
-          } else if (currentWave % 4 === 0) {
-            wavesCleared = Math.max(wavesCleared, currentWave);
-            clearSupplyCrate();
-            for (let i = groundEchoes.length - 1; i >= 0; i--) {
-              player.addRunEcho(groundEchoes[i].echo.id, 1);
-              pixelRenderer.scene.remove(groundEchoes[i].mesh);
-            }
-            groundEchoes.length = 0;
-            const bonusEcho = rollWeightedEcho();
-            player.addRunEcho(bonusEcho.id, 1);
-            enterCheckpointState(bonusEcho.name);
-          } else if (betweenWaveTimer <= 0) {
-            wavesCleared = Math.max(wavesCleared, currentWave);
-            clearSupplyCrate();
-            betweenWaveTimer = 3.5;
-            lastIntermissionSec = Math.ceil(betweenWaveTimer);
-            waveBannerTimer = 0;
-            waveBannerEl.textContent = `WAVE ${currentWave}/${TOTAL_WAVES} CLEARED · NEXT WAVE IN ${lastIntermissionSec}s`;
-            waveBannerEl.classList.remove('hidden');
-          } else {
-            betweenWaveTimer -= scaledDt;
-            if (betweenWaveTimer <= 0) {
-              betweenWaveTimer = 0;
-              lastIntermissionSec = -1;
-              startWave(currentWave + 1);
-            } else {
-              const secs = Math.max(1, Math.ceil(betweenWaveTimer));
-              if (secs !== lastIntermissionSec) {
-                lastIntermissionSec = secs;
-                waveBannerEl.textContent = `WAVE ${currentWave}/${TOTAL_WAVES} CLEARED · NEXT WAVE IN ${secs}s`;
-              }
-              waveBannerEl.classList.remove('hidden');
-            }
-          }
-        } else if (waveBannerTimer > 0) {
+        // Continuous Run Director (calm opening -> smooth 360° pressure -> timed boss milestones)
+        stepContinuousDirector(scaledDt);
+        if (waveBannerTimer > 0) {
           waveBannerTimer = Math.max(0, waveBannerTimer - dt);
           if (waveBannerTimer <= 0) {
             waveBannerEl.classList.add('hidden');
@@ -4310,6 +4793,8 @@ function tick(now: number): void {
 
           updateGroundEchoes(scaledDt);
           updateSupplyCrate(scaledDt);
+          updateXpShards(scaledDt);
+          updateDashMines(scaledDt);
 
           // Update smooth follow camera BEFORE enemy viewport visibility checks
           pixelRenderer.updateFollow(

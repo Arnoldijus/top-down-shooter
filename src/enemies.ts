@@ -614,6 +614,7 @@ export class EnemyManager {
   private prevActiveProjectiles = 0;
 
   private currentWave = 1;
+  private threatLevel = 1.0;
   private squadCoordTimer = 0;
   private squadCalloutCooldown = 0;
   private readonly recentPhraseIdx: Record<CalloutCategory, number[]> = {
@@ -820,6 +821,33 @@ export class EnemyManager {
     this.currentWave = Math.max(1, Math.floor(wave));
   }
 
+  setThreatLevel(level: number): void {
+    this.threatLevel = Math.max(1.0, level);
+  }
+
+  findNearestEnemies(
+    cx: number,
+    cz: number,
+    radius: number,
+    excludeId: number,
+    maxCount: number
+  ): EnemyUnit[] {
+    const rSq = radius * radius;
+    const found: Array<{ e: EnemyUnit; dSq: number }> = [];
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive || e.id === excludeId) continue;
+      const dx = e.x - cx;
+      const dz = e.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= rSq) {
+        found.push({ e, dSq });
+      }
+    }
+    found.sort((a, b) => a.dSq - b.dSq);
+    return found.slice(0, maxCount).map((f) => f.e);
+  }
+
   clearCallouts(): void {
     for (let i = 0; i < this.callouts.length; i++) {
       this.callouts[i].active = false;
@@ -921,6 +949,9 @@ export class EnemyManager {
     if (!e.onScreen && !e.bossKind) {
       this.speedScratch.sprint *= 1.35;
     }
+    const threatSpdMul = 1 + Math.min(0.26, Math.max(0, this.threatLevel - 1.0) * 0.055);
+    this.speedScratch.sprint *= threatSpdMul;
+    this.speedScratch.tactical *= threatSpdMul;
     if (e.legWounded) {
       this.speedScratch.sprint *= 0.62;
       this.speedScratch.tactical *= 0.62;
@@ -1738,8 +1769,14 @@ export class EnemyManager {
     this.group.add(root);
 
     const actLevel = Math.max(1, sp.actIndex ?? 1);
-    const hpActMul = 1 + (actLevel - 1) * 0.24;
-    const damageMul = 1 + (actLevel - 1) * 0.12;
+    const threatExcess = Math.max(0, this.threatLevel - 1.0);
+    const threatHpMul = isBoss
+      ? 1 + threatExcess * 0.28
+      : sp.archetype === 'heavy' || sp.archetype === 'shield' || sp.archetype === 'grenadier'
+        ? 1 + threatExcess * 0.24
+        : 1 + threatExcess * 0.12;
+    const hpActMul = (1 + (actLevel - 1) * 0.18) * threatHpMul;
+    const damageMul = 1 + (actLevel - 1) * 0.08 + Math.min(0.45, threatExcess * 0.06);
     const rawBaseHp =
       sp.bossKind === 'taranas'
         ? 780
@@ -4758,7 +4795,7 @@ export class EnemyManager {
         }
       }
     }
-    const noCoverHunt = livingCount <= 3;
+    const noCoverHunt = true;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
