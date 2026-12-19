@@ -2517,9 +2517,7 @@ export class PlayerController {
     const barrelFwdX = this.tmpBarrelFwd.x;
     const barrelFwdZ = this.tmpBarrelFwd.z;
 
-    const kickDirX = Math.sin(this.torsoYaw);
-    const kickDirZ = Math.cos(this.torsoYaw);
-    renderer.addDirectionalKick(-kickDirX, -kickDirZ, spec.kickStrength * settings.cameraKickback);
+    // Camera stays completely steady when firing; recoil is strictly in arms/torso.
 
     fx.triggerPointLight(
       mx,
