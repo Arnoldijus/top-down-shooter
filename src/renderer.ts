@@ -103,6 +103,10 @@ export class PixelRenderer {
   readonly hemiLight: THREE.HemisphereLight;
   readonly dirLight: THREE.DirectionalLight;
   readonly rimLight: THREE.DirectionalLight;
+  readonly playerLanternLight: THREE.PointLight;
+  private baseFogNear = 40;
+  private baseFogFar = 88;
+  private baseVignette = 0.24;
 
   private renderTarget: THREE.WebGLRenderTarget;
   private readonly quadScene = new THREE.Scene();
@@ -197,6 +201,11 @@ export class PixelRenderer {
     this.scene.add(rim);
     this.rimLight = rim;
 
+    const lantern = new THREE.PointLight(0xffcf88, 0.0, 18, 1.6);
+    lantern.position.set(0, 2.55, 0);
+    this.scene.add(lantern);
+    this.playerLanternLight = lantern;
+
     const aspect = Math.max(0.5, mount.clientWidth / Math.max(1, mount.clientHeight));
     this.camera = new THREE.PerspectiveCamera(38, aspect, 0.5, 160);
 
@@ -225,6 +234,26 @@ export class PixelRenderer {
     this.setupContextListeners();
     this.resize();
     this.syncVisualUniforms();
+  }
+
+  setExpeditionAtmosphere(depth: number, extraFog = 0, tintHex?: number): void {
+    const d = Math.max(1, Math.min(4, depth));
+    const fogPull = (d - 1) * 4.2 + extraFog * 8.5;
+    const near = Math.max(11, Math.min(26, this.baseFogNear * 0.62 - fogPull * 0.45));
+    const far = Math.max(24, Math.min(50, this.baseFogFar * 0.54 - fogPull));
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = near;
+      this.scene.fog.far = far;
+      if (tintHex !== undefined) {
+        this.scene.fog.color.setHex(tintHex);
+        if (this.scene.background instanceof THREE.Color) {
+          this.scene.background.setHex(tintHex);
+        }
+      }
+    }
+    this.quadMat.uniforms.uVignette.value = Math.min(0.46, this.baseVignette + 0.06 + (d - 1) * 0.035 + extraFog * 0.06);
+    this.playerLanternLight.intensity = 1.55 + (d - 1) * 0.3 + extraFog * 0.35;
+    this.playerLanternLight.distance = Math.max(14, 19.5 - extraFog * 2.5);
   }
 
   setVisualOverrides(overrides: Partial<VisualOverrides>): void {
@@ -463,6 +492,10 @@ export class PixelRenderer {
       }
     }
 
+    this.baseFogNear = fogNear;
+    this.baseFogFar = fogFar;
+    this.baseVignette = vignette;
+    this.playerLanternLight.intensity = isHub ? 0.0 : 1.4;
     this.quadMat.uniforms.uVignette.value = vignette;
     (this.quadMat.uniforms.uShadowTint.value as THREE.Color).setHex(shadowTint);
     (this.quadMat.uniforms.uHighlightTint.value as THREE.Color).setHex(highlightTint);
@@ -579,6 +612,7 @@ export class PixelRenderer {
     const texelStep = 52.0 / 1024.0;
     const sx = Math.round(this.focusX / texelStep) * texelStep;
     const sz = Math.round(this.focusZ / texelStep) * texelStep;
+    this.playerLanternLight.position.set(playerX, 2.55, playerZ);
     this.dirLight.position.set(
       sx + this.dirLightOffset.x,
       this.dirLightOffset.y,

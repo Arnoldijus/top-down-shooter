@@ -446,6 +446,9 @@ export class PlayerController {
   runEchoes: EchoStackMap = {};
   vaultEchoes: EchoStackMap = {};
   runPerks: Partial<Record<RunPerkId, number>> = {};
+  cursedDmgMul = 1.0;
+  cursedFragileMul = 1.0;
+  dashFireWave = false;
   shotsFiredCount = 0;
   adrenalineFireTimer = 0;
   readonly pendingDashMines: PendingDashMine[] = [];
@@ -1283,6 +1286,9 @@ export class PlayerController {
     if (clearRun) {
       this.runEchoes = {};
       this.runPerks = {};
+      this.cursedDmgMul = 1.0;
+      this.cursedFragileMul = 1.0;
+      this.dashFireWave = false;
       this.maxHp = 100;
       this.hp = 100;
     }
@@ -1704,6 +1710,9 @@ export class PlayerController {
       const adrRank = Math.max(1, this.getRunPerkRank('adrenaline_reload'));
       fireIntervalMul *= Math.max(0.45, 1 - adrRank * 0.18);
     }
+    if (this.cursedDmgMul !== 1.0) {
+      damageMul *= this.cursedDmgMul;
+    }
 
     return {
       spreadMul: Math.max(0.08, Math.min(4.0, spreadMul)),
@@ -1824,10 +1833,9 @@ export class PlayerController {
     }
   }
 
-  addSuppression(amount: number): void {
-    if (amount <= 0) return;
-    this.suppression = Math.min(100, this.suppression + amount);
-    this.suppressionHoldTimer = 0.9;
+  addSuppression(_amount: number): void {
+    this.suppression = 0;
+    this.suppressionHoldTimer = 0;
   }
 
   triggerHitFlinch(dirX: number, dirZ: number): void {
@@ -1950,14 +1958,16 @@ export class PlayerController {
       this.adrenalineFireTimer = adrRank >= 2 ? 2.8 : 2.5;
     }
     const mineRank = this.getRunPerkRank('dash_mine');
-    if (mineRank > 0) {
+    if (mineRank > 0 || this.dashFireWave) {
+      const effRank = Math.max(1, mineRank);
+      const fastWave = this.dashFireWave && mineRank === 0;
       this.pendingDashMines.push({
         x: this.x,
         z: this.z,
-        timer: 0.52,
-        maxTimer: 0.52,
-        radius: 3.2 + mineRank * 0.65,
-        damage: 75 + mineRank * 30,
+        timer: fastWave ? 0.16 : 0.45,
+        maxTimer: fastWave ? 0.16 : 0.45,
+        radius: (fastWave ? 3.5 : 3.2) + effRank * 0.65,
+        damage: 80 + effRank * 30,
         sparkAccum: 0
       });
     }
