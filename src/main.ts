@@ -597,7 +597,10 @@ xpFill.style.cssText =
   'height:100%;width:0%;background:linear-gradient(90deg,#d98a2b,#ffe07d);' +
   'transition:width 0.14s ease-out;';
 xpTrack.appendChild(xpFill);
-xpHudWrap.append(xpHudTop, xpTrack);
+const buildChipsBar = document.createElement('div');
+buildChipsBar.style.cssText =
+  'display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin-bottom:5px;';
+xpHudWrap.append(buildChipsBar, xpHudTop, xpTrack);
 gameRootEl.appendChild(xpHudWrap);
 
 // 1-of-3 Level-Up Card Overlay
@@ -679,7 +682,8 @@ function selectLevelUpChoice(index: number): void {
   levelUpChoices = [];
   levelUpOverlayEl.style.display = 'none';
   recomputeThreatLevel();
-  showEchoToast(`${perk.name} [RANK ${newRank}/${perk.maxRank}] · THREAT ${threatLevel.toFixed(1)}x`, 2.6);
+  refreshBuildChips();
+  showEchoToast(`${perk.name} [LVL ${newRank}/${perk.maxRank}]`, 2.4);
   fx.spawnBlastRing(player.x, player.z, 3.2, 0xf4b942, 0.42);
   fx.triggerPointLight(player.x, 1.3, player.z, 0xffd978, 5.5, 0.14);
   leftMouseDown = false;
@@ -714,13 +718,11 @@ function openLevelUpModal(): void {
     const curRank = player.getRunPerkRank(perk.id);
     const nextRank = curRank + 1;
     const tagColor =
-      perk.tag === 'SHOTGUN'
-        ? '#f4a24c'
-        : perk.tag === 'RIFLE'
-          ? '#6cc8ff'
-          : perk.tag === 'MOBILITY'
-            ? '#7ce098'
-            : '#ffd978';
+      perk.tag === 'SKILL'
+        ? '#64ecff'
+        : perk.tag === 'WEAPON'
+          ? '#f4a24c'
+          : '#7ce098';
 
     const card = document.createElement('button');
     card.type = 'button';
@@ -875,10 +877,10 @@ function updateDashMines(dt: number): void {
 
 
 // ============================================================================
-// 4-ZONE VILNIUS ARPG EXPEDITION (EXPLORATION, ANOMALIES, GATES & FOG-OF-WAR)
+// HALLS-OF-TORMENT ARPG RUN DIRECTOR, WORLD SHRINES/CHESTS & CLEAN RADAR
 // ============================================================================
-type AnomalyKind = 'shrine' | 'payphone' | 'radio';
-type GateKind = 'relic' | 'danger' | 'extract' | 'boss';
+type AnomalyKind = 'shrine' | 'payphone' | 'chest';
+type GateKind = 'extract';
 
 interface ZoneAnomaly {
   id: number;
@@ -908,49 +910,78 @@ interface ZoneExitGate {
 }
 
 const EXPEDITION_ZONES = [
-  { name: 'TYLIOJI VOKIEČIŲ', tint: 0x162234 },
-  { name: 'STIKLIŲ KIEMAI', tint: 0x131c2b },
-  { name: 'UŽTEMUSI DIDŽIOJI', tint: 0x151524 },
-  { name: 'ROTUŠĖS ŠIRDIS', tint: 0x1c1218 }
+  { name: 'ROTUŠĖS AIKŠTĖ', tint: 0x162234 },
+  { name: 'STIKLIŲ PRIEIGOS', tint: 0x162234 },
+  { name: 'DIDŽIOJI GATVĖ', tint: 0x162234 },
+  { name: 'ROTUŠĖS ŠIRDIS', tint: 0x162234 }
 ] as const;
 
 let expeditionZone = 1;
 let expeditionCompletedCount = 0;
-let nextZoneMod: 'normal' | 'relic' | 'danger' = 'normal';
-let activeZoneMod: 'normal' | 'relic' | 'danger' = 'normal';
 let expeditionExtraFog = 0;
-let zoneCleared = false;
-let zoneAmbushSpawned = false;
 let anomalyModalOpen = false;
 let activeAnomalyTarget: ZoneAnomaly | null = null;
+let arpgSpawnTimer = 0.5;
+let arpgObjectiveTimer = 38.0;
+let arpgBossIndex = 0;
+let arpgNextBossTime = 95.0;
+let arpgBossActive = false;
+let arpgAnomalyIdSeq = 1;
 const zoneAnomalies: ZoneAnomaly[] = [];
 const zoneGates: ZoneExitGate[] = [];
 
-// Hide legacy suppression HUD row for a clean ARPG interface
+// Hide legacy tactical clutter (suppression & ammo counter) for clean ARPG HUD
 const supParent = suppressionFillEl.parentElement?.parentElement;
-if (supParent) {
-  (supParent as HTMLElement).style.display = 'none';
+if (supParent) (supParent as HTMLElement).style.display = 'none';
+if (ammoCurrentEl.parentElement) {
+  (ammoCurrentEl.parentElement as HTMLElement).style.display = 'none';
 }
 
-// Floating Expedition Prompt (Anomalies & Exit Gates)
+function refreshBuildChips(): void {
+  buildChipsBar.replaceChildren();
+  const entries = Object.entries(player.runPerks);
+  for (let i = 0; i < entries.length; i++) {
+    const [pid, rank] = entries[i];
+    if (!rank || rank <= 0) continue;
+    const chip = document.createElement('span');
+    const shortName =
+      pid === 'orbit_blades' ? 'AŠMENYS'
+      : pid === 'arc_lightning' ? 'ŽAIBAS'
+      : pid === 'flame_trail' ? 'UGNIS'
+      : pid === 'shockwave_nova' ? 'BANGA'
+      : pid === 'overpressure_shells' ? 'SPROGIMAS'
+      : pid === 'shrapnel_split' ? 'SKEVELDROS'
+      : pid === 'buckshot_wall' ? 'SALVĖ'
+      : pid === 'tungsten_core' ? 'PRAMUŠIMAS'
+      : pid === 'rapid_cycle' ? 'GREITIS'
+      : 'ADRENALINAS';
+    chip.textContent = `${shortName} ${rank}`;
+    chip.style.cssText =
+      'padding:2px 6px;border-radius:3px;font-size:9px;font-weight:700;letter-spacing:0.06em;' +
+      'background:rgba(14,22,34,0.86);border:1px solid rgba(244,185,66,0.45);color:#ffe49c;';
+    buildChipsBar.appendChild(chip);
+  }
+}
+
+// Floating ARPG Prompt (Shrines, Chests, Extraction Beacon)
 const expPromptEl = document.createElement('div');
 expPromptEl.id = 'expedition-prompt';
 expPromptEl.style.cssText =
   'position:fixed;left:0;top:0;z-index:22;pointer-events:none;display:none;' +
   'padding:6px 11px;border-radius:5px;font-family:monospace;font-size:11px;font-weight:700;' +
-  'letter-spacing:0.08em;color:#fff7e2;background:rgba(10,15,24,0.88);' +
-  'border:1px solid rgba(244,185,66,0.75);box-shadow:0 4px 16px rgba(0,0,0,0.6);white-space:nowrap;';
+  'letter-spacing:0.08em;color:#fff7e2;background:rgba(10,15,24,0.9);' +
+  'border:1px solid rgba(244,185,66,0.8);box-shadow:0 4px 16px rgba(0,0,0,0.6);white-space:nowrap;';
 calloutLayerEl.appendChild(expPromptEl);
 
-// Anomaly Choice Modal (Black Payphone Cursed Bargain / Ghost Radio)
+// Anomaly Choice Modal (Black Payphone Cursed Bargain)
 const anomalyOverlayEl = document.createElement('div');
 anomalyOverlayEl.id = 'anomaly-overlay';
 anomalyOverlayEl.style.cssText =
   'position:fixed;inset:0;z-index:49;display:none;align-items:center;justify-content:center;' +
-  'background:rgba(5,8,14,0.78);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:monospace;';
+  'background:rgba(5,8,14,0.75);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:monospace;';
 const anomalyBox = document.createElement('div');
 anomalyBox.style.cssText =
-  'width:min(580px,92vw);padding:22px 24px;border-radius:8px;' +
+  'width:min(560px,92vw);padding:22px 24px;border-radius:8px;' +
   'background:rgba(14,18,27,0.97);border:1px solid rgba(235,96,74,0.55);' +
   'box-shadow:0 18px 50px rgba(0,0,0,0.72);text-align:center;';
 const anomalyTitleEl = document.createElement('div');
@@ -969,30 +1000,28 @@ for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) 
   anomalyOverlayEl.addEventListener(ev, (e) => e.stopPropagation());
 }
 
-// Diablo 2-style Fog-of-War Corner Minimap
-const FOG_GRID = 32;
-const fogRevealed = new Uint8Array(FOG_GRID * FOG_GRID);
+// Clean ARPG Radar (clear plaza layout, objectives, bosses & nearby enemies — zero black fog!)
 const minimapWrap = document.createElement('div');
 minimapWrap.id = 'expedition-minimap';
 minimapWrap.style.cssText =
   'position:fixed;top:52px;right:16px;z-index:16;pointer-events:none;display:none;' +
-  'padding:6px;border-radius:6px;background:rgba(8,12,18,0.82);border:1px solid rgba(145,175,210,0.28);' +
-  'box-shadow:0 8px 24px rgba(0,0,0,0.55);font-family:monospace;';
+  'padding:6px;border-radius:6px;background:rgba(10,15,24,0.78);border:1px solid rgba(145,180,220,0.3);' +
+  'box-shadow:0 8px 24px rgba(0,0,0,0.5);font-family:monospace;';
 const minimapCanvas = document.createElement('canvas');
-minimapCanvas.width = 136;
-minimapCanvas.height = 136;
-minimapCanvas.style.cssText = 'display:block;width:136px;height:136px;border-radius:3px;';
+minimapCanvas.width = 132;
+minimapCanvas.height = 132;
+minimapCanvas.style.cssText = 'display:block;width:132px;height:132px;border-radius:3px;';
 const minimapCtx = minimapCanvas.getContext('2d')!;
 const minimapLabel = document.createElement('div');
 minimapLabel.style.cssText =
-  'margin-top:4px;font-size:9px;letter-spacing:0.08em;color:#8fa6bf;text-align:center;';
-minimapLabel.textContent = 'TYRINĖK GATVES';
+  'margin-top:4px;font-size:9px;letter-spacing:0.08em;color:#a0b8d0;text-align:center;';
+minimapLabel.textContent = 'RADARAS';
 minimapWrap.append(minimapCanvas, minimapLabel);
 gameRootEl.appendChild(minimapWrap);
 
 const anomalyPillarGeo = new THREE.CylinderGeometry(0.22, 0.3, 1.45, 7);
-const anomalyOrbGeo = new THREE.OctahedronGeometry(0.28, 0);
-const anomalyRingGeo = new THREE.RingGeometry(1.15, 1.38, 24);
+const anomalyOrbGeo = new THREE.OctahedronGeometry(0.32, 0);
+const anomalyRingGeo = new THREE.RingGeometry(1.15, 1.42, 24);
 anomalyRingGeo.rotateX(-Math.PI / 2);
 const gatePillarGeo = new THREE.BoxGeometry(0.32, 2.5, 0.32);
 const gateArchGeo = new THREE.BoxGeometry(2.5, 0.28, 0.34);
@@ -1019,16 +1048,15 @@ function findSafeExpeditionSpot(
   preferredZ: number,
   minDistFromPlayer: number,
   avoidPts: Array<{ x: number; z: number }>,
-  minSep = 4.0
+  minSep = 4.5
 ): { x: number; z: number } {
   const sh = builtWorld.spatialHash;
-  const maxB = builtWorld.grid.halfWorld - 3.2;
-  const baseAng = Math.atan2(preferredX, preferredZ);
+  const maxB = builtWorld.grid.halfWorld - 3.5;
   for (let attempt = 0; attempt < 28; attempt++) {
-    const r = attempt < 6 ? attempt * 1.4 : 4.0 + Math.random() * (maxB - 5.0);
-    const a = attempt < 6 ? baseAng + attempt * 1.05 : Math.random() * Math.PI * 2;
-    const tx = Math.max(-maxB, Math.min(maxB, attempt < 6 ? preferredX + Math.sin(a) * r : Math.sin(a) * r));
-    const tz = Math.max(-maxB, Math.min(maxB, attempt < 6 ? preferredZ + Math.cos(a) * r : Math.cos(a) * r));
+    const r = 7.0 + Math.random() * Math.max(4, maxB - 8.0);
+    const a = Math.random() * Math.PI * 2;
+    const tx = attempt === 0 ? preferredX : Math.max(-maxB, Math.min(maxB, Math.sin(a) * r));
+    const tz = attempt === 0 ? preferredZ : Math.max(-maxB, Math.min(maxB, Math.cos(a) * r));
     if (!sh.isWalkableCell(tx, tz) || sh.isPointBlocked(tx, tz, 0.85)) continue;
     if (Math.hypot(tx - player.x, tz - player.z) < minDistFromPlayer) continue;
     let ok = true;
@@ -1043,67 +1071,60 @@ function findSafeExpeditionSpot(
   return { x: Math.max(-maxB, Math.min(maxB, preferredX)), z: Math.max(-maxB, Math.min(maxB, preferredZ)) };
 }
 
-function createZoneAnomaly(
-  id: number,
-  kind: AnomalyKind,
-  x: number,
-  z: number
-): ZoneAnomaly {
+function createZoneAnomaly(kind: AnomalyKind, x: number, z: number): ZoneAnomaly {
+  const id = arpgAnomalyIdSeq++;
   const colorHex = kind === 'shrine' ? 0xf4b942 : kind === 'payphone' ? 0xff4c4c : 0x5be3f5;
   const label =
     kind === 'shrine'
-      ? '[E] MIRKSINTIS ŽIBINTAS · PATOBULINIMAS'
+      ? '[E] ŠVYTINTIS ALTORIUS · +1 LEVEL-UP'
       : kind === 'payphone'
-        ? '[E] SKAMBANTIS JUODAS TELEFONAS · SANDORIS'
-        : '[E] TRAŠKANTI RADIJO STOTIS · SIGNALAS';
+        ? '[E] JUODAS TELEFONAS · RIZIKINGAS SANDORIS'
+        : '[E] RELIKVIJŲ SKRYNIA · ECHO + XP';
 
   const group = new THREE.Group();
   group.position.set(x, 0, z);
 
   const pillarMat = new THREE.MeshLambertMaterial({
-    color: kind === 'payphone' ? 0x1f191d : 0x262c34,
+    color: kind === 'payphone' ? 0x241a20 : 0x2a333e,
     emissive: colorHex,
-    emissiveIntensity: 0.25
+    emissiveIntensity: 0.35
   });
   const pillar = new THREE.Mesh(anomalyPillarGeo, pillarMat);
   pillar.position.y = 0.72;
 
   const orbMat = new THREE.MeshBasicMaterial({ color: colorHex });
   const orb = new THREE.Mesh(anomalyOrbGeo, orbMat);
-  orb.position.y = 1.85;
+  orb.position.y = 1.88;
 
   const ringMat = new THREE.MeshBasicMaterial({
     color: colorHex,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.78,
     side: THREE.DoubleSide,
     depthWrite: false
   });
   const ring = new THREE.Mesh(anomalyRingGeo, ringMat);
-  ring.position.y = 0.05;
+  ring.position.y = 0.06;
 
   group.add(pillar, orb, ring);
   pixelRenderer.scene.add(group);
+  fx.spawnBlastRing(x, z, 2.6, colorHex, 0.45);
 
-  return { id, kind, x, z, used: false, label, colorHex, group, orb, ring, phase: id * 1.4 };
+  return { id, kind, x, z, used: false, label, colorHex, group, orb, ring, phase: id * 1.3 };
 }
 
-function createZoneGate(
-  kind: GateKind,
-  x: number,
-  z: number,
-  label: string,
-  subtitle: string,
-  colorHex: number
-): ZoneExitGate {
+function spawnExtractionBeacon(): void {
+  if (zoneGates.length > 0) return;
+  const spot = findSafeExpeditionSpot(0, 8, 6.0, [{ x: player.x, z: player.z }], 4.0);
   const group = new THREE.Group();
-  group.position.set(x, 0, z);
-  group.rotation.y = Math.atan2(-x, -z);
+  group.position.set(spot.x, 0, spot.z);
+  group.rotation.y = Math.atan2(-spot.x, -spot.z);
 
+  const colorHex = 0x5be3f5;
   const frameMat = new THREE.MeshLambertMaterial({
-    color: 0x1e242c,
+    color: 0x1e2834,
     emissive: colorHex,
-    emissiveIntensity: 0.42
+    emissiveIntensity: 0.45
   });
   const leftP = new THREE.Mesh(gatePillarGeo, frameMat);
   leftP.position.set(-1.1, 1.25, 0);
@@ -1112,263 +1133,72 @@ function createZoneGate(
   const arch = new THREE.Mesh(gateArchGeo, frameMat);
   arch.position.set(0, 2.52, 0);
 
-  const beaconMat = new THREE.MeshBasicMaterial({ color: colorHex });
-  const beacon = new THREE.Mesh(anomalyOrbGeo, beaconMat);
+  const beacon = new THREE.Mesh(anomalyOrbGeo, new THREE.MeshBasicMaterial({ color: colorHex }));
   beacon.position.set(0, 2.95, 0);
   beacon.scale.setScalar(1.3);
 
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: colorHex,
-    transparent: true,
-    opacity: 0.8,
-    side: THREE.DoubleSide,
-    depthWrite: false
-  });
-  const ring = new THREE.Mesh(gateRingGeo, ringMat);
+  const ring = new THREE.Mesh(
+    gateRingGeo,
+    new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false })
+  );
   ring.position.y = 0.06;
-
   group.add(leftP, rightP, arch, beacon, ring);
   pixelRenderer.scene.add(group);
-  fx.spawnBlastRing(x, z, 3.0, colorHex, 0.55);
+  fx.spawnBlastRing(spot.x, spot.z, 3.2, colorHex, 0.55);
 
-  return { kind, x, z, label, subtitle, colorHex, group, ring, beacon, phase: Math.random() * 6 };
+  zoneGates.push({
+    kind: 'extract',
+    x: spot.x,
+    z: spot.z,
+    label: '[E] ROTUŠĖS ŠVYTURYS · GRĮŽTI IR IŠSISAUGOTI',
+    subtitle: 'Parnešti rastus Echoes į Rotušę',
+    colorHex,
+    group,
+    ring,
+    beacon,
+    phase: 0
+  });
 }
 
-function spawnDormantPatrolPocket(
-  cx: number,
-  cz: number,
-  archetypes: EnemyArchetype[],
-  bossKind?: BossKind
-): void {
-  const sh = builtWorld.spatialHash;
-  const maxB = builtWorld.grid.halfWorld - 2.0;
-  for (let i = 0; i < archetypes.length; i++) {
-    const ang = (i / Math.max(1, archetypes.length)) * Math.PI * 2 + Math.random() * 0.5;
-    const rad = i === 0 ? 0.2 : 1.5 + Math.random() * 1.4;
-    let sx = Math.max(-maxB, Math.min(maxB, cx + Math.cos(ang) * rad));
-    let sz = Math.max(-maxB, Math.min(maxB, cz + Math.sin(ang) * rad));
-    if (sh.isPointBlocked(sx, sz, 0.55)) {
-      sx = cx;
-      sz = cz;
-    }
-    const arch = archetypes[i];
-    const isThisBoss = i === 0 && Boolean(bossKind);
-    const spawn: EnemySpawn = {
-      x: sx,
-      z: sz,
-      yaw: Math.atan2(player.x - sx, player.z - sz) + (Math.random() - 0.5) * 1.6,
-      armored: arch === 'heavy' || bossKind === 'pirotechnikas' || bossKind === 'budelis' || bossKind === 'twin_heavy',
-      archetype: arch,
-      bossKind: isThisBoss ? bossKind : undefined,
-      isSquadLeader: false,
-      actIndex: expeditionZone,
-      weapon: arch === 'heavy' || arch === 'grenadier' ? 'rifle' : arch === 'trooper' && i % 2 === 1 ? 'rifle' : 'pistol',
-      subArea: 'rotuses_plaza',
-      coverX: sx,
-      coverZ: sz,
-      hasCover: false,
-      startAlerted: isThisBoss // Bosses engage; street patrols lurk quietly until discovered!
-    };
-    enemyMgr.spawnWaveUnit(spawn, player.x, player.z, settings);
+function spawnWorldObjective(kind: AnomalyKind): void {
+  // Cap active unused objectives to 3 so the square stays crisp
+  let activeUnused = 0;
+  for (let i = 0; i < zoneAnomalies.length; i++) {
+    if (!zoneAnomalies[i].used) activeUnused++;
   }
+  if (activeUnused >= 3) return;
+
+  const avoid: Array<{ x: number; z: number }> = [{ x: player.x, z: player.z }];
+  for (let i = 0; i < zoneAnomalies.length; i++) {
+    if (!zoneAnomalies[i].used) avoid.push({ x: zoneAnomalies[i].x, z: zoneAnomalies[i].z });
+  }
+  const spot = findSafeExpeditionSpot(
+    (Math.random() - 0.5) * 26,
+    (Math.random() - 0.5) * 26,
+    10.0,
+    avoid,
+    7.0
+  );
+  zoneAnomalies.push(createZoneAnomaly(kind, spot.x, spot.z));
+  const msg =
+    kind === 'shrine'
+      ? 'AIKŠTĖJE PASIRODĖ ŠVYTINTIS ALTORIUS (+1 LEVEL-UP)'
+      : kind === 'chest'
+        ? 'AIKŠTĖJE PASIRODĖ RELIKVIJŲ SKRYNIA (ECHO + XP)'
+        : 'AIKŠTĖJE SUSKAMBO JUODAS TELEFONAS';
+  showEchoToast(msg, 2.8);
 }
 
 function populateExpeditionZone(): void {
   clearExpeditionObjects();
-  fogRevealed.fill(0);
-  zoneCleared = false;
-  zoneAmbushSpawned = false;
-  activeZoneMod = nextZoneMod;
-  nextZoneMod = 'normal';
-
-  const zoneMeta = EXPEDITION_ZONES[Math.max(0, Math.min(EXPEDITION_ZONES.length - 1, expeditionZone - 1))];
-  pixelRenderer.setExpeditionAtmosphere(expeditionZone, expeditionExtraFog, zoneMeta.tint);
+  pixelRenderer.setExpeditionAtmosphere(1, 0);
   recomputeThreatLevel();
+  refreshBuildChips();
 
-  const avoid: Array<{ x: number; z: number }> = [{ x: player.x, z: player.z }];
-  const maxB = builtWorld.grid.halfWorld - 5.5;
-
-  if (expeditionZone === 4) {
-    // Zone 4: BOSS SANCTUM + 1 Pre-Boss Shrine near player
-    const shrineSpot = findSafeExpeditionSpot(player.x + 5.5, player.z + 5.5, 4.5, avoid, 3.5);
-    avoid.push(shrineSpot);
-    zoneAnomalies.push(createZoneAnomaly(0, 'shrine', shrineSpot.x, shrineSpot.z));
-
-    const bossSpot = findSafeExpeditionSpot(-player.x * 0.7, -player.z * 0.7 - 12, 16.0, avoid, 6.0);
-    avoid.push(bossSpot);
-    const bossCycle = expeditionCompletedCount % 4;
-    if (bossCycle === 0) {
-      spawnDormantPatrolPocket(bossSpot.x, bossSpot.z, ['shield', 'rusher', 'rusher'], 'taranas');
-      showWaveBanner('ZONA 4/4 · ROTUŠĖS ŠIRDIS · BOSAS: TARANAS', 4.0);
-    } else if (bossCycle === 1) {
-      spawnDormantPatrolPocket(bossSpot.x, bossSpot.z, ['heavy', 'trooper'], 'twin_heavy');
-      const twinSpot = findSafeExpeditionSpot(bossSpot.x + 6, bossSpot.z - 4, 15.0, avoid, 4.5);
-      spawnDormantPatrolPocket(twinSpot.x, twinSpot.z, ['grenadier', 'rusher'], 'twin_grenadier');
-      showWaveBanner('ZONA 4/4 · ROTUŠĖS ŠIRDIS · BOSAI: DVYNIAI', 4.0);
-    } else if (bossCycle === 2) {
-      spawnDormantPatrolPocket(bossSpot.x, bossSpot.z, ['grenadier', 'trooper', 'trooper'], 'pirotechnikas');
-      showWaveBanner('ZONA 4/4 · ROTUŠĖS ŠIRDIS · BOSAS: PIROTECHNIKAS', 4.0);
-    } else {
-      spawnDormantPatrolPocket(bossSpot.x, bossSpot.z, ['heavy', 'shield', 'shield'], 'budelis');
-      showWaveBanner('ZONA 4/4 · ROTUŠĖS ŠIRDIS · ROTUŠĖS BUDELIS', 4.2);
-    }
-    return;
-  }
-
-  // Zones 1–3: Quiet, explorable street with 4–5 distinct patrol pockets & 2–3 Anomalies
-  const pocketCount = expeditionZone === 1 ? 4 : 5;
-  const anchors = [
-    { x: -maxB * 0.65, z: -maxB * 0.55 },
-    { x: maxB * 0.65, z: -maxB * 0.5 },
-    { x: -maxB * 0.6, z: maxB * 0.55 },
-    { x: maxB * 0.62, z: maxB * 0.52 },
-    { x: 0, z: -maxB * 0.72 }
-  ];
-
-  for (let p = 0; p < pocketCount; p++) {
-    const a = anchors[p % anchors.length];
-    const spot = findSafeExpeditionSpot(a.x, a.z, 11.5, avoid, 7.5);
-    avoid.push(spot);
-
-    const units: EnemyArchetype[] = [];
-    if (expeditionZone === 1) {
-      units.push('rusher', 'rusher', p % 2 === 0 ? 'trooper' : 'rusher');
-      if (activeZoneMod === 'danger' && p === 0) units.push('shield');
-    } else if (expeditionZone === 2) {
-      units.push('rusher', 'trooper', p % 2 === 0 ? 'shield' : 'trooper', 'rusher');
-      if (activeZoneMod === 'danger' && p < 2) units.push('grenadier');
-    } else {
-      units.push(
-        p === 0 ? 'heavy' : 'shield',
-        'trooper',
-        p % 2 === 0 ? 'grenadier' : 'rusher',
-        'rusher'
-      );
-      if (activeZoneMod === 'danger' && p === 1) units.push('heavy');
-    }
-    spawnDormantPatrolPocket(spot.x, spot.z, units);
-  }
-
-  // Spawn 2–3 Mysterious Anomalies to discover while exploring
-  const anomalyKinds: AnomalyKind[] =
-    activeZoneMod === 'relic'
-      ? ['shrine', 'shrine', 'payphone']
-      : expeditionZone === 1
-        ? ['shrine', 'payphone']
-        : ['shrine', 'payphone', 'radio'];
-
-  for (let k = 0; k < anomalyKinds.length; k++) {
-    const ang = (k / anomalyKinds.length) * Math.PI * 2 + 0.7;
-    const spot = findSafeExpeditionSpot(
-      Math.cos(ang) * (maxB * 0.52),
-      Math.sin(ang) * (maxB * 0.52),
-      8.0,
-      avoid,
-      6.5
-    );
-    avoid.push(spot);
-    zoneAnomalies.push(createZoneAnomaly(k, anomalyKinds[k], spot.x, spot.z));
-  }
-
-  const modTag =
-    activeZoneMod === 'relic'
-      ? ' · RELIKVIJŲ KELIAS'
-      : activeZoneMod === 'danger'
-        ? ' · PAVOJINGA GATVĖ'
-        : '';
-  showWaveBanner(`ZONA ${expeditionZone}/4 · ${zoneMeta.name}${modTag}`, 3.2);
-}
-
-function openZoneExitGates(): void {
-  if (zoneCleared) return;
-  zoneCleared = true;
-
-  if (activeZoneMod === 'danger') {
-    spawnGroundEchoAt(player.x, player.z, false);
-  }
-
-  const avoid: Array<{ x: number; z: number }> = [{ x: player.x, z: player.z }];
-  const maxB = builtWorld.grid.halfWorld - 4.5;
-
-  if (expeditionZone < 3) {
-    const g1Spot = findSafeExpeditionSpot(-maxB * 0.58, -maxB * 0.52, 6.0, avoid, 6.0);
-    avoid.push(g1Spot);
-    zoneGates.push(
-      createZoneGate(
-        'relic',
-        g1Spot.x,
-        g1Spot.z,
-        '[E] AUKSINIS ŽIBINTAS · RELIKVIJŲ KELIAS',
-        'Papildomas patobulinimų altorius',
-        0xf4b942
-      )
-    );
-
-    const g2Spot = findSafeExpeditionSpot(maxB * 0.58, -maxB * 0.52, 6.0, avoid, 6.0);
-    avoid.push(g2Spot);
-    zoneGates.push(
-      createZoneGate(
-        'danger',
-        g2Spot.x,
-        g2Spot.z,
-        '[E] RAUDONA UGNIS · PAVOJINGA GATVĖ',
-        'Elitas + garantuotas Echo',
-        0xff4d42
-      )
-    );
-  } else if (expeditionZone === 3) {
-    const bossGateSpot = findSafeExpeditionSpot(0, -maxB * 0.58, 6.0, avoid, 6.0);
-    avoid.push(bossGateSpot);
-    zoneGates.push(
-      createZoneGate(
-        'boss',
-        bossGateSpot.x,
-        bossGateSpot.z,
-        '[E] ŽENGTI Į ROTUŠĖS ŠIRDĮ · BOSAS',
-        'Ekspedicijos kulminacija',
-        0xff4d42
-      )
-    );
-  }
-
-  // Extraction Beacon back to Rotušė available after Zone 2 and Zone 3
-  if (expeditionZone >= 2 && expeditionZone <= 3) {
-    const extSpot = findSafeExpeditionSpot(0, maxB * 0.48, 5.0, avoid, 6.0);
-    zoneGates.push(
-      createZoneGate(
-        'extract',
-        extSpot.x,
-        extSpot.z,
-        '[E] ROTUŠĖS ŠVYTURYS · GRĮŽTI IR IŠSISAUGOTI',
-        'Saugiai parnešti visus Echoes',
-        0x5be3f5
-      )
-    );
-  }
-
-  showWaveBanner('ZONA IŠVALYTA · PASIRINK KELIĄ TOLIAU', 3.4);
-}
-
-function advanceToNextExpeditionZone(gate: ZoneExitGate): void {
-  if (gate.kind === 'extract') {
-    const banked = player.bankRunEchoesToVault();
-    persistPlayerProgress();
-    returnToTownHall();
-    showEchoToast(
-      banked > 0
-        ? `PARNEŠTA Į ROTUŠĘ: ${banked} ECHO!`
-        : 'SAUGIAI GRĮŽTA Į ROTUŠĘ',
-      3.2
-    );
-    return;
-  }
-
-  expeditionZone = Math.min(4, expeditionZone + 1);
-  nextZoneMod = gate.kind === 'relic' ? 'relic' : gate.kind === 'danger' ? 'danger' : 'normal';
-  wavesCleared = Math.min(TOTAL_WAVES, wavesCleared + 4);
-  advanceWorldSeed();
-  player.hp = Math.min(player.maxHp, player.hp + 20);
-  loadLocation('SQUARE', { seed: currentSeed, startCombat: true, clearRunEchoes: false });
+  // Place 1 Golden Shrine + 1 Relic Chest right away so you have immediate fun goals to move toward!
+  spawnWorldObjective('shrine');
+  spawnWorldObjective('chest');
+  showWaveBanner('ROTUŠĖS AIKŠTĖ · SURINK BUILDĄ IR IŠGYVENK', 2.8);
 }
 
 function closeAnomalyModal(): void {
@@ -1406,93 +1236,48 @@ function openAnomalyModal(an: ZoneAnomaly): void {
     return b;
   };
 
-  if (an.kind === 'payphone') {
-    anomalyTitleEl.textContent = 'SKAMBANTIS JUODAS TELEFONAS';
-    anomalyDescEl.textContent =
-      'Ragelyje tik duslus šnabždesys: "Paimk galią, kuri čia liko. Bet tamsa tave pamatys."';
+  anomalyTitleEl.textContent = 'SKAMBANTIS JUODAS TELEFONAS';
+  anomalyDescEl.textContent =
+    'Ragelyje tik duslus balsas: "Paimk galią, kuri čia liko. Bet už ją teks atlaikyti smūgį."';
 
-    const bargainRoll = (expeditionZone + an.id) % 2;
-    const rewardTitle =
-      bargainRoll === 0
-        ? '[1] PRIIMTI: +45% ŽALOS IR DASH UGNIES BANGA'
-        : '[1] PRIIMTI: +60% ŽALOS IR +1 LEVEL-UP';
-    const rewardDesc =
-      bargainRoll === 0
-        ? 'KAINA: Rūkas sutankėja ir pritraukia medžiotoją (Shield Elitas).'
-        : 'KAINA: Gauni +25% daugiau žalos, o rūkas sutankėja.';
+  const bargainRoll = an.id % 2;
+  const rewardTitle =
+    bargainRoll === 0
+      ? '[1] PRIIMTI: +45% ŽALOS IR DASH UGNIES BANGA'
+      : '[1] PRIIMTI: +60% ŽALOS IR +1 LEVEL-UP';
+  const rewardDesc =
+    bargainRoll === 0
+      ? 'KAINA: Iš tamsos iškart puola Shield Elitas ir 2 Rusheriai.'
+      : 'KAINA: Gauni +25% daugiau žalos iš priešų.';
 
-    anomalyBtnRow.append(
-      makeBtn(rewardTitle, rewardDesc, '#ff6854', () => {
-        an.used = true;
-        an.orb.visible = false;
-        an.ring.visible = false;
-        expeditionExtraFog = Math.min(2, expeditionExtraFog + 1);
-        const zm = EXPEDITION_ZONES[Math.max(0, Math.min(EXPEDITION_ZONES.length - 1, expeditionZone - 1))];
-        pixelRenderer.setExpeditionAtmosphere(expeditionZone, expeditionExtraFog, zm.tint);
-        if (bargainRoll === 0) {
-          player.cursedDmgMul *= 1.45;
-          player.dashFireWave = true;
-          spawnUnitBatch([{ archetype: 'shield', street: 0 }, { archetype: 'rusher', street: 1 }]);
-          showEchoToast('SANDORIS PRIIMTAS · +45% ŽALOS + DASH BANGA!', 3.2);
-          closeAnomalyModal();
-        } else {
-          player.cursedDmgMul *= 1.6;
-          player.cursedFragileMul *= 1.25;
-          showEchoToast('SANDORIS PRIIMTAS · +60% ŽALOS!', 3.0);
-          closeAnomalyModal();
-          openLevelUpModal();
-        }
-        fx.spawnBlastRing(an.x, an.z, 3.8, 0xff4c4c, 0.5);
-      }),
-      makeBtn('[2] PADĖTI RAGELĮ', 'Palikti telefoną ramybėje. Jokios rizikos.', '#7e93aa', () => {
+  anomalyBtnRow.append(
+    makeBtn(rewardTitle, rewardDesc, '#ff6854', () => {
+      an.used = true;
+      an.orb.visible = false;
+      an.ring.visible = false;
+      if (bargainRoll === 0) {
+        player.cursedDmgMul *= 1.45;
+        player.dashFireWave = true;
+        spawnUnitBatch([
+          { archetype: 'shield', street: 0 },
+          { archetype: 'rusher', street: 1 },
+          { archetype: 'rusher', street: 2 }
+        ]);
+        showEchoToast('SANDORIS PRIIMTAS · +45% ŽALOS + DASH BANGA!', 3.0);
         closeAnomalyModal();
-      })
-    );
-  } else {
-    anomalyTitleEl.textContent = 'TRAŠKANTI RADIJO STOTIS';
-    anomalyDescEl.textContent =
-      'Iš rūko sklinda nutrūkęs patrulio signalas. Gali atrakinti paslėptą Echo konteinerį, bet triukšmas pritrauks priešus.';
-
-    anomalyBtnRow.append(
-      makeBtn(
-        '[1] ATRAKINTI SIGNALĄ · ECHO + XP',
-        'Garantuotas Echo ir +60 XP, bet iš tamsos iššoka 4 priešų pasala.',
-        '#5be3f5',
-        () => {
-          an.used = true;
-          an.orb.visible = false;
-          an.ring.visible = false;
-          spawnGroundEchoAt(an.x, an.z, false);
-          spawnXpShard(an.x + 0.8, an.z, 30, true, true);
-          spawnXpShard(an.x - 0.8, an.z, 30, true, true);
-          spawnUnitBatch([
-            { archetype: 'rusher', street: 0 },
-            { archetype: 'rusher', street: 1 },
-            { archetype: 'trooper', street: 2 },
-            { archetype: expeditionZone >= 2 ? 'shield' : 'rusher', street: 0 }
-          ]);
-          fx.spawnBlastRing(an.x, an.z, 3.4, 0x5be3f5, 0.45);
-          showWaveBanner('SIGNALAS ATRAKINTAS · PASALA IŠ RŪKO!', 2.6);
-          closeAnomalyModal();
-        }
-      ),
-      makeBtn(
-        '[2] IŠARDYTI DALIMS · +35 HP + GRANATA',
-        'Tyliai susirenki baterijas. Saugiai pasigydai be pasalos.',
-        '#7ce098',
-        () => {
-          an.used = true;
-          an.orb.visible = false;
-          an.ring.visible = false;
-          player.hp = Math.min(player.maxHp, player.hp + 35);
-          if (player.cryoCharges < player.maxCryoCharges) player.cryoCharges++;
-          fx.spawnBlastRing(an.x, an.z, 2.2, 0x7ce098, 0.35);
-          showEchoToast('+35 HP IR GRANATA', 2.4);
-          closeAnomalyModal();
-        }
-      )
-    );
-  }
+      } else {
+        player.cursedDmgMul *= 1.6;
+        player.cursedFragileMul *= 1.25;
+        showEchoToast('SANDORIS PRIIMTAS · +60% ŽALOS!', 2.8);
+        closeAnomalyModal();
+        openLevelUpModal();
+      }
+      fx.spawnBlastRing(an.x, an.z, 3.8, 0xff4c4c, 0.5);
+    }),
+    makeBtn('[2] PADĖTI RAGELĮ', 'Palikti telefoną ramybėje.', '#7e93aa', () => {
+      closeAnomalyModal();
+    })
+  );
 
   anomalyOverlayEl.style.display = 'flex';
   syncGameState();
@@ -1503,14 +1288,25 @@ function tryInteractExpeditionObject(): boolean {
   for (let i = 0; i < zoneAnomalies.length; i++) {
     const an = zoneAnomalies[i];
     if (an.used) continue;
-    if (Math.hypot(an.x - player.x, an.z - player.z) <= 2.6) {
+    if (Math.hypot(an.x - player.x, an.z - player.z) <= 2.7) {
       if (an.kind === 'shrine') {
         an.used = true;
         an.orb.visible = false;
         an.ring.visible = false;
-        player.hp = Math.min(player.maxHp, player.hp + 25);
+        player.hp = Math.min(player.maxHp, player.hp + 30);
         fx.spawnBlastRing(an.x, an.z, 3.2, 0xf4b942, 0.45);
         openLevelUpModal();
+      } else if (an.kind === 'chest') {
+        an.used = true;
+        an.orb.visible = false;
+        an.ring.visible = false;
+        spawnGroundEchoAt(an.x, an.z, false);
+        for (let k = 0; k < 4; k++) {
+          spawnXpShard(an.x, an.z, 22, true, true);
+        }
+        player.hp = Math.min(player.maxHp, player.hp + 20);
+        fx.spawnBlastRing(an.x, an.z, 3.2, 0x5be3f5, 0.45);
+        showEchoToast('SKRYNIA ATIDARYTA · ECHO + XP!', 2.6);
       } else {
         openAnomalyModal(an);
       }
@@ -1520,7 +1316,13 @@ function tryInteractExpeditionObject(): boolean {
   for (let i = 0; i < zoneGates.length; i++) {
     const g = zoneGates[i];
     if (Math.hypot(g.x - player.x, g.z - player.z) <= 2.9) {
-      advanceToNextExpeditionZone(g);
+      const banked = player.bankRunEchoesToVault();
+      persistPlayerProgress();
+      returnToTownHall();
+      showEchoToast(
+        banked > 0 ? `PARNEŠTA Į ROTUŠĘ: ${banked} ECHO!` : 'SAUGIAI GRĮŽTA Į ROTUŠĘ',
+        3.0
+      );
       return true;
     }
   }
@@ -1535,106 +1337,82 @@ function updateExpeditionMinimap(): void {
   minimapWrap.style.display = 'block';
   const g = builtWorld.grid;
   const hw = g.halfWorld;
-
-  // Reveal Fog-of-War around player (~14.5m vision radius)
-  const pfx = ((player.x + hw) / (hw * 2)) * FOG_GRID;
-  const pfz = ((player.z + hw) / (hw * 2)) * FOG_GRID;
-  const radCells = Math.max(3.2, (14.5 / (hw * 2)) * FOG_GRID - expeditionExtraFog * 0.7);
-  const rSq = radCells * radCells;
-  for (let gz = 0; gz < FOG_GRID; gz++) {
-    for (let gx = 0; gx < FOG_GRID; gx++) {
-      const dx = gx + 0.5 - pfx;
-      const dz = gz + 0.5 - pfz;
-      if (dx * dx + dz * dz <= rSq) {
-        fogRevealed[gz * FOG_GRID + gx] = 1;
-      }
-    }
-  }
-
   const W = minimapCanvas.width;
   const H = minimapCanvas.height;
-  const cellW = W / FOG_GRID;
-  const cellH = H / FOG_GRID;
 
-  minimapCtx.fillStyle = '#070a0f';
+  minimapCtx.fillStyle = '#0c131d';
   minimapCtx.fillRect(0, 0, W, H);
-
-  for (let gz = 0; gz < FOG_GRID; gz++) {
-    for (let gx = 0; gx < FOG_GRID; gx++) {
-      if (!fogRevealed[gz * FOG_GRID + gx]) continue;
-      const wx = -hw + ((gx + 0.5) / FOG_GRID) * hw * 2;
-      const wz = -hw + ((gz + 0.5) / FOG_GRID) * hw * 2;
-      const walk = builtWorld.spatialHash.isWalkableCell(wx, wz);
-      minimapCtx.fillStyle = walk ? '#223142' : '#0f1620';
-      minimapCtx.fillRect(gx * cellW, gz * cellH, Math.ceil(cellW), Math.ceil(cellH));
-    }
-  }
+  minimapCtx.strokeStyle = 'rgba(130,170,215,0.22)';
+  minimapCtx.lineWidth = 1;
+  minimapCtx.strokeRect(4, 4, W - 8, H - 8);
 
   const toMapX = (wx: number) => ((wx + hw) / (hw * 2)) * W;
   const toMapY = (wz: number) => ((wz + hw) / (hw * 2)) * H;
 
-  // Draw nearby or revealed Anomalies
+  // Draw active Objectives (Shrines, Chests, Payphones) clearly
   for (let i = 0; i < zoneAnomalies.length; i++) {
     const an = zoneAnomalies[i];
     if (an.used) continue;
-    const dist = Math.hypot(an.x - player.x, an.z - player.z);
-    const gx = Math.max(0, Math.min(FOG_GRID - 1, Math.floor(((an.x + hw) / (hw * 2)) * FOG_GRID)));
-    const gz = Math.max(0, Math.min(FOG_GRID - 1, Math.floor(((an.z + hw) / (hw * 2)) * FOG_GRID)));
-    if (dist <= 18.5 || fogRevealed[gz * FOG_GRID + gx]) {
-      minimapCtx.fillStyle = an.kind === 'shrine' ? '#f4b942' : an.kind === 'payphone' ? '#ff5548' : '#5be3f5';
-      minimapCtx.beginPath();
-      minimapCtx.arc(toMapX(an.x), toMapY(an.z), 3.6, 0, Math.PI * 2);
-      minimapCtx.fill();
-    }
+    minimapCtx.fillStyle = an.kind === 'shrine' ? '#f4b942' : an.kind === 'payphone' ? '#ff5548' : '#5be3f5';
+    minimapCtx.beginPath();
+    minimapCtx.arc(toMapX(an.x), toMapY(an.z), 4.0, 0, Math.PI * 2);
+    minimapCtx.fill();
   }
 
-  // Draw active Exit Gates (always visible once unlocked!)
+  // Draw Extraction Beacon
   for (let i = 0; i < zoneGates.length; i++) {
     const gt = zoneGates[i];
-    minimapCtx.strokeStyle =
-      gt.kind === 'extract' ? '#5be3f5' : gt.kind === 'relic' ? '#f4b942' : '#ff4d42';
+    minimapCtx.strokeStyle = '#5be3f5';
     minimapCtx.lineWidth = 2;
     minimapCtx.beginPath();
-    minimapCtx.arc(toMapX(gt.x), toMapY(gt.z), 5.2, 0, Math.PI * 2);
+    minimapCtx.arc(toMapX(gt.x), toMapY(gt.z), 5.5, 0, Math.PI * 2);
     minimapCtx.stroke();
   }
 
-  // Draw alerted enemies on minimap
-  minimapCtx.fillStyle = '#e04a42';
+  // Draw enemies (Bosses larger & bright orange)
   for (let i = 0; i < enemyMgr.enemies.length; i++) {
     const e = enemyMgr.enemies[i];
-    if (!e.alive || !e.alerted) continue;
-    minimapCtx.fillRect(toMapX(e.x) - 1.5, toMapY(e.z) - 1.5, 3, 3);
+    if (!e.alive) continue;
+    if (e.bossKind) {
+      minimapCtx.fillStyle = '#ff9d3b';
+      minimapCtx.beginPath();
+      minimapCtx.arc(toMapX(e.x), toMapY(e.z), 4.2, 0, Math.PI * 2);
+      minimapCtx.fill();
+    } else {
+      minimapCtx.fillStyle = '#e04a42';
+      minimapCtx.fillRect(toMapX(e.x) - 1.5, toMapY(e.z) - 1.5, 3, 3);
+    }
   }
 
-  // Draw Player dot
-  const px = toMapX(player.x);
-  const py = toMapY(player.z);
+  // Draw Player
   minimapCtx.fillStyle = '#ffffff';
   minimapCtx.beginPath();
-  minimapCtx.arc(px, py, 3.2, 0, Math.PI * 2);
+  minimapCtx.arc(toMapX(player.x), toMapY(player.z), 3.3, 0, Math.PI * 2);
   minimapCtx.fill();
 
-  minimapLabel.textContent = zoneCleared
-    ? 'VARTAI ATVIRI · IŠEIK'
-    : `PRIEŠŲ ZONOJE: ${enemyMgr.getLivingCount()}`;
+  minimapLabel.textContent = arpgBossActive
+    ? 'BOSAS AIKŠTĖJE!'
+    : `PRIEŠŲ: ${enemyMgr.getLivingCount()}`;
 }
 
 function resetRunDirector(): void {
   runLevel = 1;
   runXp = 0;
-  runXpToNext = 80;
+  runXpToNext = 75;
   threatLevel = 1.0;
   expeditionZone = 1;
-  nextZoneMod = 'normal';
-  activeZoneMod = 'normal';
   expeditionExtraFog = 0;
-  zoneCleared = false;
+  arpgSpawnTimer = 0.4;
+  arpgObjectiveTimer = 36.0;
+  arpgBossIndex = 0;
+  arpgNextBossTime = 95.0;
+  arpgBossActive = false;
   levelUpOpen = false;
   levelUpChoices = [];
   levelUpOverlayEl.style.display = 'none';
   clearXpShards();
   clearExpeditionObjects();
+  refreshBuildChips();
   if (enemyMgr) enemyMgr.setThreatLevel(1.0);
 }
 
@@ -1643,7 +1421,7 @@ function stepContinuousDirector(dt: number): void {
 
   recomputeThreatLevel();
 
-  // Animate Anomalies & Exit Gates + project closest [E] prompt
+  // Animate Shrines / Chests / Extraction Beacon + project closest [E] prompt
   let promptTarget: { x: number; y: number; z: number; text: string; col: string } | null = null;
   let bestDist = 3.2;
 
@@ -1652,7 +1430,7 @@ function stepContinuousDirector(dt: number): void {
     if (an.used) continue;
     an.phase += dt * 3.0;
     an.orb.rotation.y += dt * 2.2;
-    an.orb.position.y = 1.85 + Math.sin(an.phase) * 0.14;
+    an.orb.position.y = 1.88 + Math.sin(an.phase) * 0.14;
     const s = 0.92 + 0.12 * Math.sin(an.phase * 1.4);
     an.ring.scale.set(s, s, s);
     const d = Math.hypot(an.x - player.x, an.z - player.z);
@@ -1660,7 +1438,7 @@ function stepContinuousDirector(dt: number): void {
       bestDist = d;
       promptTarget = {
         x: an.x,
-        y: 2.3,
+        y: 2.35,
         z: an.z,
         text: an.label,
         col: an.kind === 'shrine' ? '#f4b942' : an.kind === 'payphone' ? '#ff6454' : '#5be3f5'
@@ -1682,7 +1460,7 @@ function stepContinuousDirector(dt: number): void {
         y: 2.95,
         z: gt.z,
         text: gt.label,
-        col: gt.kind === 'extract' ? '#5be3f5' : gt.kind === 'relic' ? '#f4b942' : '#ff5a4a'
+        col: '#5be3f5'
       };
     }
   }
@@ -1697,16 +1475,86 @@ function stepContinuousDirector(dt: number): void {
     expPromptEl.style.display = 'none';
   }
 
-  // Check if all enemies in the Zone are cleared
-  const living = enemyMgr.getLivingCount();
-  if (!zoneCleared && living === 0 && wavePendingSpawns === 0) {
-    if (expeditionZone >= 4) {
-      zoneCleared = true;
+  // Spawn periodic world objectives (Shrines, Chests, Black Payphones) every ~38s
+  arpgObjectiveTimer -= dt;
+  if (arpgObjectiveTimer <= 0) {
+    arpgObjectiveTimer = 38.0;
+    const roll = Math.random();
+    spawnWorldObjective(roll < 0.4 ? 'shrine' : roll < 0.75 ? 'chest' : 'payphone');
+  }
+
+  // Check Boss status
+  let bossLiving = false;
+  for (let i = 0; i < enemyMgr.enemies.length; i++) {
+    if (enemyMgr.enemies[i].alive && enemyMgr.enemies[i].bossKind) {
+      bossLiving = true;
+      break;
+    }
+  }
+  if (arpgBossActive && !bossLiving) {
+    arpgBossActive = false;
+    expeditionZone = Math.min(4, expeditionZone + 1);
+    wavesCleared = Math.min(TOTAL_WAVES, wavesCleared + 5);
+    if (arpgBossIndex >= 4) {
       expeditionCompletedCount++;
       enterVictoryState();
       return;
     }
-    openZoneExitGates();
+    spawnExtractionBeacon();
+    showWaveBanner('BOSAS NUKAUTAS · ATSIDARĖ ROTUŠĖS ŠVYTURYS!', 3.6);
+  }
+
+  // Timed Boss Milestones every ~95s
+  if (!arpgBossActive && runTimeSeconds >= arpgNextBossTime && arpgBossIndex < 4) {
+    arpgBossActive = true;
+    const bIdx = arpgBossIndex++;
+    arpgNextBossTime = runTimeSeconds + 100.0;
+    if (bIdx === 0) {
+      spawnUnitBatch([{ archetype: 'shield', street: 1, bossKind: 'taranas' }, { archetype: 'rusher', street: 0 }]);
+      showWaveBanner('BOSAS · TARANAS', 3.8);
+    } else if (bIdx === 1) {
+      spawnUnitBatch([
+        { archetype: 'heavy', street: 0, bossKind: 'twin_heavy' },
+        { archetype: 'grenadier', street: 1, bossKind: 'twin_grenadier' }
+      ]);
+      showWaveBanner('MINI-BOSAI · DVYNIAI', 3.8);
+    } else if (bIdx === 2) {
+      spawnUnitBatch([{ archetype: 'grenadier', street: 1, bossKind: 'pirotechnikas' }, { archetype: 'trooper', street: 0 }]);
+      showWaveBanner('BOSAS · PIROTECHNIKAS', 3.8);
+    } else {
+      spawnUnitBatch([{ archetype: 'heavy', street: 1, bossKind: 'budelis' }, { archetype: 'shield', street: 0 }]);
+      showWaveBanner('FINALINIS BOSAS · ROTUŠĖS BUDELIS', 4.2);
+    }
+  }
+
+  // Clean, readable Halls-of-Torment horde flow (never empty, never chaotic spam)
+  arpgSpawnTimer -= dt;
+  const living = enemyMgr.getLivingCount();
+  const calmOpening = runTimeSeconds < 22;
+  const targetActive = calmOpening
+    ? 4 + Math.floor(runTimeSeconds / 6)
+    : Math.min(24, 7 + Math.floor(runTimeSeconds * 0.085) + Math.floor(runLevel * 1.1));
+
+  if (arpgSpawnTimer <= 0 && living < targetActive) {
+    const podSize = calmOpening ? 2 : Math.min(4, 2 + Math.floor((threatLevel - 1.0) * 1.1));
+    const batch: WaveUnitSpec[] = [];
+    for (let k = 0; k < podSize; k++) {
+      const street = ((sandboxStreetCursor++ + k) % 3) as 0 | 1 | 2;
+      const r = Math.random();
+      let arch: EnemyArchetype = 'rusher';
+      if (!calmOpening) {
+        if (threatLevel >= 2.0 && r < 0.11) arch = 'heavy';
+        else if (threatLevel >= 1.6 && r < 0.22) arch = 'grenadier';
+        else if (threatLevel >= 1.35 && r < 0.36) arch = 'shield';
+        else if (threatLevel >= 1.12 && r < 0.58) arch = 'trooper';
+      } else if (runTimeSeconds >= 12 && k === 0) {
+        arch = 'trooper';
+      }
+      batch.push({ archetype: arch, street });
+    }
+    spawnUnitBatch(batch);
+    const baseCd = calmOpening ? 4.2 : Math.max(2.2, 3.8 - (threatLevel - 1.0) * 0.45);
+    arpgSpawnTimer = arpgBossActive ? baseCd * 1.7 : baseCd;
   }
 
   updateExpeditionMinimap();
@@ -3075,7 +2923,7 @@ function loadLocation(
   hudHintsEl.textContent =
     location === 'HUB'
       ? 'WASD Move · Space Dash · E Interact · I Echo Vault / Inventory · J Settings'
-      : 'WASD Judėti · SPACE Dash · E Veiksmas/Finisher · F Stūmimas · RMB Granata · 1/2 Ginklas · I Inventorius';
+      : 'WASD Judėti · LMB / [T] Auto-Fire · SPACE Dash · E Altorias/Finisher · RMB Granata · 1/2 Ginklas · I Inventorius';
 
   const grid = location === 'HUB' ? generateTownHallHub(seed) : generateWorld(seed, settings.arenaSize);
   builtWorld = buildWorldScene(grid, settings);
@@ -3164,6 +3012,7 @@ function loadLocation(
       scarConfig
     );
     pixelRenderer.scene.add(player.root);
+    player.attachWorldFx(pixelRenderer.scene);
     playerMaxHp = Math.max(1, player.hp);
     if (!loadedInitialSave) {
       loadedInitialSave = true;
@@ -4207,6 +4056,9 @@ window.addEventListener('keydown', (e) => {
     if (!executionState.active) player.switchWeapon('rifle');
   } else if (code === 'KeyQ') {
     if (!executionState.active) player.switchWeapon(player.weapon === 'pistol' ? 'rifle' : 'pistol');
+  } else if (code === 'KeyT' && !e.repeat) {
+    player.autoFireEnabled = !player.autoFireEnabled;
+    showEchoToast(player.autoFireEnabled ? 'AUTO-FIRE: ĮJUNGTA [T]' : 'AUTO-FIRE: IŠJUNGTA [T]', 1.8);
   } else if (code === 'KeyC') {
     if (!executionState.active) player.manualCrouch = !player.manualCrouch;
   } else if (code === 'KeyG') {
@@ -4234,7 +4086,7 @@ function updateHudAndReticle(): void {
   const maxMag = player.getEffectiveMagSize(player.weapon, settings);
   const curAmmo = player.ammo[player.weapon];
 
-  weaponNameEl.textContent = player.weapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE';
+  weaponNameEl.textContent = (player.weapon === 'pistol' ? 'SHOTGUN' : 'HEAVY RIFLE') + (player.autoFireEnabled ? ' · AUTO' : '');
   momentumBadgeEl.classList.toggle('hidden', !player.isMomentumActive());
   ammoCurrentEl.textContent = String(curAmmo);
   ammoMaxEl.textContent = String(maxMag);

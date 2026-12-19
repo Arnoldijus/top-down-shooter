@@ -288,21 +288,21 @@ function createWeatheredPackTexture(): THREE.CanvasTexture {
 }
 
 export type RunPerkId =
-  | 'shrapnel_split'
+  | 'orbit_blades'
+  | 'arc_lightning'
+  | 'flame_trail'
+  | 'shockwave_nova'
   | 'overpressure_shells'
+  | 'shrapnel_split'
   | 'buckshot_wall'
   | 'tungsten_core'
-  | 'dash_mine'
-  | 'ricochet_storm'
-  | 'adrenaline_reload'
   | 'rapid_cycle'
-  | 'heavy_caliber'
   | 'vampiric_surge';
 
 export interface RunPerkDef {
   id: RunPerkId;
   name: string;
-  tag: 'SHOTGUN' | 'RIFLE' | 'COMBAT' | 'MOBILITY';
+  tag: 'SKILL' | 'WEAPON' | 'MOBILITY';
   maxRank: number;
   summary: (nextRank: number) => string;
 }
@@ -317,81 +317,115 @@ export interface PendingDashMine {
   sparkAccum: number;
 }
 
+interface PlayerBolt {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  damage: number;
+  armorDamage: number;
+  knockback: number;
+  pierceLeft: number;
+  explosive: boolean;
+  explosiveRadius: number;
+  colorHex: number;
+  scaleX: number;
+  scaleZ: number;
+  life: number;
+  maxLife: number;
+  hitIds: Set<number>;
+}
+
+interface FlameEmber {
+  active: boolean;
+  x: number;
+  z: number;
+  life: number;
+  maxLife: number;
+  tickAccum: number;
+  damage: number;
+  radius: number;
+}
+
 export const RUN_PERK_POOL: readonly RunPerkDef[] = [
   {
-    id: 'shrapnel_split',
-    name: 'SKEVELDRŲ SPROGIMAS',
-    tag: 'COMBAT',
+    id: 'orbit_blades',
+    name: 'SUKANTYS AŠMENYS',
+    tag: 'SKILL',
+    maxRank: 4,
+    summary: (r) => `Aplink tave sukasi ${1 + r} švytintys plieno diskai, pjaunantys artimus priešus`
+  },
+  {
+    id: 'arc_lightning',
+    name: 'GRANDININIS ŽAIBAS',
+    tag: 'SKILL',
+    maxRank: 4,
+    summary: (r) => `Kas ${(2.4 - r * 0.28).toFixed(1)}s trenkia žaibas per ${2 + r} artimiausius priešus`
+  },
+  {
+    id: 'flame_trail',
+    name: 'UGNIES TAKAS',
+    tag: 'SKILL',
     maxRank: 3,
-    summary: (r) => `Nukautas priešas ištaško ${2 + r} skeveldras už savęs į minią`
+    summary: (r) => `Bėgant ir darant Dash palieki degančią ugnį, deginančią persekiotojus (${14 + r * 8} dmg/s)`
+  },
+  {
+    id: 'shockwave_nova',
+    name: 'ŠOKO BANGA',
+    tag: 'SKILL',
+    maxRank: 3,
+    summary: (r) => `Kas ${(4.6 - r * 0.6).toFixed(1)}s aplink tave sprogsta banga, nustumianti minią (${(3.6 + r * 0.8).toFixed(1)}m)`
   },
   {
     id: 'overpressure_shells',
-    name: 'SPROGSTAMIEJI ŠOVINIAI',
-    tag: 'COMBAT',
+    name: 'SPROGSTAMI ŠOVINIAI',
+    tag: 'WEAPON',
     maxRank: 3,
-    summary: (r) => `Kas ${Math.max(2, 5 - r)}-as šūvis sukelia smūgio bangą (${(2.6 + r * 0.65).toFixed(1)}m AoE)`
+    summary: (r) => `Kas ${Math.max(2, 5 - r)}-as šūvis sprogsta smūgio banga (${(2.8 + r * 0.7).toFixed(1)}m AoE)`
+  },
+  {
+    id: 'shrapnel_split',
+    name: 'SKEVELDRŲ SPROGIMAS',
+    tag: 'WEAPON',
+    maxRank: 3,
+    summary: (r) => `Nukautas priešas ištaško ${3 + r} skeveldras į aplinkinius priešus`
   },
   {
     id: 'buckshot_wall',
-    name: 'ŠRATŲ SIENA',
-    tag: 'SHOTGUN',
+    name: 'DVIGUBA SALVĖ',
+    tag: 'WEAPON',
     maxRank: 4,
-    summary: (r) => `Šratinis šauna +${r * 2} papildomus šratus ir +${r * 20}% atstūmimo jėgos`
+    summary: (r) => `Šratinis +${r * 2} šratai, automatas +${r} lygiagrečios kulkos ir +${r * 22}% atstūmimo`
   },
   {
     id: 'tungsten_core',
-    name: 'VOLFRAMO ŠERDIS',
-    tag: 'RIFLE',
+    name: 'VOLFRAMO PRAMUŠIMAS',
+    tag: 'WEAPON',
     maxRank: 4,
-    summary: (r) => `Automatas pramuša +${r * 2} papildomus priešus kiaurai ir +${r * 22}% žalos`
-  },
-  {
-    id: 'ricochet_storm',
-    name: 'RIKOŠETŲ KRUŠA',
-    tag: 'COMBAT',
-    maxRank: 3,
-    summary: (r) => `Pataikiusios kulkos atšoka į ${r} artimiausius priešus (${(7.5 + r).toFixed(0)}m)`
-  },
-  {
-    id: 'dash_mine',
-    name: 'ŠRAPNELIO MINA',
-    tag: 'MOBILITY',
-    maxRank: 3,
-    summary: (r) => `Dash palieka sprogstančią miną už nugaros (${(3.2 + r * 0.65).toFixed(1)}m spindulys)`
-  },
-  {
-    id: 'adrenaline_reload',
-    name: 'ADRENALINO UŽSITAISYMAS',
-    tag: 'MOBILITY',
-    maxRank: 3,
-    summary: (r) =>
-      r === 1
-        ? 'Dash užpildo 50% dėtuvės ir +20% šaudymo greičio 2.5s'
-        : `Dash pilnai užtaiso ginklą ir +${r * 20}% šaudymo greičio 2.8s`
+    summary: (r) => `Kulkos pramuša +${r * 2} papildomus priešus kiaurai ir +${r * 24}% žalos`
   },
   {
     id: 'rapid_cycle',
     name: 'GREITA UGNIS',
-    tag: 'COMBAT',
+    tag: 'WEAPON',
     maxRank: 4,
-    summary: (r) => `-${r * 13}% šūvio intervalo, +${r * 25}% dėtuvės ir -${r * 15}% užsitaisymo laiko`
-  },
-  {
-    id: 'heavy_caliber',
-    name: 'SUNKUSIS KALIBRAS',
-    tag: 'COMBAT',
-    maxRank: 4,
-    summary: (r) => `+${r * 25}% ginklų žalos ir +${r * 28}% smūgio bei pargriovimo jėgos`
+    summary: (r) => `-${r * 15}% šūvio intervalo ir +${r * 18}% sviedinių greičio`
   },
   {
     id: 'vampiric_surge',
-    name: 'KOVOS ADRENALINAS',
+    name: 'KRAUJO ADRENALINAS',
     tag: 'MOBILITY',
     maxRank: 3,
-    summary: (r) => `+${r * 20} Max HP, +${r * 10}% bėgimo greičio ir +${r * 2} HP už kiekvieną nukautą`
+    summary: (r) => `+${r * 25} Max HP, +${r * 11}% bėgimo greičio, +${r * 2} HP už nukautą ir didesnis magnetas`
   }
 ];
+
+const MAX_PLAYER_BOLTS = 140;
+const MAX_ORBIT_BLADES = 5;
+const MAX_FLAME_EMBERS = 36;
 
 export class PlayerController {
   readonly root = new THREE.Group();
@@ -449,9 +483,31 @@ export class PlayerController {
   cursedDmgMul = 1.0;
   cursedFragileMul = 1.0;
   dashFireWave = false;
+  autoFireEnabled = false;
   shotsFiredCount = 0;
   adrenalineFireTimer = 0;
   readonly pendingDashMines: PendingDashMine[] = [];
+
+  // Active ARPG Visual Systems (1 draw call each, Chromebook-safe)
+  readonly worldFxGroup = new THREE.Group();
+  private readonly boltMesh: THREE.InstancedMesh;
+  private readonly bolts: PlayerBolt[] = [];
+  private prevActiveBolts = 0;
+  private readonly orbitBladeMesh: THREE.InstancedMesh;
+  private orbitAngle = 0;
+  private readonly orbitHitCooldown = new Map<number, number>();
+  private readonly flameMesh: THREE.InstancedMesh;
+  private readonly flameEmbers: FlameEmber[] = [];
+  private prevActiveFlames = 0;
+  private flameDropAccum = 0;
+  private lightningTimer = 1.2;
+  private shockwaveNovaTimer = 2.0;
+  private readonly arpgTmpMat = new THREE.Matrix4();
+  private readonly arpgTmpPos = new THREE.Vector3();
+  private readonly arpgTmpQuat = new THREE.Quaternion();
+  private readonly arpgTmpEuler = new THREE.Euler();
+  private readonly arpgTmpScale = new THREE.Vector3();
+  private readonly arpgTmpColor = new THREE.Color();
   weaponProg: Record<WeaponId, WeaponProgressionState> = {
     pistol: createInitialWeaponProgression(),
     rifle: createInitialWeaponProgression()
@@ -1099,6 +1155,91 @@ export class PlayerController {
     shadowCasterMesh.position.set(0, 0.81, 0);
     shadowCasterMesh.castShadow = true;
     this.root.add(shadowCasterMesh);
+
+    // 1. Visible Physical Player Projectiles (1 InstancedMesh draw call)
+    const boltGeo = addGeo(new THREE.BoxGeometry(0.14, 0.14, 0.92));
+    const boltMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    this.boltMesh = new THREE.InstancedMesh(boltGeo, boltMat, MAX_PLAYER_BOLTS);
+    this.boltMesh.frustumCulled = false;
+    this.boltMesh.count = 0;
+    this.boltMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.worldFxGroup.add(this.boltMesh);
+    for (let i = 0; i < MAX_PLAYER_BOLTS; i++) {
+      this.bolts.push({
+        active: false,
+        x: 0,
+        y: 1.15,
+        z: 0,
+        vx: 0,
+        vz: 0,
+        yaw: 0,
+        damage: 20,
+        armorDamage: 12,
+        knockback: 1,
+        pierceLeft: 1,
+        explosive: false,
+        explosiveRadius: 3.0,
+        colorHex: 0xffd268,
+        scaleX: 1,
+        scaleZ: 1,
+        life: 0,
+        maxLife: 1.0,
+        hitIds: new Set<number>()
+      });
+    }
+
+    // 2. Orbiting Sawblades (attached to player.root)
+    const bladeGeo = addGeo(new THREE.CylinderGeometry(0.46, 0.46, 0.08, 6));
+    const bladeMat = addMat(new THREE.MeshBasicMaterial({ color: 0xffe28a }));
+    this.orbitBladeMesh = new THREE.InstancedMesh(bladeGeo, bladeMat, MAX_ORBIT_BLADES);
+    this.orbitBladeMesh.frustumCulled = false;
+    this.orbitBladeMesh.count = 0;
+    this.orbitBladeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.root.add(this.orbitBladeMesh);
+
+    // 3. Flame Trail Embers (1 InstancedMesh draw call)
+    const flameGeo = addGeo(new THREE.CylinderGeometry(0.55, 0.72, 0.14, 7));
+    const flameMat = addMat(
+      new THREE.MeshBasicMaterial({ color: 0xff6e24, transparent: true, opacity: 0.78 })
+    );
+    this.flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, MAX_FLAME_EMBERS);
+    this.flameMesh.frustumCulled = false;
+    this.flameMesh.count = 0;
+    this.flameMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.worldFxGroup.add(this.flameMesh);
+    for (let i = 0; i < MAX_FLAME_EMBERS; i++) {
+      this.flameEmbers.push({
+        active: false,
+        x: 0,
+        z: 0,
+        life: 0,
+        maxLife: 2.2,
+        tickAccum: 0,
+        damage: 16,
+        radius: 1.25
+      });
+    }
+  }
+
+  attachWorldFx(scene: THREE.Scene): void {
+    if (!this.worldFxGroup.parent) {
+      scene.add(this.worldFxGroup);
+    }
+  }
+
+  clearActiveArpgFx(): void {
+    for (let i = 0; i < this.bolts.length; i++) this.bolts[i].active = false;
+    this.boltMesh.count = 0;
+    this.prevActiveBolts = 0;
+    this.boltMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < this.flameEmbers.length; i++) this.flameEmbers[i].active = false;
+    this.flameMesh.count = 0;
+    this.prevActiveFlames = 0;
+    this.flameMesh.instanceMatrix.needsUpdate = true;
+
+    this.orbitBladeMesh.count = 0;
+    this.orbitHitCooldown.clear();
   }
 
   private applyStudioOverrides(): void {
@@ -1295,6 +1436,9 @@ export class PlayerController {
     this.shotsFiredCount = 0;
     this.adrenalineFireTimer = 0;
     this.pendingDashMines.length = 0;
+    this.clearActiveArpgFx();
+    this.lightningTimer = 1.0;
+    this.shockwaveNovaTimer = 2.0;
     this.weaponProg.pistol.heat = 0;
     this.weaponProg.pistol.overheated = false;
     this.weaponProg.rifle.heat = 0;
@@ -1411,8 +1555,8 @@ export class PlayerController {
     this.runPerks[id] = next;
 
     if (id === 'vampiric_surge' && next > prev) {
-      this.maxHp += 20;
-      this.hp = Math.min(this.maxHp, this.hp + 25);
+      this.maxHp += 25;
+      this.hp = Math.min(this.maxHp, this.hp + 30);
     }
     if (id === 'rapid_cycle' && next > prev) {
       this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
@@ -1687,28 +1831,18 @@ export class PlayerController {
       heatPerShot *= resFactor;
     }
 
-    // Apply in-run Level-Up Perks
+    // Apply in-run ARPG Skill & Weapon Perks
     const rapidRank = this.getRunPerkRank('rapid_cycle');
     if (rapidRank > 0) {
-      fireIntervalMul *= Math.pow(0.87, rapidRank);
-      magMul *= 1 + rapidRank * 0.25;
-      reloadMul *= Math.pow(0.85, rapidRank);
+      fireIntervalMul *= Math.pow(0.85, rapidRank);
     }
-    const heavyRank = this.getRunPerkRank('heavy_caliber');
-    if (heavyRank > 0) {
-      damageMul *= 1 + heavyRank * 0.25;
-      knockbackMul *= 1 + heavyRank * 0.28;
+    const tungRank = this.getRunPerkRank('tungsten_core');
+    if (tungRank > 0) {
+      damageMul *= 1 + tungRank * 0.24;
     }
-    if (weaponId === 'pistol') {
-      const buckRank = this.getRunPerkRank('buckshot_wall');
-      if (buckRank > 0) knockbackMul *= 1 + buckRank * 0.2;
-    } else {
-      const tungRank = this.getRunPerkRank('tungsten_core');
-      if (tungRank > 0) damageMul *= 1 + tungRank * 0.22;
-    }
-    if (this.adrenalineFireTimer > 0) {
-      const adrRank = Math.max(1, this.getRunPerkRank('adrenaline_reload'));
-      fireIntervalMul *= Math.max(0.45, 1 - adrRank * 0.18);
+    const buckRank = this.getRunPerkRank('buckshot_wall');
+    if (buckRank > 0) {
+      knockbackMul *= 1 + buckRank * 0.22;
     }
     if (this.cursedDmgMul !== 1.0) {
       damageMul *= this.cursedDmgMul;
@@ -1947,27 +2081,19 @@ export class PlayerController {
       );
     }
     fx.spawnChipBurst(this.x, 0.12, this.z, -this.dashDirX, -this.dashDirZ, 6, 0xbec4c8, 0.75);
-    const adrRank = this.getRunPerkRank('adrenaline_reload');
-    if (adrRank > 0) {
-      const maxM = this.getEffectiveMagSize(this.weapon, settings);
-      const refill = adrRank >= 2 ? maxM : Math.ceil(maxM * 0.5);
-      this.ammo[this.weapon] = Math.min(maxM, this.ammo[this.weapon] + refill);
-      this.reloading = false;
-      this.reloadTimer = 0;
-      this.reloadLower = 0;
-      this.adrenalineFireTimer = adrRank >= 2 ? 2.8 : 2.5;
+    const flameRank = this.getRunPerkRank('flame_trail');
+    if (flameRank > 0) {
+      this.spawnFlameEmber(this.x, this.z, flameRank, 1.5);
+      this.spawnFlameEmber(this.x - this.dashDirX * 1.1, this.z - this.dashDirZ * 1.1, flameRank, 1.35);
     }
-    const mineRank = this.getRunPerkRank('dash_mine');
-    if (mineRank > 0 || this.dashFireWave) {
-      const effRank = Math.max(1, mineRank);
-      const fastWave = this.dashFireWave && mineRank === 0;
+    if (this.dashFireWave) {
       this.pendingDashMines.push({
         x: this.x,
         z: this.z,
-        timer: fastWave ? 0.16 : 0.45,
-        maxTimer: fastWave ? 0.16 : 0.45,
-        radius: (fastWave ? 3.5 : 3.2) + effRank * 0.65,
-        damage: 80 + effRank * 30,
+        timer: 0.14,
+        maxTimer: 0.14,
+        radius: 3.8,
+        damage: 95,
         sparkAccum: 0
       });
     }
@@ -2083,24 +2209,12 @@ export class PlayerController {
     this.rifleFlashMesh.visible = false;
   }
 
-  startReload(settings: GameSettings, fx: FxPoolManager): void {
-    const maxMag = this.getEffectiveMagSize(this.weapon, settings);
-    if (this.reloading || this.ammo[this.weapon] >= maxMag) return;
-    const isTactical = this.ammo[this.weapon] > 0;
-    this.reloading = true;
-    this.burstRemaining = 0;
-    this.burstDelayTimer = 0;
-    const baseTime = this.getEffectiveReloadTime(this.weapon, settings);
-    this.reloadDuration = isTactical ? baseTime * 0.72 : baseTime;
-    this.reloadTimer = this.reloadDuration;
-    this.readActiveWeaponAnchors();
-    fx.spawnDroppedMagazine(
-      this.tmpEjectPos.x,
-      this.tmpEjectPos.y - 0.08,
-      this.tmpEjectPos.z,
-      this.weapon,
-      this.torsoYaw
-    );
+  startReload(settings: GameSettings, _fx: FxPoolManager): void {
+    // Pure ARPG mode: zero reload downtime
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    this.ammo[this.weapon] = this.getEffectiveMagSize(this.weapon, settings);
   }
 
   throwCryoGrenade(targetX: number, targetZ: number, fx: FxPoolManager): void {
@@ -2142,7 +2256,14 @@ export class PlayerController {
     const activeMods = this.getEffectiveWeaponMods(this.weapon);
     const activeProg = this.weaponProg[this.weapon];
     const maxMag = this.getEffectiveMagSize(this.weapon, settings);
-    const wantsFiring = !isSafeHub && input.firing;
+    const wantsFiring = !isSafeHub && (input.firing || this.autoFireEnabled);
+    this.ammo.pistol = this.getEffectiveMagSize('pistol', settings);
+    this.ammo.rifle = this.getEffectiveMagSize('rifle', settings);
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.reloadLower = 0;
+    activeProg.overheated = false;
+    activeProg.heat = 0;
 
     // Clamp ammo if slider or progression changed mag size
     if (this.ammo[this.weapon] > maxMag) {
@@ -2499,6 +2620,12 @@ export class PlayerController {
       }
     }
 
+    // 6b. Step visible physical bolts & Active ARPG Skills (Orbiting Blades, Arc Lightning, Flame Trail, Shockwave Nova)
+    if (!isSafeHub) {
+      this.stepPlayerBolts(dt, world, spatialHash, enemies, fx, settings, feedback);
+      this.stepActiveArpgSkills(dt, speed, spatialHash, enemies, fx, settings, feedback);
+    }
+
     // 7. Barrel smoke wisps & rain steam after shots (spawned directly from muzzleAnchor)
     if (this.barrelSmokeTimer > 0) {
       this.barrelSmokeTimer = Math.max(0, this.barrelSmokeTimer - dt);
@@ -2647,495 +2774,251 @@ export class PlayerController {
     }
   }
 
-  private fireShot(
-    spec: (typeof WEAPON_SPECS)['pistol'],
-    settings: GameSettings,
+  private spawnBolt(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    speed: number,
+    damage: number,
+    armorDamage: number,
+    knockback: number,
+    pierceLeft: number,
+    explosive: boolean,
+    explosiveRadius: number,
+    colorHex: number,
+    scaleX: number,
+    scaleZ: number,
+    maxLife: number
+  ): void {
+    let slot: PlayerBolt | null = null;
+    let oldest = this.bolts[0];
+    for (let i = 0; i < this.bolts.length; i++) {
+      const b = this.bolts[i];
+      if (!b.active) {
+        slot = b;
+        break;
+      }
+      if (b.life > oldest.life) oldest = b;
+    }
+    if (!slot) slot = oldest;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.vx = dirX * speed;
+    slot.vz = dirZ * speed;
+    slot.yaw = Math.atan2(dirX, dirZ);
+    slot.damage = damage;
+    slot.armorDamage = armorDamage;
+    slot.knockback = knockback;
+    slot.pierceLeft = pierceLeft;
+    slot.explosive = explosive;
+    slot.explosiveRadius = explosiveRadius;
+    slot.colorHex = colorHex;
+    slot.scaleX = scaleX;
+    slot.scaleZ = scaleZ;
+    slot.life = 0;
+    slot.maxLife = maxLife;
+    slot.hitIds.clear();
+  }
+
+  private spawnFlameEmber(x: number, z: number, rank: number, scaleRadius = 1.0): void {
+    let slot: FlameEmber | null = null;
+    let oldest = this.flameEmbers[0];
+    for (let i = 0; i < this.flameEmbers.length; i++) {
+      const f = this.flameEmbers[i];
+      if (!f.active) {
+        slot = f;
+        break;
+      }
+      if (f.life > oldest.life) oldest = f;
+    }
+    if (!slot) slot = oldest;
+    slot.active = true;
+    slot.x = x;
+    slot.z = z;
+    slot.life = 0;
+    slot.maxLife = 2.0 + rank * 0.45;
+    slot.tickAccum = 0;
+    slot.damage = 14 + rank * 8;
+    slot.radius = (1.2 + rank * 0.2) * scaleRadius;
+  }
+
+  private spawnShrapnelBurst(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    shrapRank: number,
+    damageMul: number,
+    knockbackMul: number,
+    fx: FxPoolManager
+  ): void {
+    const count = 3 + shrapRank;
+    const baseAng = Math.atan2(dirX, dirZ);
+    fx.spawnChipBurst(x, y, z, dirX, dirZ, 6, 0xffc864, 1.4);
+    for (let k = 0; k < count; k++) {
+      const ang = baseAng + (k / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const sx = Math.sin(ang);
+      const sz = Math.cos(ang);
+      this.spawnBolt(
+        x + sx * 0.35,
+        y,
+        z + sz * 0.35,
+        sx,
+        sz,
+        24,
+        (22 + shrapRank * 10) * damageMul,
+        14 * damageMul,
+        0.9 * knockbackMul,
+        1,
+        false,
+        0,
+        0xffa838,
+        0.85,
+        0.7,
+        0.34
+      );
+    }
+  }
+
+  private stepPlayerBolts(
+    dt: number,
     world: BuiltWorld,
     spatialHash: SpatialHash,
     enemies: EnemyManager,
     fx: FxPoolManager,
-    renderer: PixelRenderer,
-    aimDist: number,
-    _moveSpeed: number,
-    feedback?: CombatFeedback,
-    isBurstFollowup = false
+    settings: GameSettings,
+    feedback?: CombatFeedback
   ): void {
-    const empowered = this.empoweredShotTimer > 0;
-    if (empowered) {
-      this.empoweredShotTimer = 0;
-    }
-
-    const mods = this.getEffectiveWeaponMods(this.weapon);
-    const prog = this.weaponProg[this.weapon];
-
-    this.ammo[this.weapon]--;
-    this.shotsFiredCount++;
-    if (this.ammo[this.weapon] <= 0) {
-      this.autoReloadTimer = 0.12;
-    }
-    const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
-    this.fireCooldown = Math.max(0.08, baseFireInterval * mods.fireIntervalMul);
-    this.firingMoveTimer = 0.32;
-    this.muzzleFlashTimer = 0.042;
-    this.barrelSmokeTimer = 1.55;
-    this.recoilKickArm = Math.min(1.25, this.recoilKickArm * 0.3 + 1.0);
-    this.recoilKickVel = this.weapon === 'rifle' ? 3.8 : 5.2;
-    this.recoilBodyKick = Math.min(1.15, this.recoilBodyKick * 0.3 + (this.weapon === 'rifle' ? 0.72 : 1.0));
-    this.recoilBodyVel = this.weapon === 'rifle' ? 2.2 : 3.2;
-
-    // Pick a fresh muzzle flash shape from 9 distinct variants (never repeat twice in a row)
-    let nextVariant = Math.floor(Math.random() * this.flashTextures.length);
-    if (nextVariant === this.lastFlashVariant) {
-      nextVariant = (nextVariant + 1 + Math.floor(Math.random() * (this.flashTextures.length - 1))) % this.flashTextures.length;
-    }
-    this.lastFlashVariant = nextVariant;
-    const activeFlashMat = this.weapon === 'rifle' ? this.rifleFlashMat : this.pistolFlashMat;
-    const activeFlashMesh = this.weapon === 'rifle' ? this.rifleFlashMesh : this.pistolFlashMesh;
-    activeFlashMat.map = this.flashTextures[nextVariant];
-    activeFlashMat.needsUpdate = true;
-    const flipX = Math.random() < 0.5 ? -1 : 1;
-    const baseS = this.weapon === 'rifle' ? 0.88 + Math.random() * 0.36 : 1.12 + Math.random() * 0.42;
-    activeFlashMesh.scale.set(baseS * flipX, baseS, baseS * (0.88 + Math.random() * 0.35));
-    activeFlashMesh.rotation.z = (Math.random() - 0.5) * 0.25;
-
-    if (mods.heatPerShot > 0) {
-      prog.heat = Math.min(100, prog.heat + mods.heatPerShot);
-      if (prog.heat >= 100) {
-        prog.overheated = true;
-        this.burstRemaining = 0;
-        this.burstDelayTimer = 0;
-        this.barrelSmokeTimer = Math.max(this.barrelSmokeTimer, 2.2);
-      }
-    }
-    if (!isBurstFollowup && mods.burstCount > 1 && this.ammo[this.weapon] > 0 && !prog.overheated) {
-      this.burstRemaining = mods.burstCount - 1;
-      this.burstDelayTimer = 0.075;
-      this.burstWeapon = this.weapon;
-    }
-
-    // Sync arm recoil & flash transforms, then compute world matrices directly from gun-hand anchors
-    this.updateWeaponArmAndFlash();
-    this.readActiveWeaponAnchors();
-
-    const mx = this.tmpMuzzlePos.x;
-    const my = this.tmpMuzzlePos.y;
-    const mz = this.tmpMuzzlePos.z;
-    const ex = this.tmpEjectPos.x;
-    const ey = this.tmpEjectPos.y;
-    const ez = this.tmpEjectPos.z;
-    const ejectDirX = this.tmpEjectDir.x;
-    const ejectDirZ = this.tmpEjectDir.z;
-    const barrelFwdX = this.tmpBarrelFwd.x;
-    const barrelFwdZ = this.tmpBarrelFwd.z;
-
-    // Camera stays completely steady when firing; recoil is strictly in arms/torso.
-
-    fx.triggerPointLight(
-      mx,
-      my + 0.08,
-      mz,
-      empowered ? 0xffe896 : 0xffc468,
-      this.weapon === 'rifle' ? 7.6 : 10.0,
-      0.06
-    );
-    if (this.weapon === 'pistol') {
-      this.pumpTimer = 0.28;
-      this.pumpShellPending = true;
-    } else {
-      fx.spawnShellCasing(ex, ey, ez, ejectDirX, ejectDirZ, barrelFwdX, barrelFwdZ, this.weapon);
-    }
-    // Crisp muzzle gas & cordite puff
-    fx.spawnSmoke(
-      mx,
-      my,
-      mz,
-      barrelFwdX * 2.2,
-      0.32,
-      barrelFwdZ * 2.2,
-      this.weapon === 'rifle' ? 0.24 : 0.32,
-      0xc4cbd0,
-      0.48,
-      1.15
-    );
-
-    this.bloomSpread = Math.min(
-      spec.maxSpread * mods.spreadMul,
-      this.bloomSpread + spec.recoilBloom * mods.spreadMul
-    );
-    enemies.alertNearby(this.x, this.z, 24, this.x, this.z);
-
-    const hasHighGround = this.y > 0.25;
-    const ignoreSet = this.crouchAmount < 0.5 ? this.ownLowCoverIds : null;
-    const maxEffectiveRange = this.getEffectiveRange(this.weapon, settings);
-    const aimDirX = Math.sin(this.torsoYaw);
-    const aimDirZ = Math.cos(this.torsoYaw);
-    const clampedDist = Math.max(1.8, Math.min(maxEffectiveRange, aimDist));
-    const clampedX = this.x + aimDirX * clampedDist;
-    const clampedZ = this.z + aimDirZ * clampedDist;
-    const spreadScale = Math.max(0.4, settings.groundSpreadScale);
-
-    let totalDealtDamage = 0;
+    let activeCount = 0;
+    let totalDealt = 0;
     let totalKills = 0;
     let eliteKills = 0;
     let anyArmorBroke = false;
     let bestMarker: HitMarkerKind | null = null;
-    let primaryImpactX = clampedX;
-    let primaryImpactZ = clampedZ;
-    let hasPrimaryImpact = false;
-    let primaryHitEnemyId = -1;
-    let primaryHitDirX = aimDirX;
-    let primaryHitDirZ = aimDirZ;
-    const killedForShrapnel: Array<{ x: number; y: number; z: number; dx: number; dz: number; id: number }> = [];
+    const mods = this.getEffectiveWeaponMods(this.weapon);
+    const shrapRank = this.getRunPerkRank('shrapnel_split');
     const recordMarker = (kind: HitMarkerKind): void => {
       if (kind === 'kill') bestMarker = 'kill';
       else if (kind === 'normal' && bestMarker !== 'kill') bestMarker = 'normal';
       else if (bestMarker === null) bestMarker = kind;
     };
 
-    if (this.weapon === 'pistol') {
-      // Slot 1: 6-pellet Shotgun with cursor-zone scatter & close-range shred/falloff
-      const pelletCount = 6 + this.getRunPerkRank('buckshot_wall') * 2;
-      const baseR = (0.16 + clampedDist * 0.09) * mods.spreadMul;
-      const spreadContrib = clampedDist * this.currentSpread * 0.75;
-      const scatterR = Math.min(clampedDist * 0.35, (baseR + spreadContrib) * spreadScale);
-      const sector = (Math.PI * 2) / pelletCount;
+    for (let i = 0; i < this.bolts.length; i++) {
+      const b = this.bolts[i];
+      if (!b.active) continue;
 
-      for (let p = 0; p < pelletCount; p++) {
-        const theta = p * sector + (Math.random() - 0.5) * sector * 0.85;
-        const rad = scatterR * Math.sqrt(Math.random());
-        const landX = clampedX + Math.cos(theta) * rad;
-        const landZ = clampedZ + Math.sin(theta) * rad;
-        const toLandX = landX - this.x;
-        const toLandZ = landZ - this.z;
-        const toLandDist = Math.hypot(toLandX, toLandZ);
-        const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
-        const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
-
-        const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
-        const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
-        const lowHit = hasHighGround
-          ? null
-          : spatialHash.raycast2D(
-              this.x,
-              this.z,
-              dirX,
-              dirZ,
-              maxHighDist,
-              -1,
-              false,
-              ignoreSet
-            );
-        const enemyHit = enemies.raycastEnemiesHeightAware(
-          this.x,
-          this.z,
-          dirX,
-          dirZ,
-          maxHighDist,
-          lowHit
-        );
-        const worldHit = lowHit ?? highHit;
-
-        if (p === 0) {
-          const resolvedEndDist = enemyHit
-            ? enemyHit.dist
-            : worldHit
-              ? worldHit.dist
-              : Math.min(maxEffectiveRange, toLandDist);
-          enemies.notifyShotNearMiss(
-            this.x,
-            this.z,
-            dirX,
-            dirZ,
-            resolvedEndDist,
-            enemyHit ? enemyHit.enemy.id : -1,
-            settings
-          );
-        }
-
-        if (enemyHit) {
-          const dot = (enemyHit.hitX - mx) * dirX + (enemyHit.hitZ - mz) * dirZ;
-          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
-          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
-          fx.spawnTracer(sx, my, sz, enemyHit.hitX, enemyHit.hitY, enemyHit.hitZ);
-
-          const tFalloff = Math.max(
-            0,
-            Math.min(1, (enemyHit.dist - 5.5) / Math.max(0.5, maxEffectiveRange - 5.5))
-          );
-          const falloffMul = 1.0 - tFalloff * 0.65;
-          const hitDamage = spec.damage * falloffMul * mods.damageMul;
-          const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
-          const hitKnockback = spec.knockback * falloffMul * mods.knockbackMul;
-
-          const out = enemies.applyHit(
-            enemyHit.enemy,
-            enemyHit.hitX,
-            enemyHit.hitY,
-            enemyHit.hitZ,
-            dirX,
-            dirZ,
-            hitDamage,
-            hitArmorDamage,
-            hitKnockback,
-            settings,
-            spatialHash,
-            fx,
-            { empowered, shotgunOrBlast: true }
-          );
-          totalDealtDamage += out.effectiveDamage;
-          if (!hasPrimaryImpact) {
-            hasPrimaryImpact = true;
-            primaryImpactX = enemyHit.hitX;
-            primaryImpactZ = enemyHit.hitZ;
-            primaryHitEnemyId = enemyHit.enemy.id;
-            primaryHitDirX = dirX;
-            primaryHitDirZ = dirZ;
-          }
-          if (out.killed) {
-            totalKills++;
-            if (out.isElite) eliteKills++;
-            recordMarker('kill');
-            killedForShrapnel.push({ x: enemyHit.hitX, y: enemyHit.hitY, z: enemyHit.hitZ, dx: dirX, dz: dirZ, id: enemyHit.enemy.id });
-          } else if (out.shielded) {
-            recordMarker('shield');
-          } else {
-            recordMarker('normal');
-          }
-          if (out.armorBroke) anyArmorBroke = true;
-        } else if (worldHit) {
-          const hy =
-            worldHit.collider.heightType === 'low'
-              ? Math.min(worldHit.collider.topY * 0.82, my)
-              : my;
-          const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
-          if (dot > 0.15) {
-            fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
-          } else {
-            fx.spawnTracer(
-              this.x + dirX * 0.25,
-              my,
-              this.z + dirZ * 0.25,
-              worldHit.x,
-              hy,
-              worldHit.z
-            );
-          }
-
-          const kind = worldHit.collider.kind;
-          if (kind === 'car') {
-            const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 14);
-            fx.spawnCarHitEffects(
-              worldHit.x,
-              hy,
-              worldHit.z,
-              dirX,
-              dirZ,
-              res.carX,
-              res.carZ,
-              res.colorHex,
-              res.brokeHeadlights,
-              res.brokeGlass,
-              res.detachedParts,
-              res.ignited,
-              true,
-              res.detachStage,
-              res.tireBurst,
-              res.tireX,
-              res.tireZ
-            );
-          } else if (kind === 'tree') {
-            world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
-            fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
-            fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
-          } else {
-            const hitInfo = world.hitStructure(
-              worldHit.collider,
-              worldHit.x,
-              hy,
-              worldHit.z,
-              dirX,
-              dirZ,
-              spec.damage * mods.damageMul
-            );
-            fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
-          }
-        } else {
-          let gx = landX;
-          let gz = landZ;
-          if (toLandDist > maxEffectiveRange) {
-            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
-            const extMax = extHigh ? extHigh.dist : toLandDist;
-            const extLow = spatialHash.raycast2D(
-              this.x,
-              this.z,
-              dirX,
-              dirZ,
-              extMax,
-              -1,
-              false,
-              ignoreSet
-            );
-            const extHit = extLow ?? extHigh;
-            if (extHit) {
-              gx = extHit.x;
-              gz = extHit.z;
-            }
-          }
-          const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
-          const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
-          const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
-          fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
-          if (spatialHash.isWalkableCell(gx, gz)) {
-            fx.spawnGroundImpact(gx, gz, dirX, dirZ);
-          }
-        }
+      b.life += dt;
+      if (b.life >= b.maxLife) {
+        b.active = false;
+        continue;
       }
-    } else {
-      // Slot 2: Heavy Rifle — crisp cursor-zone precision, pierces up to 2 enemies (3 when empowered)
-      const distR = (0.04 + clampedDist * 0.018) * mods.spreadMul;
-      const spreadR = clampedDist * this.currentSpread * 0.75;
-      const crouchTighten = this.crouchAmount > 0.5 ? 0.65 : 1.0;
-      const scatterR = Math.min(clampedDist * 0.18, (distR + spreadR) * crouchTighten * spreadScale);
 
-      const u1 = Math.max(1e-6, Math.random());
-      const u2 = Math.random();
-      const gaussMag = Math.min(1.0, Math.sqrt(-2.0 * Math.log(u1)) * 0.45);
-      const theta = u2 * Math.PI * 2;
-      const landX = clampedX + Math.cos(theta) * gaussMag * scatterR;
-      const landZ = clampedZ + Math.sin(theta) * gaussMag * scatterR;
-      const toLandX = landX - this.x;
-      const toLandZ = landZ - this.z;
-      const toLandDist = Math.hypot(toLandX, toLandZ);
-      const dirX = toLandDist > 0.001 ? toLandX / toLandDist : aimDirX;
-      const dirZ = toLandDist > 0.001 ? toLandZ / toLandDist : aimDirZ;
+      const spd = Math.hypot(b.vx, b.vz) || 1;
+      const dirX = b.vx / spd;
+      const dirZ = b.vz / spd;
+      const stepDist = spd * dt;
 
-      const highHit = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, maxEffectiveRange, -1, true);
-      const maxHighDist = highHit ? highHit.dist : maxEffectiveRange;
-      const lowHit = hasHighGround
-        ? null
-        : spatialHash.raycast2D(
-            this.x,
-            this.z,
-            dirX,
-            dirZ,
-            maxHighDist,
-            -1,
-            false,
-            ignoreSet
-          );
+      // High walls stop bolts; low cover & trash never annoyingly block your shots
+      const wallHit = spatialHash.raycast2D(b.x, b.z, dirX, dirZ, stepDist, -1, true);
+      const maxStep = wallHit ? wallHit.dist : stepDist;
 
-      const maxPierceHits = (empowered ? 3 : 2) + this.getRunPerkRank('tungsten_core') * 2;
-      const hitCount = enemies.raycastEnemiesPiercing(
-        this.x,
-        this.z,
-        dirX,
-        dirZ,
-        maxHighDist,
-        lowHit,
-        maxPierceHits,
-        this.pierceHits
-      );
-      const worldHit = lowHit ?? highHit;
+      let boltAlive = true;
+      // Check enemies along this step
+      for (let j = 0; j < enemies.enemies.length; j++) {
+        const e = enemies.enemies[j];
+        if (!e.alive || b.hitIds.has(e.id)) continue;
+        const hitR = (e.bossKind ? 0.92 : 0.68);
+        const fxE = e.x - b.x;
+        const fzE = e.z - b.z;
+        const proj = fxE * dirX + fzE * dirZ;
+        if (proj < -hitR || proj > maxStep + hitR) continue;
+        const clampedT = Math.max(0, Math.min(maxStep, proj));
+        const cx = b.x + dirX * clampedT - e.x;
+        const cz = b.z + dirZ * clampedT - e.z;
+        if (cx * cx + cz * cz > hitR * hitR) continue;
 
-      const resolvedEndDist =
-        hitCount > 0
-          ? this.pierceHits[hitCount - 1].dist
-          : worldHit
-            ? worldHit.dist
-            : Math.min(maxEffectiveRange, toLandDist);
-      enemies.notifyShotNearMiss(
-        this.x,
-        this.z,
-        dirX,
-        dirZ,
-        resolvedEndDist,
-        hitCount > 0 ? this.pierceHits[0].enemy.id : -1,
-        settings
-      );
-
-      let stoppedOnShield = false;
-      let lastHitX = mx;
-      let lastHitY = my;
-      let lastHitZ = mz;
-      for (let h = 0; h < hitCount; h++) {
-        const eh = this.pierceHits[h];
-        lastHitX = eh.hitX;
-        lastHitY = eh.hitY;
-        lastHitZ = eh.hitZ;
-
-        const tFalloff = Math.max(
-          0,
-          Math.min(1, (eh.dist - 11.0) / Math.max(0.5, maxEffectiveRange - 11.0))
-        );
-        const falloffMul = 1.0 - tFalloff * 0.45;
-        const hitDamage = spec.damage * falloffMul * mods.damageMul;
-        const hitArmorDamage = spec.armorDamage * falloffMul * mods.damageMul;
-
+        b.hitIds.add(e.id);
+        const hitX = b.x + dirX * clampedT;
+        const hitZ = b.z + dirZ * clampedT;
         const out = enemies.applyHit(
-          eh.enemy,
-          eh.hitX,
-          eh.hitY,
-          eh.hitZ,
+          e,
+          hitX,
+          b.y,
+          hitZ,
           dirX,
           dirZ,
-          hitDamage,
-          hitArmorDamage,
-          spec.knockback * mods.knockbackMul,
+          b.damage,
+          b.armorDamage,
+          b.knockback,
           settings,
           spatialHash,
           fx,
-          { empowered, shotgunOrBlast: false }
+          { empowered: false, shotgunOrBlast: this.weapon === 'pistol' }
         );
-        totalDealtDamage += out.effectiveDamage;
-        if (!hasPrimaryImpact) {
-          hasPrimaryImpact = true;
-          primaryImpactX = eh.hitX;
-          primaryImpactZ = eh.hitZ;
-          primaryHitEnemyId = eh.enemy.id;
-          primaryHitDirX = dirX;
-          primaryHitDirZ = dirZ;
-        }
+        totalDealt += out.effectiveDamage;
+        if (out.armorBroke) anyArmorBroke = true;
         if (out.killed) {
           totalKills++;
           if (out.isElite) eliteKills++;
           recordMarker('kill');
-          killedForShrapnel.push({ x: eh.hitX, y: eh.hitY, z: eh.hitZ, dx: dirX, dz: dirZ, id: eh.enemy.id });
+          if (shrapRank > 0) {
+            this.spawnShrapnelBurst(hitX, b.y, hitZ, dirX, dirZ, shrapRank, mods.damageMul, mods.knockbackMul, fx);
+          }
         } else if (out.shielded) {
           recordMarker('shield');
         } else {
           recordMarker('normal');
         }
-        if (out.armorBroke) anyArmorBroke = true;
-        if (out.shielded) {
-          stoppedOnShield = true;
+
+        if (b.explosive) {
+          b.explosive = false;
+          fx.spawnBlastRing(hitX, hitZ, b.explosiveRadius, 0xff9a3c, 0.35);
+          fx.triggerPointLight(hitX, 1.1, hitZ, 0xff9a3c, 7.2, 0.08);
+          fx.spawnChipBurst(hitX, 0.85, hitZ, -dirX, -dirZ, 10, 0xffbe55, 1.45);
+          const aoe = enemies.applyExplosionDamage(
+            hitX,
+            hitZ,
+            b.explosiveRadius,
+            new Set<number>(),
+            spatialHash,
+            settings,
+            fx,
+            false
+          );
+          totalDealt += aoe.dealtDamage;
+          if (aoe.killCount > 0) {
+            totalKills += aoe.killCount;
+            eliteKills += aoe.eliteKillCount;
+            recordMarker('kill');
+          }
+          if (aoe.armorBroke) anyArmorBroke = true;
+        }
+
+        b.pierceLeft--;
+        if (out.shielded || b.pierceLeft <= 0) {
+          boltAlive = false;
           break;
         }
       }
 
-      if (stoppedOnShield || hitCount >= maxPierceHits) {
-        const dot = (lastHitX - mx) * dirX + (lastHitZ - mz) * dirZ;
-        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
-        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
-        fx.spawnTracer(sx, my, sz, lastHitX, lastHitY, lastHitZ);
-      } else if (worldHit) {
-        const hy =
-          worldHit.collider.heightType === 'low'
-            ? Math.min(worldHit.collider.topY * 0.82, my)
-            : my;
-        const dot = (worldHit.x - mx) * dirX + (worldHit.z - mz) * dirZ;
-        if (dot > 0.15) {
-          fx.spawnTracer(mx, my, mz, worldHit.x, hy, worldHit.z);
-        } else {
-          fx.spawnTracer(this.x + dirX * 0.25, my, this.z + dirZ * 0.25, worldHit.x, hy, worldHit.z);
-        }
+      if (!boltAlive) {
+        b.active = false;
+        continue;
+      }
 
-        const kind = worldHit.collider.kind;
+      if (wallHit) {
+        const kind = wallHit.collider.kind;
         if (kind === 'car') {
-          const res = world.hitCar(worldHit.collider.refIndex, worldHit.x, worldHit.z, dirX, dirZ, 30);
+          const res = world.hitCar(wallHit.collider.refIndex, wallHit.x, wallHit.z, dirX, dirZ, 18);
           fx.spawnCarHitEffects(
-            worldHit.x,
-            hy,
-            worldHit.z,
+            wallHit.x,
+            b.y,
+            wallHit.z,
             dirX,
             dirZ,
             res.carX,
@@ -3151,302 +3034,35 @@ export class PlayerController {
             res.tireX,
             res.tireZ
           );
-        } else if (kind === 'tree') {
-          world.hitTree(worldHit.collider.refIndex, dirX, dirZ);
-          fx.spawnChipBurst(worldHit.x, hy, worldHit.z, -dirX, -dirZ, 5, 0x8f7252, 0.85);
-          fx.spawnChipBurst(worldHit.x, hy + 2.4, worldHit.z, dirX * 0.4, dirZ * 0.4, 7, 0x4b5c3e, 0.9);
         } else {
-          const hitInfo = world.hitStructure(
-            worldHit.collider,
-            worldHit.x,
-            hy,
-            worldHit.z,
-            dirX,
-            dirZ,
-            spec.damage * mods.damageMul
-          );
-          fx.spawnStructureHitEffects(worldHit.x, hy, worldHit.z, dirX, dirZ, hitInfo, true);
+          fx.spawnChipBurst(wallHit.x, b.y, wallHit.z, -dirX, -dirZ, 4, b.colorHex, 0.9);
         }
-
-        // Ricochet off hard surfaces at shallow angles, or penetration through wood/cars/low cover
-        const incDot = Math.abs(dirX * worldHit.nx + dirZ * worldHit.nz);
-        const canPenetrate =
-          worldHit.collider.kind === 'prop' ||
-          worldHit.collider.kind === 'car' ||
-          worldHit.collider.heightType === 'low';
-
-        if (incDot < 0.52 && !canPenetrate) {
-          const dotN = dirX * worldHit.nx + dirZ * worldHit.nz;
-          const refX = dirX - 2 * dotN * worldHit.nx;
-          const refZ = dirZ - 2 * dotN * worldHit.nz;
-          const rLen = Math.hypot(refX, refZ) || 1;
-          const rdx = refX / rLen;
-          const rdz = refZ / rLen;
-          const ricStartX = worldHit.x + worldHit.nx * 0.08;
-          const ricStartZ = worldHit.z + worldHit.nz * 0.08;
-          const ricDist = 9.0;
-
-          fx.spawnChipBurst(ricStartX, hy, ricStartZ, rdx, rdz, 7, 0xffe494, 1.55);
-          const ricWall = spatialHash.raycast2D(ricStartX, ricStartZ, rdx, rdz, ricDist, -1, false, null);
-          const ricMax = ricWall ? ricWall.dist : ricDist;
-          const ricEnemy = enemies.raycastEnemiesHeightAware(ricStartX, ricStartZ, rdx, rdz, ricMax, null);
-
-          if (ricEnemy) {
-            fx.spawnTracer(ricStartX, hy, ricStartZ, ricEnemy.hitX, ricEnemy.hitY, ricEnemy.hitZ, 0xffd27a);
-            const out = enemies.applyHit(
-              ricEnemy.enemy,
-              ricEnemy.hitX,
-              ricEnemy.hitY,
-              ricEnemy.hitZ,
-              rdx,
-              rdz,
-              spec.damage * 0.55 * mods.damageMul,
-              spec.armorDamage * 0.4,
-              spec.knockback * 0.5,
-              settings,
-              spatialHash,
-              fx,
-              { empowered: false, shotgunOrBlast: false }
-            );
-            totalDealtDamage += out.effectiveDamage;
-            if (out.killed) {
-              totalKills++;
-              if (out.isElite) eliteKills++;
-              recordMarker('kill');
-            } else if (out.shielded) {
-              recordMarker('shield');
-            } else {
-              recordMarker('normal');
-            }
-          } else {
-            const exR = ricWall ? ricWall.x : ricStartX + rdx * ricMax;
-            const ezR = ricWall ? ricWall.z : ricStartZ + rdz * ricMax;
-            fx.spawnTracer(ricStartX, hy, ricStartZ, exR, Math.max(0.1, hy - 0.15), ezR, 0xffd27a);
-          }
-        } else if (canPenetrate) {
-          const spreadAng = (Math.random() - 0.5) * 0.14;
-          const cosA = Math.cos(spreadAng);
-          const sinA = Math.sin(spreadAng);
-          const pdx = dirX * cosA - dirZ * sinA;
-          const pdz = dirX * sinA + dirZ * cosA;
-          const penStartX = worldHit.x + dirX * 1.15;
-          const penStartZ = worldHit.z + dirZ * 1.15;
-          const penDist = 8.5;
-
-          const penWall = spatialHash.raycast2D(penStartX, penStartZ, pdx, pdz, penDist, worldHit.collider.id, false, null);
-          const penMax = penWall ? penWall.dist : penDist;
-          const penEnemy = enemies.raycastEnemiesHeightAware(penStartX, penStartZ, pdx, pdz, penMax, null);
-
-          if (penEnemy) {
-            fx.spawnTracer(penStartX, hy, penStartZ, penEnemy.hitX, penEnemy.hitY, penEnemy.hitZ, 0xffcc88);
-            const out = enemies.applyHit(
-              penEnemy.enemy,
-              penEnemy.hitX,
-              penEnemy.hitY,
-              penEnemy.hitZ,
-              pdx,
-              pdz,
-              spec.damage * 0.55 * mods.damageMul,
-              spec.armorDamage * 0.5,
-              spec.knockback * 0.6,
-              settings,
-              spatialHash,
-              fx,
-              { empowered: false, shotgunOrBlast: false }
-            );
-            totalDealtDamage += out.effectiveDamage;
-            if (out.killed) {
-              totalKills++;
-              if (out.isElite) eliteKills++;
-              recordMarker('kill');
-            } else if (out.shielded) {
-              recordMarker('shield');
-            } else {
-              recordMarker('normal');
-            }
-          }
-        }
-      } else {
-        let gx = landX;
-        let gz = landZ;
-        if (hitCount > 0) {
-          const lastHitDist = this.pierceHits[hitCount - 1].dist;
-          if (toLandDist < lastHitDist + 0.5) {
-            const pastDist = Math.min(maxEffectiveRange, lastHitDist + 2.8);
-            gx = this.x + dirX * pastDist;
-            gz = this.z + dirZ * pastDist;
-          } else if (toLandDist > maxEffectiveRange) {
-            const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
-            const extMax = extHigh ? extHigh.dist : toLandDist;
-            const extLow = spatialHash.raycast2D(
-              this.x,
-              this.z,
-              dirX,
-              dirZ,
-              extMax,
-              -1,
-              false,
-              ignoreSet
-            );
-            const extHit = extLow ?? extHigh;
-            if (extHit) {
-              gx = extHit.x;
-              gz = extHit.z;
-            }
-          }
-        } else if (toLandDist > maxEffectiveRange) {
-          const extHigh = spatialHash.raycast2D(this.x, this.z, dirX, dirZ, toLandDist, -1, true);
-          const extMax = extHigh ? extHigh.dist : toLandDist;
-          const extLow = spatialHash.raycast2D(
-            this.x,
-            this.z,
-            dirX,
-            dirZ,
-            extMax,
-            -1,
-            false,
-            ignoreSet
-          );
-          const extHit = extLow ?? extHigh;
-          if (extHit) {
-            gx = extHit.x;
-            gz = extHit.z;
-          }
-        }
-        const dot = (gx - mx) * dirX + (gz - mz) * dirZ;
-        const sx = dot > 0.15 ? mx : this.x + dirX * 0.25;
-        const sz = dot > 0.15 ? mz : this.z + dirZ * 0.25;
-        fx.spawnTracer(sx, my, sz, gx, 0.04, gz);
-        if (spatialHash.isWalkableCell(gx, gz)) {
-          fx.spawnGroundImpact(gx, gz, dirX, dirZ);
-        }
+        b.active = false;
+        continue;
       }
+
+      b.x += b.vx * dt;
+      b.z += b.vz * dt;
+
+      this.arpgTmpPos.set(b.x, b.y, b.z);
+      this.arpgTmpEuler.set(0, b.yaw, 0);
+      this.arpgTmpQuat.setFromEuler(this.arpgTmpEuler);
+      this.arpgTmpScale.set(b.scaleX, b.scaleX, b.scaleZ);
+      this.arpgTmpMat.compose(this.arpgTmpPos, this.arpgTmpQuat, this.arpgTmpScale);
+      this.boltMesh.setMatrixAt(activeCount, this.arpgTmpMat);
+      this.boltMesh.setColorAt(activeCount, this.arpgTmpColor.setHex(b.colorHex));
+      activeCount++;
     }
 
-    // --- IN-RUN PERK CHAIN EFFECTS (Physical Shrapnel, Ricochet Storm, Overpressure Blast) ---
-    const shrapRank = this.getRunPerkRank('shrapnel_split');
-    if (shrapRank > 0 && killedForShrapnel.length > 0) {
-      const shrapCount = 2 + shrapRank;
-      const maxShrapSources = Math.min(2, killedForShrapnel.length);
-      for (let s = 0; s < maxShrapSources; s++) {
-        const src = killedForShrapnel[s];
-        const baseAng = Math.atan2(src.dx, src.dz);
-        fx.spawnChipBurst(src.x, src.y, src.z, src.dx, src.dz, 7, 0xffc864, 1.45);
-        for (let k = 0; k < shrapCount; k++) {
-          const frac = shrapCount > 1 ? k / (shrapCount - 1) - 0.5 : 0;
-          const ang = baseAng + frac * 1.1 + (Math.random() - 0.5) * 0.14;
-          const sdx = Math.sin(ang);
-          const sdz = Math.cos(ang);
-          const sDist = 7.5;
-          const sWall = spatialHash.raycast2D(src.x, src.z, sdx, sdz, sDist, -1, true);
-          const sMax = sWall ? sWall.dist : sDist;
-          const sHit = enemies.raycastEnemiesHeightAware(src.x, src.z, sdx, sdz, sMax, null);
-          if (sHit && sHit.enemy.id !== src.id) {
-            fx.spawnTracer(src.x, src.y, src.z, sHit.hitX, sHit.hitY, sHit.hitZ, 0xffb84d);
-            const sOut = enemies.applyHit(
-              sHit.enemy,
-              sHit.hitX,
-              sHit.hitY,
-              sHit.hitZ,
-              sdx,
-              sdz,
-              (18 + shrapRank * 9) * mods.damageMul,
-              14 * mods.damageMul,
-              0.85 * mods.knockbackMul,
-              settings,
-              spatialHash,
-              fx,
-              { empowered: false, shotgunOrBlast: true }
-            );
-            totalDealtDamage += sOut.effectiveDamage;
-            if (sOut.killed) {
-              totalKills++;
-              if (sOut.isElite) eliteKills++;
-              recordMarker('kill');
-            }
-          } else {
-            const exS = sWall ? sWall.x : src.x + sdx * sMax;
-            const ezS = sWall ? sWall.z : src.z + sdz * sMax;
-            fx.spawnTracer(src.x, src.y, src.z, exS, Math.max(0.15, src.y - 0.25), ezS, 0xffb84d);
-          }
-        }
-      }
+    this.boltMesh.count = activeCount;
+    if (activeCount > 0 || this.prevActiveBolts > 0) {
+      this.boltMesh.instanceMatrix.needsUpdate = true;
+      if (this.boltMesh.instanceColor) this.boltMesh.instanceColor.needsUpdate = true;
     }
+    this.prevActiveBolts = activeCount;
 
-    const ricRank = this.getRunPerkRank('ricochet_storm');
-    if (ricRank > 0 && primaryHitEnemyId >= 0) {
-      const targets = enemies.findNearestEnemies(
-        primaryImpactX,
-        primaryImpactZ,
-        7.5 + ricRank,
-        primaryHitEnemyId,
-        ricRank
-      );
-      for (let ti = 0; ti < targets.length; ti++) {
-        const t = targets[ti];
-        const rdx = t.x - primaryImpactX;
-        const rdz = t.z - primaryImpactZ;
-        const rLen = Math.hypot(rdx, rdz) || 1;
-        fx.spawnTracer(primaryImpactX, 1.12, primaryImpactZ, t.x, 1.12, t.z, 0xffe48a);
-        const rOut = enemies.applyHit(
-          t,
-          t.x,
-          1.12,
-          t.z,
-          rdx / rLen,
-          rdz / rLen,
-          spec.damage * (0.58 + ricRank * 0.12) * mods.damageMul,
-          spec.armorDamage * 0.65 * mods.damageMul,
-          spec.knockback * 0.7 * mods.knockbackMul,
-          settings,
-          spatialHash,
-          fx,
-          { empowered: false, shotgunOrBlast: false }
-        );
-        totalDealtDamage += rOut.effectiveDamage;
-        if (rOut.killed) {
-          totalKills++;
-          if (rOut.isElite) eliteKills++;
-          recordMarker('kill');
-        }
-      }
-    }
-
-    const overRank = this.getRunPerkRank('overpressure_shells');
-    if (overRank > 0 && hasPrimaryImpact) {
-      const cadence = Math.max(2, 5 - overRank);
-      if (this.shotsFiredCount % cadence === 0) {
-        const blastR = 2.6 + overRank * 0.65;
-        fx.spawnBlastRing(primaryImpactX, primaryImpactZ, blastR, 0xff9a3c, 0.36);
-        fx.triggerPointLight(primaryImpactX, 1.1, primaryImpactZ, 0xff9a3c, 7.5, 0.08);
-        fx.spawnChipBurst(primaryImpactX, 0.85, primaryImpactZ, -primaryHitDirX, -primaryHitDirZ, 12, 0xffbe55, 1.5);
-        fx.applyBlastImpulse(primaryImpactX, primaryImpactZ, blastR * 1.15, 5.5);
-        const aoeRes = enemies.applyExplosionDamage(
-          primaryImpactX,
-          primaryImpactZ,
-          blastR,
-          new Set<number>(),
-          spatialHash,
-          settings,
-          fx,
-          false
-        );
-        totalDealtDamage += aoeRes.dealtDamage;
-        if (aoeRes.killCount > 0) {
-          totalKills += aoeRes.killCount;
-          eliteKills += aoeRes.eliteKillCount;
-          recordMarker('kill');
-        }
-        if (aoeRes.armorBroke) anyArmorBroke = true;
-      }
-    }
-
-    if (totalDealtDamage > 0) {
-      this.recoverContestedHealth(totalDealtDamage);
-    }
-    if (bestMarker) {
-      feedback?.onHitMarker?.(bestMarker);
-    }
+    if (totalDealt > 0) this.recoverContestedHealth(totalDealt);
+    if (bestMarker) feedback?.onHitMarker?.(bestMarker);
     if (totalKills > 0) {
       const vampRank = this.getRunPerkRank('vampiric_surge');
       if (vampRank > 0) {
@@ -3456,9 +3072,397 @@ export class PlayerController {
       feedback?.onKill?.(totalKills, eliteKills > 0);
     }
     if (totalKills >= 2 || eliteKills > 0 || anyArmorBroke) {
-      feedback?.onHitstop?.(0.032);
-    } else if (totalKills >= 1 && this.weapon === 'pistol') {
-      feedback?.onHitstop?.(0.018);
+      feedback?.onHitstop?.(0.025);
+    }
+  }
+
+  private stepActiveArpgSkills(
+    dt: number,
+    moveSpeed: number,
+    spatialHash: SpatialHash,
+    enemies: EnemyManager,
+    fx: FxPoolManager,
+    settings: GameSettings,
+    feedback?: CombatFeedback
+  ): void {
+    let skillKills = 0;
+    let skillEliteKills = 0;
+    const mods = this.getEffectiveWeaponMods(this.weapon);
+
+    // 1. ORBITING SAWBLADES
+    const bladeRank = this.getRunPerkRank('orbit_blades');
+    if (bladeRank > 0) {
+      const bladeCount = Math.min(MAX_ORBIT_BLADES, 1 + bladeRank);
+      const orbitR = 2.45 + bladeRank * 0.16;
+      this.orbitAngle += dt * (3.6 + bladeRank * 0.55);
+
+      for (const [eid, cd] of this.orbitHitCooldown) {
+        if (cd - dt <= 0) this.orbitHitCooldown.delete(eid);
+        else this.orbitHitCooldown.set(eid, cd - dt);
+      }
+
+      for (let bi = 0; bi < bladeCount; bi++) {
+        const ang = this.orbitAngle + (bi / bladeCount) * Math.PI * 2;
+        const lx = Math.cos(ang) * orbitR;
+        const lz = Math.sin(ang) * orbitR;
+        this.arpgTmpPos.set(lx, 0.92, lz);
+        this.arpgTmpEuler.set(0, this.orbitAngle * 4.5 + bi, 0);
+        this.arpgTmpQuat.setFromEuler(this.arpgTmpEuler);
+        this.arpgTmpScale.set(1, 1, 1);
+        this.arpgTmpMat.compose(this.arpgTmpPos, this.arpgTmpQuat, this.arpgTmpScale);
+        this.orbitBladeMesh.setMatrixAt(bi, this.arpgTmpMat);
+
+        const wx = this.x + lx;
+        const wz = this.z + lz;
+        for (let j = 0; j < enemies.enemies.length; j++) {
+          const e = enemies.enemies[j];
+          if (!e.alive || this.orbitHitCooldown.has(e.id)) continue;
+          const dx = e.x - wx;
+          const dz = e.z - wz;
+          if (dx * dx + dz * dz <= 0.95 * 0.95) {
+            this.orbitHitCooldown.set(e.id, 0.34);
+            const pushLen = Math.hypot(e.x - this.x, e.z - this.z) || 1;
+            const pdx = (e.x - this.x) / pushLen;
+            const pdz = (e.z - this.z) / pushLen;
+            fx.spawnChipBurst(e.x, 0.95, e.z, pdx, pdz, 5, 0xffe48a, 1.2);
+            const out = enemies.applyHit(
+              e,
+              e.x,
+              0.95,
+              e.z,
+              pdx,
+              pdz,
+              (24 + bladeRank * 10) * mods.damageMul,
+              18 * mods.damageMul,
+              1.15 * mods.knockbackMul,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: true }
+            );
+            if (out.killed) {
+              skillKills++;
+              if (out.isElite) skillEliteKills++;
+            }
+          }
+        }
+      }
+      this.orbitBladeMesh.count = bladeCount;
+      this.orbitBladeMesh.instanceMatrix.needsUpdate = true;
+    } else if (this.orbitBladeMesh.count > 0) {
+      this.orbitBladeMesh.count = 0;
+    }
+
+    // 2. AUTO ARC LIGHTNING
+    const lightRank = this.getRunPerkRank('arc_lightning');
+    if (lightRank > 0) {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        const targets = enemies.findNearestEnemies(this.x, this.z, 13.5, -1, 2 + lightRank);
+        if (targets.length > 0) {
+          this.lightningTimer = Math.max(1.05, 2.4 - lightRank * 0.28);
+          let prevX = this.x;
+          let prevZ = this.z;
+          for (let ti = 0; ti < targets.length; ti++) {
+            const t = targets[ti];
+            fx.spawnTracer(prevX, 1.2, prevZ, t.x, 1.15, t.z, 0x64ecff);
+            fx.spawnChipBurst(t.x, 1.15, t.z, 0, 1, 5, 0x7af2ff, 1.2);
+            if (ti === 0) {
+              fx.triggerPointLight(t.x, 1.3, t.z, 0x64ecff, 6.8, 0.08);
+            }
+            const rdx = t.x - prevX;
+            const rdz = t.z - prevZ;
+            const rLen = Math.hypot(rdx, rdz) || 1;
+            const out = enemies.applyHit(
+              t,
+              t.x,
+              1.15,
+              t.z,
+              rdx / rLen,
+              rdz / rLen,
+              (32 + lightRank * 14) * mods.damageMul,
+              22 * mods.damageMul,
+              0.7 * mods.knockbackMul,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: false }
+            );
+            if (out.killed) {
+              skillKills++;
+              if (out.isElite) skillEliteKills++;
+            }
+            prevX = t.x;
+            prevZ = t.z;
+          }
+        } else {
+          this.lightningTimer = 0.25;
+        }
+      }
+    }
+
+    // 3. SHOCKWAVE NOVA
+    const novaRank = this.getRunPerkRank('shockwave_nova');
+    if (novaRank > 0) {
+      this.shockwaveNovaTimer -= dt;
+      if (this.shockwaveNovaTimer <= 0) {
+        const novaR = 3.6 + novaRank * 0.8;
+        const near = enemies.findNearestEnemies(this.x, this.z, novaR + 0.6, -1, 1);
+        if (near.length > 0) {
+          this.shockwaveNovaTimer = Math.max(2.4, 4.6 - novaRank * 0.6);
+          fx.spawnBlastRing(this.x, this.z, novaR, 0xffc857, 0.42);
+          fx.triggerPointLight(this.x, 1.2, this.z, 0xffd278, 7.0, 0.1);
+          const aoe = enemies.applyExplosionDamage(
+            this.x,
+            this.z,
+            novaR,
+            new Set<number>(),
+            spatialHash,
+            settings,
+            fx,
+            false
+          );
+          if (aoe.killCount > 0) {
+            skillKills += aoe.killCount;
+            skillEliteKills += aoe.eliteKillCount;
+          }
+        } else {
+          this.shockwaveNovaTimer = 0.35;
+        }
+      }
+    }
+
+    // 4. FLAME TRAIL
+    const flameRank = this.getRunPerkRank('flame_trail');
+    if (flameRank > 0 && moveSpeed > 1.2) {
+      this.flameDropAccum += dt;
+      if (this.flameDropAccum >= 0.28) {
+        this.flameDropAccum = 0;
+        this.spawnFlameEmber(this.x, this.z, flameRank, 1.0);
+      }
+    }
+    let activeFlames = 0;
+    for (let i = 0; i < this.flameEmbers.length; i++) {
+      const f = this.flameEmbers[i];
+      if (!f.active) continue;
+      f.life += dt;
+      if (f.life >= f.maxLife) {
+        f.active = false;
+        continue;
+      }
+      f.tickAccum += dt;
+      if (f.tickAccum >= 0.35) {
+        f.tickAccum = 0;
+        const rSq = f.radius * f.radius;
+        for (let j = 0; j < enemies.enemies.length; j++) {
+          const e = enemies.enemies[j];
+          if (!e.alive) continue;
+          const dx = e.x - f.x;
+          const dz = e.z - f.z;
+          if (dx * dx + dz * dz <= rSq) {
+            const out = enemies.applyHit(
+              e,
+              e.x,
+              0.7,
+              e.z,
+              0,
+              1,
+              f.damage * 0.38 * mods.damageMul,
+              6,
+              0.15,
+              settings,
+              spatialHash,
+              fx,
+              { empowered: false, shotgunOrBlast: false }
+            );
+            if (out.killed) {
+              skillKills++;
+              if (out.isElite) skillEliteKills++;
+            }
+          }
+        }
+      }
+      const fade = Math.max(0.15, 1 - f.life / f.maxLife);
+      this.arpgTmpPos.set(f.x, 0.08, f.z);
+      this.arpgTmpEuler.set(0, f.life * 2.5, 0);
+      this.arpgTmpQuat.setFromEuler(this.arpgTmpEuler);
+      this.arpgTmpScale.set(f.radius * 0.72 * fade, 0.8 + Math.sin(f.life * 14) * 0.25, f.radius * 0.72 * fade);
+      this.arpgTmpMat.compose(this.arpgTmpPos, this.arpgTmpQuat, this.arpgTmpScale);
+      this.flameMesh.setMatrixAt(activeFlames, this.arpgTmpMat);
+      activeFlames++;
+    }
+    this.flameMesh.count = activeFlames;
+    if (activeFlames > 0 || this.prevActiveFlames > 0) {
+      this.flameMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevActiveFlames = activeFlames;
+
+    if (skillKills > 0) {
+      const vampRank = this.getRunPerkRank('vampiric_surge');
+      if (vampRank > 0) {
+        this.hp = Math.min(this.maxHp, this.hp + skillKills * vampRank * 2);
+      }
+      this.recordKills(skillKills);
+      feedback?.onKill?.(skillKills, skillEliteKills > 0);
+      feedback?.onHitMarker?.('kill');
+    }
+  }
+
+  private fireShot(
+    spec: (typeof WEAPON_SPECS)['pistol'],
+    settings: GameSettings,
+    _world: BuiltWorld,
+    _spatialHash: SpatialHash,
+    enemies: EnemyManager,
+    fx: FxPoolManager,
+    _renderer: PixelRenderer,
+    _aimDist: number,
+    _moveSpeed: number,
+    _feedback?: CombatFeedback,
+    isBurstFollowup = false
+  ): void {
+    const empowered = this.empoweredShotTimer > 0;
+    if (empowered) {
+      this.empoweredShotTimer = 0;
+    }
+
+    const mods = this.getEffectiveWeaponMods(this.weapon);
+    this.shotsFiredCount++;
+
+    const baseFireInterval = this.weapon === 'rifle' ? settings.rifleFireInterval : spec.fireInterval;
+    this.fireCooldown = Math.max(0.075, baseFireInterval * mods.fireIntervalMul);
+    this.firingMoveTimer = 0.25;
+    this.muzzleFlashTimer = 0.042;
+    this.barrelSmokeTimer = 0.9;
+    this.recoilKickArm = Math.min(1.1, this.recoilKickArm * 0.25 + 0.85);
+    this.recoilKickVel = this.weapon === 'rifle' ? 3.4 : 4.6;
+    this.recoilBodyKick = Math.min(0.95, this.recoilBodyKick * 0.25 + (this.weapon === 'rifle' ? 0.55 : 0.8));
+    this.recoilBodyVel = this.weapon === 'rifle' ? 2.0 : 2.8;
+
+    let nextVariant = Math.floor(Math.random() * this.flashTextures.length);
+    if (nextVariant === this.lastFlashVariant) {
+      nextVariant = (nextVariant + 1) % this.flashTextures.length;
+    }
+    this.lastFlashVariant = nextVariant;
+    const activeFlashMat = this.weapon === 'rifle' ? this.rifleFlashMat : this.pistolFlashMat;
+    const activeFlashMesh = this.weapon === 'rifle' ? this.rifleFlashMesh : this.pistolFlashMesh;
+    activeFlashMat.map = this.flashTextures[nextVariant];
+    activeFlashMat.needsUpdate = true;
+    const flipX = Math.random() < 0.5 ? -1 : 1;
+    const baseS = this.weapon === 'rifle' ? 0.88 + Math.random() * 0.3 : 1.15 + Math.random() * 0.35;
+    activeFlashMesh.scale.set(baseS * flipX, baseS, baseS);
+    activeFlashMesh.rotation.z = (Math.random() - 0.5) * 0.25;
+
+    if (!isBurstFollowup && mods.burstCount > 1) {
+      this.burstRemaining = mods.burstCount - 1;
+      this.burstDelayTimer = 0.065;
+      this.burstWeapon = this.weapon;
+    }
+
+    this.updateWeaponArmAndFlash();
+    this.readActiveWeaponAnchors();
+
+    const mx = this.tmpMuzzlePos.x;
+    const my = Math.max(0.95, this.tmpMuzzlePos.y);
+    const mz = this.tmpMuzzlePos.z;
+    const ex = this.tmpEjectPos.x;
+    const ey = this.tmpEjectPos.y;
+    const ez = this.tmpEjectPos.z;
+
+    fx.triggerPointLight(
+      mx,
+      my + 0.08,
+      mz,
+      empowered ? 0xffe896 : this.weapon === 'rifle' ? 0x8be4ff : 0xffbe55,
+      this.weapon === 'rifle' ? 6.8 : 9.0,
+      0.055
+    );
+    if (this.weapon === 'pistol') {
+      this.pumpTimer = 0.24;
+      this.pumpShellPending = true;
+    } else {
+      fx.spawnShellCasing(ex, ey, ez, this.tmpEjectDir.x, this.tmpEjectDir.z, this.tmpBarrelFwd.x, this.tmpBarrelFwd.z, this.weapon);
+    }
+
+    enemies.alertNearby(this.x, this.z, 22, this.x, this.z);
+
+    const rapidRank = this.getRunPerkRank('rapid_cycle');
+    const spdMul = 1 + rapidRank * 0.18;
+    const buckRank = this.getRunPerkRank('buckshot_wall');
+    const tungRank = this.getRunPerkRank('tungsten_core');
+    const overRank = this.getRunPerkRank('overpressure_shells');
+    const isExplosiveShot = overRank > 0 && this.shotsFiredCount % Math.max(2, 5 - overRank) === 0;
+    const explosiveR = 2.8 + overRank * 0.7;
+    const empMul = empowered ? 1.85 : 1.0;
+
+    if (this.weapon === 'pistol') {
+      // Heavy ARPG Buckshot Fan (visible glowing orange-gold pellets!)
+      const pelletCount = 6 + buckRank * 2;
+      const fanArc = Math.min(0.75, 0.38 + buckRank * 0.05);
+      const pierce = 1 + tungRank * 2;
+      const dmg = spec.damage * 1.15 * mods.damageMul * empMul;
+      const armDmg = spec.armorDamage * mods.damageMul * empMul;
+      const kb = spec.knockback * 1.2 * mods.knockbackMul;
+      const midIdx = Math.floor(pelletCount / 2);
+
+      for (let p = 0; p < pelletCount; p++) {
+        const frac = pelletCount > 1 ? p / (pelletCount - 1) - 0.5 : 0;
+        const ang = this.torsoYaw + frac * fanArc + (Math.random() - 0.5) * 0.045;
+        const dx = Math.sin(ang);
+        const dz = Math.cos(ang);
+        this.spawnBolt(
+          mx,
+          my,
+          mz,
+          dx,
+          dz,
+          (29 + Math.random() * 4) * spdMul,
+          dmg,
+          armDmg,
+          kb,
+          pierce,
+          isExplosiveShot && p === midIdx,
+          explosiveR,
+          isExplosiveShot && p === midIdx ? 0xff7a24 : 0xffcf5c,
+          1.12,
+          0.95,
+          0.48
+        );
+      }
+    } else {
+      // Heavy ARPG Piercing Rifle Bolts (visible bright cyan-gold streaks!)
+      const boltCount = 1 + buckRank;
+      const pierce = (empowered ? 3 : 2) + tungRank * 2;
+      const dmg = spec.damage * 1.15 * mods.damageMul * empMul;
+      const armDmg = spec.armorDamage * mods.damageMul * empMul;
+      const kb = spec.knockback * mods.knockbackMul;
+      const rightX = -Math.cos(this.torsoYaw);
+      const rightZ = Math.sin(this.torsoYaw);
+
+      for (let b = 0; b < boltCount; b++) {
+        const offset = (b - (boltCount - 1) * 0.5) * 0.34;
+        const ang = this.torsoYaw + (b - (boltCount - 1) * 0.5) * 0.04 + (Math.random() - 0.5) * 0.015;
+        const dx = Math.sin(ang);
+        const dz = Math.cos(ang);
+        this.spawnBolt(
+          mx + rightX * offset,
+          my,
+          mz + rightZ * offset,
+          dx,
+          dz,
+          42 * spdMul,
+          dmg,
+          armDmg,
+          kb,
+          pierce,
+          isExplosiveShot && b === 0,
+          explosiveR,
+          isExplosiveShot && b === 0 ? 0xff8c38 : 0x7ae8ff,
+          1.05,
+          1.45,
+          0.72
+        );
+      }
     }
   }
 

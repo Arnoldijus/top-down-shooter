@@ -236,24 +236,16 @@ export class PixelRenderer {
     this.syncVisualUniforms();
   }
 
-  setExpeditionAtmosphere(depth: number, extraFog = 0, tintHex?: number): void {
+  setExpeditionAtmosphere(depth: number, extraFog = 0, _tintHex?: number): void {
+    // Camera is ~27m from player; keep fog far past the playable screen so visuals stay crystal clear
     const d = Math.max(1, Math.min(4, depth));
-    const fogPull = (d - 1) * 4.2 + extraFog * 8.5;
-    const near = Math.max(11, Math.min(26, this.baseFogNear * 0.62 - fogPull * 0.45));
-    const far = Math.max(24, Math.min(50, this.baseFogFar * 0.54 - fogPull));
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = near;
-      this.scene.fog.far = far;
-      if (tintHex !== undefined) {
-        this.scene.fog.color.setHex(tintHex);
-        if (this.scene.background instanceof THREE.Color) {
-          this.scene.background.setHex(tintHex);
-        }
-      }
+      this.scene.fog.near = Math.max(46, this.baseFogNear + 6 - extraFog * 2);
+      this.scene.fog.far = Math.max(96, this.baseFogFar + 14 - extraFog * 4);
     }
-    this.quadMat.uniforms.uVignette.value = Math.min(0.46, this.baseVignette + 0.06 + (d - 1) * 0.035 + extraFog * 0.06);
-    this.playerLanternLight.intensity = 1.55 + (d - 1) * 0.3 + extraFog * 0.35;
-    this.playerLanternLight.distance = Math.max(14, 19.5 - extraFog * 2.5);
+    this.quadMat.uniforms.uVignette.value = Math.min(0.28, this.baseVignette + (d - 1) * 0.01);
+    this.playerLanternLight.intensity = 1.45 + (d - 1) * 0.15;
+    this.playerLanternLight.distance = 22;
   }
 
   setVisualOverrides(overrides: Partial<VisualOverrides>): void {
