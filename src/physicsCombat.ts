@@ -484,17 +484,17 @@ export class PhysicsFx {
     }
   }
 
-  spawnShell(x: number, y: number, z: number, ejectX: number, ejectZ: number): void {
+  spawnShell(x: number, y: number, z: number, ejectX: number, ejectZ: number, speedMul = 1.0): void {
     let slot = this.shells.find((s) => !s.active);
     if (!slot) slot = this.shells.reduce((a, b) => (b.life > a.life ? b : a), this.shells[0]);
     slot.active = true;
     slot.x = x;
     slot.y = y;
     slot.z = z;
-    const spd = 2.6 + Math.random() * 1.3;
-    slot.vx = ejectX * spd + (Math.random() - 0.5) * 0.8;
-    slot.vy = 2.4 + Math.random() * 1.0;
-    slot.vz = ejectZ * spd + (Math.random() - 0.5) * 0.8;
+    const spd = (2.6 + Math.random() * 1.3) * speedMul;
+    slot.vx = ejectX * spd + (Math.random() - 0.5) * 0.8 * speedMul;
+    slot.vy = (2.4 + Math.random() * 1.0) * (0.85 + 0.15 * speedMul);
+    slot.vz = ejectZ * spd + (Math.random() - 0.5) * 0.8 * speedMul;
     slot.rotY = Math.random() * Math.PI * 2;
     slot.life = 0;
     slot.maxLife = 0.85;
@@ -672,6 +672,7 @@ export interface Bullet {
   isFragment: boolean;
   isHeavy: boolean;
   isOvercharged: boolean;
+  isBraced: boolean;
   x: number;
   z: number;
   vx: number;
@@ -743,6 +744,7 @@ export class BallisticSystem {
         isFragment: false,
         isHeavy: false,
         isOvercharged: false,
+        isBraced: false,
         x: 0,
         z: 0,
         vx: 0,
@@ -775,6 +777,7 @@ export class BallisticSystem {
     isFragment?: boolean;
     isHeavy?: boolean;
     isOvercharged?: boolean;
+    isBraced?: boolean;
     x: number;
     z: number;
     dirX: number;
@@ -805,6 +808,7 @@ export class BallisticSystem {
     slot.isFragment = Boolean(opts.isFragment);
     slot.isHeavy = Boolean(opts.isHeavy);
     slot.isOvercharged = Boolean(opts.isOvercharged);
+    slot.isBraced = Boolean(opts.isBraced);
     slot.x = opts.x;
     slot.z = opts.z;
     slot.vx = opts.dirX * opts.speed;
@@ -973,20 +977,36 @@ export class BallisticSystem {
         fx.spawnTracer(prevX, 1.08, prevZ, wallHit.x, 1.08, wallHit.z, b.color, b.scaleW);
 
         if (box.material === 'fuel') {
-          // First shot shoves fuel cistern rolling into the crowd & primes 0.62s fuse; second hit detonates!
-          world.pushFuelBox(box, dirX * (9.5 + b.knockback * 0.6), dirZ * (9.5 + b.knockback * 0.6));
-          const dmgRes = world.damageBox(box, b.isOvercharged || b.isHeavy ? 34 : 17);
-          fx.spawnChips(wallHit.x, 1.0, wallHit.z, wallHit.nx, wallHit.nz, 9, 0xff8c3c, 6.8, 1.05);
-          if (dmgRes.destroyedNow) {
-            cbs.onFuelDetonated(box);
+          if (!box.rolling || box.rollingAge < 0.18) {
+            if (b.isHeavy || b.isOvercharged) {
+              const pushSpd = (13.5 + b.knockback * 0.85) * (box.rolling ? 1.25 : 1.0);
+              world.pushFuelBox(box, dirX * pushSpd, dirZ * pushSpd);
+              world.damageBox(box, Math.min(12, Math.max(0, box.hp - 8)));
+            } else {
+              world.pushFuelBox(box, dirX * (9.5 + b.knockback * 0.6), dirZ * (9.5 + b.knockback * 0.6));
+              world.damageBox(box, Math.min(16, Math.max(0, box.hp - 8)));
+            }
+          } else {
+            // Second shot after 0.18s of rolling detonates immediately!
+            world.pushFuelBox(box, dirX * 8, dirZ * 8);
+            const dmgRes = world.damageBox(box, 999);
+            if (dmgRes.destroyedNow) {
+              cbs.onFuelDetonated(box);
+            }
           }
+          fx.spawnChips(wallHit.x, 1.0, wallHit.z, wallHit.nx, wallHit.nz, 9, 0xff8c3c, 6.8, 1.05);
           b.active = false;
           continue;
         } else if (box.material === 'steel') {
           const dot = dirX * wallHit.nx + dirZ * wallHit.nz;
           const rx = dirX - 2 * dot * wallHit.nx;
           const rz = dirZ - 2 * dot * wallHit.nz;
-          fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 6, 0xded6c8, 6.4, 0.95);
+          if (box.isPorticoColumn) {
+            world.stampPorticoChip(box, wallHit.x, wallHit.z);
+            fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 8, 0xc9c0b2, 6.8, 1.05);
+          } else {
+            fx.spawnChips(wallHit.x, 1.08, wallHit.z, wallHit.nx, wallHit.nz, 6, 0xded6c8, 6.4, 0.95);
+          }
           if (b.bouncesLeft > 0) {
             b.x = wallHit.x + wallHit.nx * 0.08;
             b.z = wallHit.z + wallHit.nz * 0.08;
@@ -1024,7 +1044,9 @@ export class BallisticSystem {
       } else {
         b.x += b.vx * dt;
         b.z += b.vz * dt;
-        if (b.isOvercharged || b.isHeavy) {
+        if (b.isBraced) {
+          fx.spawnTracer(prevX, 1.08, prevZ, b.x, 1.08, b.z, 0xfff8d6, b.scaleW * 1.25, 0.075);
+        } else if (b.isOvercharged || b.isHeavy) {
           fx.spawnTracer(prevX, 1.08, prevZ, b.x, 1.08, b.z, b.color, b.scaleW * 0.9, 0.055);
         }
       }
@@ -1110,6 +1132,8 @@ export class PhysicsPlayer {
   muzzleTimer = 0;
   recoilKick = 0;
   walkPhase = 0;
+  lastMoveSpeed = 0;
+  private stopLean = 0;
 
   upgrades: Partial<Record<UpgradeId, number>> = {};
   workshopMods = new Set<WorkshopModId>();
@@ -1286,6 +1310,8 @@ export class PhysicsPlayer {
     this.fireCooldown = 0;
     this.muzzleTimer = 0;
     this.recoilKick = 0;
+    this.lastMoveSpeed = 0;
+    this.stopLean = 0;
     this.upgrades = {};
     this.workshopMods.clear();
     this.tarFieldMesh.visible = false;
@@ -1392,6 +1418,7 @@ export class PhysicsPlayer {
 
     const prevX = this.x;
     const prevZ = this.z;
+    const prevSpeed = this.lastMoveSpeed;
     const inLen = Math.hypot(moveX, moveZ);
 
     if (this.slideTimer > 0) {
@@ -1425,6 +1452,9 @@ export class PhysicsPlayer {
       }
     }
 
+    const curSpeed = Math.hypot(this.vx, this.vz);
+    this.lastMoveSpeed = curSpeed;
+
     // Brace Stance: holding still for 0.38s locks boots into cobblestones (up to 2.0x caliber & knockback!)
     if (this.slideTimer <= 0 && inLen < 0.05) {
       this.stillTime = Math.min(0.85, this.stillTime + dt);
@@ -1438,6 +1468,13 @@ export class PhysicsPlayer {
       this.brace = Math.max(0, this.brace - 140 * dt);
     }
     this.braceMultiplier = 1.0 + (this.brace / 100) * 1.0; // 1.0x .. 2.0x!
+
+    // Heavy stop lean when planting boots after running
+    if (this.slideTimer <= 0 && inLen < 0.05 && prevSpeed > 2.2) {
+      this.stopLean = Math.min(0.26, this.stopLean + dt * 3.4);
+    } else {
+      this.stopLean *= Math.max(0, 1 - dt * 7.5);
+    }
 
     // Visual Tar Press field ring if unlocked
     const tarR = this.getTarRadius();
@@ -1460,9 +1497,8 @@ export class PhysicsPlayer {
       this.braceRing.scale.setScalar(1.22 - braceFrac * 0.34);
     }
 
-    const speed = Math.hypot(this.vx, this.vz);
     const isSliding = this.slideTimer > 0;
-    const swing = !isSliding && speed > 0.2 ? Math.sin(this.walkPhase) * 0.56 : 0;
+    const swing = !isSliding && curSpeed > 0.2 ? Math.sin(this.walkPhase) * 0.56 : 0;
     this.leftLeg.rotation.x = isSliding ? -0.9 : swing;
     this.rightLeg.rotation.x = isSliding ? 0.65 : -swing;
 
@@ -1471,7 +1507,8 @@ export class PhysicsPlayer {
     this.torso.position.y = isSliding ? 0.48 : 0.76;
     this.pelvis.rotation.y = this.legYaw;
     this.torso.rotation.y = this.yaw - this.recoilKick * 0.14;
-    this.torso.rotation.x = isSliding ? -0.22 : -this.recoilKick * 0.07;
+    const bracePitch = !isSliding && this.braceMultiplier >= 1.75 ? 0.12 : 0;
+    this.torso.rotation.x = isSliding ? -0.22 : Math.max(this.stopLean, bracePitch) - this.recoilKick * 0.07;
     this.gunPivot.position.z = 0.2 - this.recoilKick * 0.16;
 
     this.muzzleFlash.visible = this.muzzleTimer > 0;

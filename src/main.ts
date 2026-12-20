@@ -118,7 +118,7 @@ interface XpShard {
   magnet: boolean;
   phase: number;
 }
-const MAX_XP = 180;
+const MAX_XP = 260;
 const xpMesh = new THREE.InstancedMesh(
   new THREE.OctahedronGeometry(0.18, 0),
   new THREE.MeshBasicMaterial({ color: 0xf2cf72 }),
@@ -147,6 +147,17 @@ function clearXp(): void {
 }
 
 function spawnXp(x: number, z: number, amount: number): void {
+  // Merge into a nearby un-magnetized shard so massive 1000+ kills never overflow MAX_XP
+  for (let i = 0; i < xpShards.length; i++) {
+    const s = xpShards[i];
+    if (!s.active || s.magnet) continue;
+    const dx = s.x - x;
+    const dz = s.z - z;
+    if (dx * dx + dz * dz < 5.76) {
+      s.xp += amount;
+      return;
+    }
+  }
   const slot = xpShards.find((s) => !s.active) ?? xpShards[Math.floor(Math.random() * xpShards.length)];
   const a = Math.random() * Math.PI * 2;
   const spd = 1.6 + Math.random() * 1.6;
@@ -291,6 +302,7 @@ uiRoot.appendChild(modalOverlay);
 let state: RunState = 'MENU';
 let runTime = 0;
 let kills = 0;
+let swarmKillCount = 0;
 let dataEarnedRun = 0;
 let level = 1;
 let xp = 0;
@@ -310,6 +322,28 @@ let modalKeyHandlers: Array<() => void> = [];
 
 let camFocusX = 0;
 let camFocusZ = 0;
+let camKickX = 0;
+let camKickZ = 0;
+let camKickVx = 0;
+let camKickVz = 0;
+let camDropY = 0;
+let camDropVy = 0;
+
+function addCameraKick(dirX: number, dirZ: number, impulse: number, drop = 0): void {
+  const len = Math.hypot(dirX, dirZ);
+  if (len > 0.001) {
+    camKickVx += (dirX / len) * impulse;
+    camKickVz += (dirZ / len) * impulse;
+  }
+  camDropVy -= drop;
+  const maxV = 22;
+  const vLen = Math.hypot(camKickVx, camKickVz);
+  if (vLen > maxV) {
+    camKickVx = (camKickVx / vLen) * maxV;
+    camKickVz = (camKickVz / vLen) * maxV;
+  }
+  camDropVy = Math.max(-12, Math.min(12, camDropVy));
+}
 
 function showBanner(text: string, sec = 2.2): void {
   bannerEl.textContent = text;
@@ -659,9 +693,10 @@ function handleFuelDetonation(box: WorldBox): void {
   fx.spawnShockRing(bx, bz, rad, 0xff7838, 0.36);
   fx.spawnChips(bx, 1.1, bz, 0, 1, 30, 0xff9842, 11.5, 1.45);
   fx.triggerFlash(bx, 1.8, bz, 0xff8c38, 11.0, 0.12);
-  hitstopTimer = Math.max(hitstopTimer, 0.028);
 
-  enemies.applyExplosion(bx, bz, rad, 26, 175, fx, enemyCbs, player, 7.5);
+  const blastKills = enemies.applyExplosion(bx, bz, rad, 26, 175, fx, enemyCbs, player, 7.5);
+  addCameraKick(bx - player.x, bz - player.z, 11.5, 4.2);
+  hitstopTimer = Math.max(hitstopTimer, blastKills >= 3 ? 0.04 : 0.03);
 
   const chained = world.damageFuelInRadius(bx, bz, rad + 1.2);
   for (const nb of chained) {
@@ -723,7 +758,7 @@ function stepAutoSkills(dt: number): void {
         const dx = cluster.x - player.x;
         const dz = cluster.z - player.z;
         const l = Math.hypot(dx, dz) || 1;
-        enemies.applyRailLine(
+        const railHits = enemies.applyRailLine(
           player.x,
           player.z,
           dx / l,
@@ -735,6 +770,10 @@ function stepAutoSkills(dt: number): void {
           fx,
           enemyCbs
         );
+        if (railHits >= 10) {
+          hitstopTimer = Math.max(hitstopTimer, 0.04);
+          addCameraKick(-dx / l, -dz / l, 7.5, 2.4);
+        }
       } else {
         player.railTimer = 0.45;
       }
@@ -762,7 +801,7 @@ function stepAutoSkills(dt: number): void {
 function fireWeapon(): void {
   const form = player.weaponForm;
   const braceMul = player.braceMultiplier; // 1.0x .. 2.0x when braced!
-  const isBracedFull = braceMul >= 1.8;
+  const isBracedFull = braceMul >= 1.75;
   const isOvercharged = player.overchargeTimer > 0;
   const rateMul = 1 + player.getRank('pierce') * 0.10 + (isOvercharged ? 0.18 : 0);
   const isHeavyMod = player.hasWorkshop('heavy_caliber');
@@ -802,9 +841,13 @@ function fireWeapon(): void {
   // Physical Shooting Recoil: firing forward slows advance; firing backward boosts retreat!
   player.applyWeaponRecoil(fwdX, fwdZ, baseRecoil);
 
+  // Subtle directional camera recoil opposite to fire direction (stronger for rifle & braced shots)
+  const camImp = (form === 'rifle' ? 2.3 : form === 'pistol' ? 1.05 : 0.55) * (isBracedFull ? 1.35 : 1.0) * (isHeavyMod ? 1.25 : 1.0);
+  addCameraKick(-fwdX, -fwdZ, camImp, isBracedFull && form === 'rifle' ? 0.65 : 0.18);
+
   const muzzle = player.getMuzzleWorld();
   const ej = player.getEjectWorld();
-  fx.spawnShell(ej.x, ej.y, ej.z, ej.ejectX, ej.ejectZ);
+  fx.spawnShell(ej.x, ej.y, ej.z, ej.ejectX, ej.ejectZ, isBracedFull ? 1.55 : 1.0);
   fx.triggerFlash(
     muzzle.x,
     muzzle.y,
@@ -815,7 +858,7 @@ function fireWeapon(): void {
   );
 
   const speed = baseSpeed * (1 + player.metaVelocityRank * 0.10 + (braceMul - 1) * 0.25);
-  const kb = baseKb * braceMul; // Up to 2.0x knockback when braced!
+  const kb = baseKb * braceMul * (isBracedFull ? 1.18 : 1.0); // Extra punch when braced!
   const pierce = Math.round(basePierce * braceMul) + player.getRank('pierce');
   const bounces = form === 'uzi' ? 2 : 1;
 
@@ -830,6 +873,7 @@ function fireWeapon(): void {
       ballistics.spawnBullet({
         isHeavy: isHeavyMod || form === 'rifle' || isBracedFull,
         isOvercharged,
+        isBraced: isBracedFull,
         x: muzzle.x,
         z: muzzle.z,
         dirX: Math.sin(a),
@@ -849,6 +893,7 @@ function fireWeapon(): void {
     ballistics.spawnBullet({
       isHeavy: isHeavyMod || form === 'rifle' || isBracedFull,
       isOvercharged,
+      isBraced: isBracedFull,
       x: muzzle.x,
       z: muzzle.z,
       dirX: Math.sin(a),
@@ -895,8 +940,9 @@ function triggerHydraulicCraterBlast(): void {
   fx.spawnChips(bx, 0.8, bz, fwdX, fwdZ, 22, 0xd8cfc2, 10.5, 1.25);
   fx.triggerFlash(bx, 1.2, bz, 0xffe28a, 8.5, 0.09);
 
+  addCameraKick(-fwdX, -fwdZ, 8.5 * powerMul, 3.2 * powerMul);
   const hits = enemies.applyKineticBlast(player, fx, enemyCbs, powerMul);
-  if (hits >= 5) hitstopTimer = Math.max(hitstopTimer, 0.025);
+  if (hits >= 12) hitstopTimer = Math.max(hitstopTimer, 0.038);
 }
 
 // ============================================================================
@@ -908,14 +954,20 @@ const enemyCbs: EnemyCallbacks = {
     player.hp = Math.max(0, player.hp - dmg);
     dmgFlash = Math.min(0.9, dmgFlash + 0.55);
     fx.spawnChips(player.x, 1.0, player.z, -dirX, -dirZ, 6, 0xb8242a, 5.2, 0.9);
+    addCameraKick(dirX, dirZ, 4.2, 1.4);
     if (player.hp <= 0) finishRun(false);
   },
   onEnemyKilled: (enemy) => {
     kills++;
     const dataAmt = enemy.kind === 'boss' ? 160 : enemy.kind === 'ram' ? 6 : enemy.kind === 'shield' ? 3 : 1;
     dataEarnedRun += dataAmt;
-    if (enemy.kind !== 'swarm' || kills % 2 === 0) {
-      const xpAmt = enemy.kind === 'boss' ? 180 : enemy.kind === 'ram' ? 38 : enemy.kind === 'shield' ? 20 : 11;
+    if (enemy.kind === 'swarm') {
+      swarmKillCount++;
+      if (swarmKillCount % 4 === 0) {
+        spawnXp(enemy.x, enemy.z, 22);
+      }
+    } else {
+      const xpAmt = enemy.kind === 'boss' ? 180 : enemy.kind === 'ram' ? 38 : 20;
       spawnXp(enemy.x, enemy.z, xpAmt);
     }
     if (enemy.kind === 'boss') {
@@ -924,7 +976,11 @@ const enemyCbs: EnemyCallbacks = {
       finishRun(true);
     }
   },
-  onBossBanner: (text) => showBanner(text, 2.8)
+  onBossBanner: (text) => showBanner(text, 2.8),
+  onHeavyImpact: (strength, dirX, dirZ, hitstopSec) => {
+    addCameraKick(dirX, dirZ, strength * 7.5, strength * 2.6);
+    if (hitstopSec > 0) hitstopTimer = Math.max(hitstopTimer, hitstopSec);
+  }
 };
 
 function startNewRun(): void {
@@ -939,6 +995,7 @@ function startNewRun(): void {
 
   runTime = 0;
   kills = 0;
+  swarmKillCount = 0;
   dataEarnedRun = 0;
   level = 1;
   xp = 0;
@@ -955,6 +1012,12 @@ function startNewRun(): void {
   dmgFlash = 0;
   camFocusX = 0;
   camFocusZ = 0;
+  camKickX = 0;
+  camKickZ = 0;
+  camKickVx = 0;
+  camKickVz = 0;
+  camDropY = 0;
+  camDropVy = 0;
 
   modalOverlay.style.display = 'none';
   state = 'PLAYING';
@@ -1015,15 +1078,15 @@ function stepHordeDirector(dt: number): void {
       surpriseTimer = Math.max(52, 74 - runTime / 45);
       const kindIdx = surpriseCount++ % 3;
       if (kindIdx === 0) {
-        const count = Math.min(220, 110 + Math.floor(runTime * 0.25));
+        const count = Math.min(420, 260 + Math.floor(runTime * 0.35));
         enemies.spawnAvalanche(player.x, player.z, Math.random() * Math.PI * 2, count, diff, world);
         showBanner(`LAVINA · +${count}`, 2.6);
       } else if (kindIdx === 1) {
-        const ringCount = Math.min(22, 12 + Math.floor(runTime / 85));
+        const ringCount = Math.min(28, 14 + Math.floor(runTime / 75));
         enemies.spawnShieldRing(player.x, player.z, ringCount, 22, diff, world);
         showBanner('SKYDŲ APSUPTIS', 2.6);
       } else {
-        const ramCount = Math.min(6, 3 + Math.floor(runTime / 150));
+        const ramCount = Math.min(8, 3 + Math.floor(runTime / 120));
         const baseA = Math.random() * Math.PI * 2;
         for (let r = 0; r < ramCount; r++) {
           const a = baseA + (r - (ramCount - 1) * 0.5) * 0.22;
@@ -1031,36 +1094,37 @@ function stepHordeDirector(dt: number): void {
           const rz = player.z + Math.cos(a) * 27;
           if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
         }
-        enemies.spawnAvalanche(player.x, player.z, baseA, 65, diff, world);
+        enemies.spawnAvalanche(player.x, player.z, baseA, 140, diff, world);
         showBanner('TARANŲ ŠTURMAS', 2.6);
       }
     }
   }
 
   const living = enemies.getLivingCount();
-  const targetMax = climaxBossSpawned ? 95 : Math.min(680, 55 + Math.floor(runTime * 1.1));
+  const tMin = runTime / 60;
+  const targetMax = climaxBossSpawned ? 180 : Math.min(1850, Math.round(90 + runTime * 2.2 + tMin * tMin * 14));
 
   swarmTimer -= dt;
   if (swarmTimer <= 0 && living < targetMax) {
-    const batch = climaxBossSpawned ? 9 : runTime < 45 ? 16 : runTime < 150 ? 28 : 40;
+    const batch = climaxBossSpawned ? 14 : runTime < 45 ? 24 : runTime < 150 ? 48 : runTime < 300 ? 78 : 110;
     const baseAng = Math.random() * Math.PI * 2;
     const dist = climaxBossSpawned ? 21 : 28 + Math.random() * 6;
     const cx = (climaxBossSpawned ? world.arenaCenterX : player.x) + Math.sin(baseAng) * dist;
     const cz = (climaxBossSpawned ? world.arenaCenterZ : player.z) + Math.cos(baseAng) * dist;
 
     for (let k = 0; k < batch; k++) {
-      const sx = cx + (Math.random() - 0.5) * 11;
-      const sz = cz + (Math.random() - 0.5) * 11;
+      const sx = cx + (Math.random() - 0.5) * 14;
+      const sz = cz + (Math.random() - 0.5) * 14;
       if (world.isPointBlocked(sx, sz, 0.45)) continue;
       enemies.spawn('swarm', sx, sz, diff);
     }
-    swarmTimer = climaxBossSpawned ? 3.2 : Math.max(0.9, 2.1 - runTime / 450);
+    swarmTimer = climaxBossSpawned ? 2.6 : Math.max(0.55, 1.8 - runTime / 420);
   }
 
   if (!climaxBossSpawned) {
     phalanxTimer -= dt;
-    if (phalanxTimer <= 0 && living < targetMax + 30) {
-      const phCount = runTime < 180 ? 5 : runTime < 360 ? 7 : 9;
+    if (phalanxTimer <= 0 && living < targetMax + 40) {
+      const phCount = runTime < 180 ? 5 : runTime < 360 ? 8 : 10;
       const ang = Math.random() * Math.PI * 2;
       const dist = 29;
       enemies.spawnShieldPhalanx(
@@ -1072,16 +1136,16 @@ function stepHordeDirector(dt: number): void {
         diff,
         world
       );
-      phalanxTimer = Math.max(6.5, 12.5 - runTime / 90);
+      phalanxTimer = Math.max(6.0, 12.0 - runTime / 90);
     }
 
     ramTimer -= dt;
-    if (ramTimer <= 0 && living < targetMax + 15) {
+    if (ramTimer <= 0 && living < targetMax + 20) {
       const ang = Math.random() * Math.PI * 2;
       const rx = player.x + Math.sin(ang) * 29;
       const rz = player.z + Math.cos(ang) * 29;
       if (!world.isPointBlocked(rx, rz, 0.9)) enemies.spawn('ram', rx, rz, diff);
-      ramTimer = Math.max(8.5, 16.0 - runTime / 75);
+      ramTimer = Math.max(8.0, 15.0 - runTime / 75);
     }
   }
 }
@@ -1356,7 +1420,7 @@ function updateHud(): void {
 }
 
 // ============================================================================
-// MAIN LOOP (120 FPS LOCKED, ZERO SCREEN SHAKE)
+// MAIN LOOP (120 FPS LOCKED, DIRECTIONAL SPRING CAMERA + 0.14X HITSTOP)
 // ============================================================================
 let lastTime = performance.now();
 renderMetaMenu('ROTUŠĖS AIKŠTĖ // KINETINĖ SPŪSTIS', `DUOMENYS: ${meta.dataPoints} · PERGALĖS: ${meta.victories}`);
@@ -1383,61 +1447,74 @@ function tick(now: number): void {
     fx.spawnChips(mx, 1.0, mz, 0, 1, 24, 0xffaa5c, 10.5, 1.35);
     fx.triggerFlash(mx, 1.5, mz, 0xff9842, 9.5, 0.1);
     enemies.applyExplosion(mx, mz, rad, 24, dmg, fx, enemyCbs, player, 6.8);
+    addCameraKick(mx - player.x, mz - player.z, 8.2, 3.0);
     const chained = world.damageFuelInRadius(mx, mz, rad);
     for (const nb of chained) handleFuelDetonation(nb);
   };
 
   if (state === 'PLAYING') {
+    let simDt = dt;
     if (hitstopTimer > 0) {
       hitstopTimer = Math.max(0, hitstopTimer - dt);
-    } else {
-      runTime += dt;
-      updateAimWorld();
-      const mv = getMoveInput();
-
-      player.update(dt, mv.moveX, mv.moveZ, aimWorld.x, aimWorld.z, world);
-      if ((leftMouseDown || player.autoFire) && player.fireCooldown <= 0) {
-        fireWeapon();
-      }
-
-      // Passive Tverkmė buildup when surrounded closely by horde pressure!
-      const closePressure = enemies.countNearbyLiving(player.x, player.z, 6.5);
-      if (closePressure > 0) {
-        player.tverkme = Math.min(100, player.tverkme + Math.min(28, closePressure * 1.4) * dt);
-      }
-
-      world.update(dt, player.x, player.z, {
-        onFuelDetonate: (box) => handleFuelDetonation(box),
-        onLampZap: (lx, lz, rad) => {
-          fx.spawnChips(lx, 0.4, lz, 0, 1, 5, 0x8ae2ff, 6.0, 0.8);
-          fx.spawnShockRing(lx, lz, rad, 0x8ae2ff, 0.18);
-          enemies.applyExplosion(lx, lz, rad, 5, 22, fx, enemyCbs, player, 0);
-        }
-      });
-
-      stepHordeDirector(dt);
-      stepAutoSkills(dt);
-
-      ballistics.update(dt, player, world, fx, {
-        queryEnemyCandidates: (minX, maxX, minZ, maxZ, out) =>
-          enemies.queryCandidates(minX, maxX, minZ, maxZ, out),
-        onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) =>
-          enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs),
-        onBoxShattered: (box, _dx, _dz) => {
-          world.stampDecal(box.x, box.z, 1.4, 1.4, Math.random() * 3.14, 0x5c5852, 0.02);
-        },
-        onFuelDetonated: (box) => handleFuelDetonation(box)
-      });
-
-      enemies.update(dt, player, world, fx, enemyCbs);
-      updateXp(dt);
-      fx.update(dt, world, onMortarLand);
+      simDt = dt * 0.14;
     }
+
+    runTime += simDt;
+    updateAimWorld();
+    const mv = getMoveInput();
+
+    player.update(simDt, mv.moveX, mv.moveZ, aimWorld.x, aimWorld.z, world);
+    if ((leftMouseDown || player.autoFire) && player.fireCooldown <= 0) {
+      fireWeapon();
+    }
+
+    // Passive Tverkmė buildup when surrounded closely by horde pressure!
+    const closePressure = enemies.countNearbyLiving(player.x, player.z, 6.5);
+    if (closePressure > 0) {
+      player.tverkme = Math.min(100, player.tverkme + Math.min(28, closePressure * 1.4) * simDt);
+    }
+
+    world.update(simDt, player.x, player.z, {
+      onFuelDetonate: (box) => handleFuelDetonation(box),
+      onLampZap: (lx, lz, rad) => {
+        fx.spawnChips(lx, 0.4, lz, 0, 1, 5, 0x8ae2ff, 6.0, 0.8);
+        fx.spawnShockRing(lx, lz, rad, 0x8ae2ff, 0.18);
+        enemies.applyExplosion(lx, lz, rad, 5, 22, fx, enemyCbs, player, 0);
+      },
+      onPropHit: handlePropBroken
+    });
+
+    stepHordeDirector(simDt);
+    stepAutoSkills(simDt);
+
+    ballistics.update(simDt, player, world, fx, {
+      queryEnemyCandidates: (minX, maxX, minZ, maxZ, out) =>
+        enemies.queryCandidates(minX, maxX, minZ, maxZ, out),
+      onBulletHitEnemy: (enemyId, bullet, hx, hz, dx, dz) =>
+        enemies.handleBulletHit(enemyId, bullet, hx, hz, dx, dz, player, fx, enemyCbs),
+      onBoxShattered: (box, _dx, _dz) => {
+        world.stampDecal(box.x, box.z, 1.4, 1.4, Math.random() * 3.14, 0x5c5852, 0.02);
+      },
+      onFuelDetonated: (box) => handleFuelDetonation(box)
+    });
+
+    enemies.update(simDt, player, world, fx, enemyCbs);
+    updateXp(simDt);
+    fx.update(simDt, world, onMortarLand);
   } else if (state !== 'PAUSED') {
     fx.update(dt, world);
   }
 
-  // 100% Rock-Steady Smooth Camera (ZERO screen shake!)
+  // Smooth Follow + Directional Harmonic Spring Kick Camera (stiffness=150, damping=18)
+  const stiffness = 150;
+  const damping = 18;
+  camKickVx += (-stiffness * camKickX - damping * camKickVx) * dt;
+  camKickVz += (-stiffness * camKickZ - damping * camKickVz) * dt;
+  camDropVy += (-stiffness * camDropY - damping * camDropVy) * dt;
+  camKickX += camKickVx * dt;
+  camKickZ += camKickVz * dt;
+  camDropY += camDropVy * dt;
+
   const aimDx = aimWorld.x - player.x;
   const aimDz = aimWorld.z - player.z;
   const aimDist = Math.hypot(aimDx, aimDz);
@@ -1449,8 +1526,12 @@ function tick(now: number): void {
   camFocusX += (desiredX - camFocusX) * alpha;
   camFocusZ += (desiredZ - camFocusZ) * alpha;
 
-  camera.position.set(camFocusX + CAM_OFF_X, CAM_OFF_Y, camFocusZ + CAM_OFF_Z);
-  camera.lookAt(camFocusX, 0.85, camFocusZ);
+  camera.position.set(
+    camFocusX + CAM_OFF_X + camKickX,
+    CAM_OFF_Y + camDropY,
+    camFocusZ + CAM_OFF_Z + camKickZ
+  );
+  camera.lookAt(camFocusX + camKickX * 0.55, 0.85 + camDropY * 0.25, camFocusZ + camKickZ * 0.55);
 
   const texel = 76 / 1024;
   const sx = Math.round(camFocusX / texel) * texel;

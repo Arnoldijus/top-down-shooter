@@ -24,7 +24,10 @@ export interface WorldBox {
   vz: number;
   fuseTimer: number; // > 0 when primed to explode
   rolling: boolean;
+  rollingAge: number;
   isBossMonolith: boolean;
+  monolithTrailTimer: number;
+  isPorticoColumn: boolean;
   mesh: THREE.Mesh;
 }
 
@@ -428,7 +431,10 @@ export class PhysicsWorld {
       vz,
       fuseTimer: 0,
       rolling: false,
+      rollingAge: 0,
       isBossMonolith,
+      monolithTrailTimer: 0,
+      isPorticoColumn: false,
       mesh
     };
     this.tempBoxes.push(box);
@@ -450,10 +456,51 @@ export class PhysicsWorld {
    */
   pushFuelBox(box: WorldBox, impVx: number, impVz: number): void {
     if (box.destroyed || box.material !== 'fuel') return;
+    if (!box.rolling) box.rollingAge = 0;
     box.vx += impVx;
     box.vz += impVz;
     box.rolling = true;
     if (box.fuseTimer <= 0) box.fuseTimer = 0.62;
+  }
+
+  /**
+   * Fast-moving bodies (charging rams, sliding corpses) can knock fuel cisterns rolling and prime their fuse.
+   */
+  pushDynamicFuelFromBody(x: number, z: number, radius: number, vx: number, vz: number, mass: number): boolean {
+    const bSpd = Math.hypot(vx, vz);
+    if (bSpd <= 3.5) return false;
+    let hit = false;
+    for (let i = 0; i < this.dynamicFuelBoxes.length; i++) {
+      const b = this.dynamicFuelBoxes[i];
+      if (b.destroyed) continue;
+      const minD = radius + Math.max(b.halfW, b.halfD) + 0.18;
+      const dx = b.x - x;
+      const dz = b.z - z;
+      if (dx * dx + dz * dz < minD * minD) {
+        const scale = Math.min(1.4, 0.38 + mass * 0.22);
+        this.pushFuelBox(b, vx * scale, vz * scale);
+        hit = true;
+      }
+    }
+    return hit;
+  }
+
+  /**
+   * Stamps light cream plaster debris around a Town Hall portico column hit by gunfire or slammed bodies.
+   */
+  stampPorticoChip(box: WorldBox, hitX: number, hitZ: number): void {
+    if (!box.isPorticoColumn) return;
+    for (let k = 0; k < 3; k++) {
+      this.stampDecal(
+        hitX + (Math.random() - 0.5) * 1.1,
+        hitZ + (Math.random() - 0.5) * 1.1,
+        0.18 + Math.random() * 0.2,
+        0.14 + Math.random() * 0.18,
+        Math.random() * Math.PI,
+        0xc9c0b2,
+        0.029
+      );
+    }
   }
 
   update(
@@ -463,6 +510,7 @@ export class PhysicsWorld {
     cbs?: {
       onFuelDetonate?: (box: WorldBox) => void;
       onLampZap?: (x: number, z: number, radius: number) => void;
+      onPropHit?: (prop: WorldProp) => void;
     }
   ): void {
     const cx = Math.floor((playerX + CHUNK_SIZE * 0.5) / CHUNK_SIZE);
@@ -508,6 +556,7 @@ export class PhysicsWorld {
         continue;
       }
       if (!b.rolling && b.fuseTimer <= 0) continue;
+      if (b.rolling) b.rollingAge += dt;
 
       const spd = Math.hypot(b.vx, b.vz);
       if (spd > 0.25) {
@@ -528,6 +577,8 @@ export class PhysicsWorld {
           b.mesh.position.z += dz;
           b.mesh.rotation.x += dz * 0.9;
           b.mesh.rotation.z -= dx * 0.9;
+          // Heavy rolling cistern flattens benches & topples lamps before detonating
+          this.damagePropsInArea(b.x, b.z, 1.4, b.vx, b.vz, cbs?.onPropHit);
         }
         const drag = Math.max(0, 1 - dt * 2.2);
         b.vx *= drag;
@@ -547,12 +598,46 @@ export class PhysicsWorld {
     }
 
     // Update Boss Phase-2 Bulldozed Moving Monoliths!
+    let mA: WorldBox | null = null;
+    let mB: WorldBox | null = null;
     for (let i = 0; i < this.tempBoxes.length; i++) {
       const b = this.tempBoxes[i];
       if (b.destroyed || !b.isBossMonolith) continue;
-      b.x += b.vx * dt;
-      b.z += b.vz * dt;
-      b.mesh.position.set(b.x, b.height * 0.5, b.z);
+      if (!mA) mA = b;
+      else if (!mB) {
+        mB = b;
+        break;
+      }
+    }
+    if (mA && mB) {
+      const dx = mB.x - mA.x;
+      const dz = mB.z - mA.z;
+      const approaching = (mB.vx - mA.vx) * dx + (mB.vz - mA.vz) * dz < 0;
+      if (approaching) {
+        const dist = Math.hypot(dx, dz);
+        const ext = Math.abs(dx) >= Math.abs(dz) ? mA.halfW + mB.halfW : mA.halfD + mB.halfD;
+        if (dist - ext <= 2.6) {
+          mA.vx = 0;
+          mA.vz = 0;
+          mB.vx = 0;
+          mB.vz = 0;
+        }
+      }
+    }
+    for (let i = 0; i < this.tempBoxes.length; i++) {
+      const b = this.tempBoxes[i];
+      if (b.destroyed || !b.isBossMonolith) continue;
+      const mSpd = Math.hypot(b.vx, b.vz);
+      if (mSpd > 0.05) {
+        b.x += b.vx * dt;
+        b.z += b.vz * dt;
+        b.mesh.position.set(b.x, b.height * 0.5, b.z);
+        b.monolithTrailTimer += dt;
+        if (b.monolithTrailTimer >= 0.18) {
+          b.monolithTrailTimer = 0;
+          this.stampDecal(b.x, b.z, b.halfW * 1.9, b.halfD * 1.9, 0, 0x222428, 0.019);
+        }
+      }
     }
 
     // Update Fallen Electrified Streetlamps
@@ -755,7 +840,10 @@ export class PhysicsWorld {
         vz: 0,
         fuseTimer: 0,
         rolling: false,
+        rollingAge: 0,
         isBossMonolith: false,
+        monolithTrailTimer: 0,
+        isPorticoColumn: true,
         mesh: colMesh
       });
     }
@@ -917,7 +1005,10 @@ export class PhysicsWorld {
       vz: 0,
       fuseTimer: 0,
       rolling: false,
+      rollingAge: 0,
       isBossMonolith: false,
+      monolithTrailTimer: 0,
+      isPorticoColumn: false,
       mesh
     });
   }
