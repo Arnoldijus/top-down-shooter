@@ -1,4 +1,3 @@
-# physicsCombat.ts — Pilnas Kodas su Shield, Armor ir Subalansuota Galia
 
 import * as THREE from 'three';import { PhysicsWorld, WorldBox } from './physicsWorld';
 export type WeaponForm = 'pistol' | 'uzi' | 'rifle';export type UpgradeId =
@@ -203,7 +202,8 @@ function wrapAngle(a: number): number {
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
-// ============================================================================// 120 FPS FX POOL// ============================================================================interface TracerSeg {
+// ============================================================================// 120 FPS FX POOL// ============================================================================
+interface TracerSeg {
   active: boolean;
   x: number;
   y: number;
@@ -662,7 +662,8 @@ export class PhysicsFx {
     }
   }
 }
-// ============================================================================// SPATIAL-GRID 2D BALLISTICS (PUSHABLE FUEL CISTERNS + WEIGHTY IMPACT)// ============================================================================export interface Bullet {
+// ============================================================================// SPATIAL-GRID 2D BALLISTICS (PUSHABLE FUEL CISTERNS + WEIGHTY IMPACT)// ============================================================================
+export interface Bullet {
   active: boolean;
   isFragment: boolean;
   isHeavy: boolean;
@@ -891,7 +892,7 @@ export class BallisticSystem {
       let nextZ = b.z + dirZ * stepDist;
 
       // 1. Check World Obstacle & Fuel Cistern Raycast
-      const wallHit = world.raycastBoxes(b.x, b.z, dirX, dirZ, stepDist, b.ignoreBoxId);
+      const wallHit = world.raycastSegment(b.x, b.z, dirX, dirZ, stepDist, b.ignoreBoxId);
       if (wallHit) {
         const box = wallHit.box;
         if (box.material === 'fuel') {
@@ -1020,7 +1021,8 @@ export class BallisticSystem {
     this.prevBullets = activeCount;
   }
 }
-// ============================================================================// PHYSICS PLAYER (GRADUAL POWER CURVE + KINETIC SHIELD + STEEL ARMOR)// ============================================================================export class PhysicsPlayer {
+// ============================================================================// PHYSICS PLAYER (GRADUAL POWER CURVE + KINETIC SHIELD + STEEL ARMOR)// ============================================================================
+export class PhysicsPlayer {
   readonly root = new THREE.Group();
   private readonly torsoMesh: THREE.Mesh;
   private readonly weaponMesh: THREE.Mesh;

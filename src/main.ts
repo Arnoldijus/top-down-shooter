@@ -1,4 +1,3 @@
-# main.ts — Pilnas Kodas su Shield/Armor HUD ir Progresijos Kreive
 
 import * as THREE from 'three';import {
   BallisticSystem,
@@ -24,7 +23,8 @@ document.body.style.margin = '0';
 document.body.style.overflow = 'hidden';
 document.body.style.background = '#202226';
 document.body.style.userSelect = 'none';
-// ============================================================================// 120 FPS CHROMEBOOK-SAFE RENDERER (ZERO SCREEN SHAKE, WARM VILNIUS LIGHT)// ============================================================================const renderer = new THREE.WebGLRenderer({
+// ============================================================================// 120 FPS CHROMEBOOK-SAFE RENDERER (ZERO SCREEN SHAKE, WARM VILNIUS LIGHT)// ============================================================================
+const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
   alpha: false,
@@ -66,7 +66,8 @@ scene.add(dirLight);
 scene.add(dirLight.target);
 const playerLight = new THREE.PointLight(0xffd79e, 1.35, 24, 1.5);
 scene.add(playerLight);
-// ============================================================================// CORE SYSTEMS// ============================================================================let meta: MetaSaveData = loadMetaSave();let worldSeed = Math.floor(Math.random() * 900000) + 10000;
+// ============================================================================// CORE SYSTEMS// ============================================================================
+let meta: MetaSaveData = loadMetaSave();let worldSeed = Math.floor(Math.random() * 900000) + 10000;
 const world = new PhysicsWorld(worldSeed, 0, meta.extraFuelMod);
 scene.add(world.group);
 const fx = new PhysicsFx();
@@ -77,7 +78,8 @@ const player = new PhysicsPlayer();
 scene.add(player.root);
 const enemies = new HordeEnemyManager();
 scene.add(enemies.group);
-// XP Shards (1 InstancedMesh draw call)interface XpShard {
+// XP Shards (1 InstancedMesh draw call)
+interface XpShard {
   active: boolean;
   x: number;
   z: number;
@@ -126,7 +128,8 @@ function spawnXp(x: number, z: number, amount: number): void {
   slot.magnet = false;
   slot.phase = Math.random() * 6.28;
 }
-// ============================================================================// MINIMAL-TEXT HUD (WITH KINETIC SHIELD & STEEL ARMOR BARS)// ============================================================================const uiRoot = document.createElement('div');
+// ============================================================================// MINIMAL-TEXT HUD (WITH KINETIC SHIELD & STEEL ARMOR BARS)// ============================================================================
+const uiRoot = document.createElement('div');
 uiRoot.style.cssText =
   'position:fixed;inset:0;pointer-events:none;z-index:30;font-family:monospace;color:#dce4ec;';
 document.body.appendChild(uiRoot);
@@ -214,7 +217,9 @@ modalBox.style.cssText =
   'box-shadow:0 20px 55px rgba(0,0,0,0.72);text-align:center;';
 modalOverlay.appendChild(modalBox);
 uiRoot.appendChild(modalOverlay);
-// ============================================================================// RUN STATE & INPUTS// ============================================================================let state: RunState = 'MENU';let runTime = 0;let kills = 0;let dataEarnedRun = 0;let level = 1;let xp = 0;let xpNext = 95; // Slightly higher initial XP threshold for paced early gamelet weaponEvolved = false;let climaxBossSpawned = false;let workshopsUsed = 0;
+// ============================================================================// RUN STATE & INPUTS// ============================================================================
+let state: RunState = 'MENU';let runTime = 0;let kills = 0;let dataEarnedRun = 0;let level = 1;let xp = 0;let xpNext = 95; // Slightly higher initial XP threshold for paced early game
+let weaponEvolved = false;let climaxBossSpawned = false;let workshopsUsed = 0;
 let swarmTimer = 0.6;let phalanxTimer = 55.0;let ramTimer = 135.0;let avalancheTimer = 95.0;
 let hitstopTimer = 0;let bannerTimer = 0;let dmgFlash = 0;let shieldFlash = 0;let modalKeyHandlers: Array<() => void> = [];let activePoi: WorldPoi | null = null;
 let camFocusX = 0;let camFocusZ = 0;let camKickX = 0;let camKickZ = 0;let camKickVx = 0;let camKickVz = 0;let camDropY = 0;let camDropVy = 0;
@@ -239,7 +244,8 @@ function showBanner(text: string, sec = 2.2): void {
   bannerEl.style.opacity = '1';
   bannerTimer = sec;
 }
-// ============================================================================// META SHOP + VISUAL SVG UPGRADE MODALS// ============================================================================function renderMetaMenu(titleText: string, statLine: string, isVictory = false): void {
+// ============================================================================// META SHOP + VISUAL SVG UPGRADE MODALS// ============================================================================
+function renderMetaMenu(titleText: string, statLine: string, isVictory = false): void {
   modalOverlay.style.display = 'flex';
   modalBox.innerHTML = '';
   modalKeyHandlers = [];
@@ -541,7 +547,8 @@ function openWorkshopModal(poi: WorldPoi): void {
 
   modalBox.append(title, grid);
 }
-// ============================================================================// COMBAT & ENEMY CALLBACKS// ============================================================================const enemyCallbacks: EnemyCallbacks = {
+// ============================================================================// COMBAT & ENEMY CALLBACKS// ============================================================================
+const enemyCallbacks: EnemyCallbacks = {
   onPlayerDamaged(dmg: number, dirX: number, dirZ: number) {
     const res = player.takeDamage(dmg);
     if (res.actualHpLost > 0) {
@@ -702,7 +709,8 @@ function updateAutoSkills(dt: number): void {
     }
   }
 }
-// ============================================================================// PACED 10-MINUTE HORDE DIRECTOR// ============================================================================function updateHordeDirector(dt: number): void {
+// ============================================================================// PACED 10-MINUTE HORDE DIRECTOR// ============================================================================
+function updateHordeDirector(dt: number): void {
   const progress = Math.min(1, runTime / BOSS_CLIMAX_SECONDS); // 0.0 -> 1.0 over 10 mins
   const diffMul = 1.0 + progress * 1.45;
 
@@ -779,7 +787,8 @@ function updateAutoSkills(dt: number): void {
     showBanner('ARCHITEKTAS ATVYKO', 3.2);
   }
 }
-// ============================================================================// XP SHARDS & LEVEL UP// ============================================================================function updateXpShards(dt: number): void {
+// ============================================================================// XP SHARDS & LEVEL UP// ============================================================================
+function updateXpShards(dt: number): void {
   let count = 0;
   const magSq = player.magnetRange * player.magnetRange;
 
@@ -838,7 +847,8 @@ function updateAutoSkills(dt: number): void {
   }
   prevXpCount = count;
 }
-// ============================================================================// RUN LIFECYCLE// ============================================================================function startNewRun(): void {
+// ============================================================================// RUN LIFECYCLE// ============================================================================
+function startNewRun(): void {
   worldSeed = Math.floor(Math.random() * 900000) + 10000;
   world.reset(worldSeed, 0, meta.extraFuelMod);
   fx.clear();
@@ -977,7 +987,8 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   keys.delete(e.code);
 });
-// ============================================================================// MAIN LOOP// ============================================================================let lastTime = performance.now();
+// ============================================================================// MAIN LOOP// ============================================================================
+let lastTime = performance.now();
 function animate(now: number): void {
   requestAnimationFrame(animate);
 
@@ -1061,7 +1072,17 @@ function animate(now: number): void {
       updateXpShards(dt);
 
       // Check nearby interactive POI
-      activePoi = world.findNearestUnusedPoi(player.x, player.z, 3.2);
+      activePoi = null;
+      let bestPoiD = 3.2 * 3.2;
+      const pois = world.getActivePois();
+      for (let i = 0; i < pois.length; i++) {
+        const p = pois[i];
+        const dSq = (p.x - player.x) ** 2 + (p.z - player.z) ** 2;
+        if (dSq < bestPoiD) {
+          bestPoiD = dSq;
+          activePoi = p;
+        }
+      }
       if (activePoi) {
         poiPromptEl.style.display = 'block';
         poiPromptEl.textContent = `[E] ${activePoi.label}`;

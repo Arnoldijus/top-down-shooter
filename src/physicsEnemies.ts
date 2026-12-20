@@ -1,4 +1,3 @@
-# physicsEnemies.ts — Pilnas Kodas su Subalansuotu Sunkumu ir Spitter Priešais
 
 import * as THREE from 'three';import {
   Bullet,
@@ -73,7 +72,8 @@ export interface EnemyCallbacks {
   onHeavyImpact: (strength: number, dirX: number, dirZ: number, hitstopSec: number) => void;
 }
 const MAX_SWARM_INST = 2800;const MAX_SHIELD_INST = 280;const MAX_RAM_INST = 48;const MAX_SPITTER_INST = 140;const MAX_ENEMY_PROJ = 160;const MAX_TOTAL_ENEMIES = MAX_SWARM_INST + MAX_SHIELD_INST + MAX_RAM_INST + MAX_SPITTER_INST + 8;
-// 1.0m x 1.0m Hydrodynamic Spatial Hash Grid (96x96m centered on player, ZERO GC!)const GRID_DIM = 96;const GRID_HALF = GRID_DIM >> 1;const GRID_CELL_SIZE = 1.0;const GRID_CELLS = GRID_DIM * GRID_DIM;
+// 1.0m x 1.0m Hydrodynamic Spatial Hash Grid (96x96m centered on player, ZERO GC!)
+const GRID_DIM = 96;const GRID_HALF = GRID_DIM >> 1;const GRID_CELL_SIZE = 1.0;const GRID_CELLS = GRID_DIM * GRID_DIM;
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -931,7 +931,7 @@ export class HordeEnemyManager {
       const dirZ = p.vz / (spd || 1);
       const step = spd * dt;
 
-      const hitWall = world.raycastBoxes(p.x, p.z, dirX, dirZ, step, -1);
+      const hitWall = world.raycastSegment(p.x, p.z, dirX, dirZ, step, -1);
       if (hitWall) {
         if (hitWall.box.isPorticoColumn) world.stampPorticoChip(hitWall.box, hitWall.x, hitWall.z);
         fx.spawnChips(hitWall.x, 1.0, hitWall.z, hitWall.nx, hitWall.nz, 5, 0x7eff6e, 4.8, 0.8);
