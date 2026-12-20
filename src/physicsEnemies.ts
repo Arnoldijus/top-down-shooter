@@ -1,15 +1,12 @@
-import * as THREE from 'three';
-import {
+# physicsEnemies.ts — Pilnas Kodas su Subalansuotu Sunkumu ir Spitter Priešais
+
+import * as THREE from 'three';import {
   Bullet,
   EnemyHitCandidate,
   PhysicsFx,
   PhysicsPlayer
-} from './physicsCombat';
-import { PhysicsWorld } from './physicsWorld';
-
-export type HordeEnemyKind = 'swarm' | 'shield' | 'ram' | 'boss';
-export type BodyState = 'ALIVE' | 'CORPSE_SLIDE' | 'CORPSE_PILE';
-
+} from './physicsCombat';import { PhysicsWorld } from './physicsWorld';
+export type HordeEnemyKind = 'swarm' | 'shield' | 'ram' | 'spitter' | 'boss';export type BodyState = 'ALIVE' | 'CORPSE_SLIDE' | 'CORPSE_PILE';
 export interface HordeEnemy {
   id: number;
   kind: HordeEnemyKind;
@@ -59,31 +56,29 @@ export interface HordeEnemy {
   bossSlamZ: number;
   bossPhalanxTimer: number;
 }
-
+interface EnemyProjectile {
+  active: boolean;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  damage: number;
+  life: number;
+  maxLife: number;
+}
 export interface EnemyCallbacks {
   onPlayerDamaged: (dmg: number, dirX: number, dirZ: number) => void;
   onEnemyKilled: (enemy: HordeEnemy, viaPhysics: boolean) => void;
   onBossBanner: (text: string) => void;
   onHeavyImpact: (strength: number, dirX: number, dirZ: number, hitstopSec: number) => void;
 }
-
-const MAX_SWARM_INST = 2800;
-const MAX_SHIELD_INST = 280;
-const MAX_RAM_INST = 48;
-const MAX_TOTAL_ENEMIES = MAX_SWARM_INST + MAX_SHIELD_INST + MAX_RAM_INST + 8;
-
-// 1.0m x 1.0m Hydrodynamic Spatial Hash Grid (96x96m centered on player, ZERO GC!)
-const GRID_DIM = 96;
-const GRID_HALF = GRID_DIM >> 1;
-const GRID_CELL_SIZE = 1.0;
-const GRID_CELLS = GRID_DIM * GRID_DIM;
-
+const MAX_SWARM_INST = 2800;const MAX_SHIELD_INST = 280;const MAX_RAM_INST = 48;const MAX_SPITTER_INST = 140;const MAX_ENEMY_PROJ = 160;const MAX_TOTAL_ENEMIES = MAX_SWARM_INST + MAX_SHIELD_INST + MAX_RAM_INST + MAX_SPITTER_INST + 8;
+// 1.0m x 1.0m Hydrodynamic Spatial Hash Grid (96x96m centered on player, ZERO GC!)const GRID_DIM = 96;const GRID_HALF = GRID_DIM >> 1;const GRID_CELL_SIZE = 1.0;const GRID_CELLS = GRID_DIM * GRID_DIM;
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
-
 function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
   if (stage === 0) return new THREE.BoxGeometry(0.98, 1.28, 0.11);
   const shape = new THREE.Shape();
@@ -130,7 +125,6 @@ function createShieldStageGeometry(stage: 0 | 1 | 2 | 3): THREE.BufferGeometry {
   geo.computeVertexNormals();
   return geo;
 }
-
 export class HordeEnemyManager {
   readonly group = new THREE.Group();
   readonly enemies: HordeEnemy[] = [];
@@ -146,7 +140,6 @@ export class HordeEnemyManager {
   private readonly cellFlowZ = new Float32Array(GRID_CELLS);
   private readonly cellPressure = new Float32Array(GRID_CELLS);
   private readonly nextInCell = new Int32Array(MAX_TOTAL_ENEMIES);
-  private readonly shieldCounts = new Int32Array(4);
   private gridOriginX = 0;
   private gridOriginZ = 0;
 
@@ -161,6 +154,11 @@ export class HordeEnemyManager {
   private readonly ramBodyMesh: THREE.InstancedMesh;
   private readonly ramHeadMesh: THREE.InstancedMesh;
   private readonly eliteShadowMesh: THREE.InstancedMesh;
+
+  // Ranged Spitter Projectiles (1 InstancedMesh draw call)
+  private readonly enemyProjs: EnemyProjectile[] = [];
+  private readonly enemyProjMesh: THREE.InstancedMesh;
+  private prevProjCount = 0;
 
   // Towering ARCHITEKTAS Colossus + Slam Telegraph
   private readonly bossGroup = new THREE.Group();
@@ -200,9 +198,19 @@ export class HordeEnemyManager {
       depthWrite: false
     });
 
-    this.eliteShadowMesh = makeInst(shGeo, shMat, MAX_SHIELD_INST + MAX_RAM_INST, false);
-    this.swarmBodyMesh = makeInst(new THREE.BoxGeometry(0.46, 0.96, 0.32), bodyMat, MAX_SWARM_INST + MAX_SHIELD_INST, false);
-    this.swarmHeadMesh = makeInst(new THREE.BoxGeometry(0.26, 0.26, 0.26), headMat, MAX_SWARM_INST + MAX_SHIELD_INST, false);
+    this.eliteShadowMesh = makeInst(shGeo, shMat, MAX_SHIELD_INST + MAX_RAM_INST + MAX_SPITTER_INST, false);
+    this.swarmBodyMesh = makeInst(
+      new THREE.BoxGeometry(0.46, 0.96, 0.32),
+      bodyMat,
+      MAX_SWARM_INST + MAX_SHIELD_INST + MAX_SPITTER_INST,
+      false
+    );
+    this.swarmHeadMesh = makeInst(
+      new THREE.BoxGeometry(0.26, 0.26, 0.26),
+      headMat,
+      MAX_SWARM_INST + MAX_SHIELD_INST + MAX_SPITTER_INST,
+      false
+    );
 
     this.shieldStageMeshes = [
       makeInst(createShieldStageGeometry(0), shieldMat, MAX_SHIELD_INST, true),
@@ -213,6 +221,14 @@ export class HordeEnemyManager {
 
     this.ramBodyMesh = makeInst(new THREE.BoxGeometry(1.04, 1.45, 0.78), bodyMat, MAX_RAM_INST, true);
     this.ramHeadMesh = makeInst(new THREE.BoxGeometry(0.44, 0.38, 0.4), headMat, MAX_RAM_INST, false);
+
+    // Acid / Plasma Spitter Projectiles
+    const projGeo = new THREE.OctahedronGeometry(0.22, 0);
+    const projMat = new THREE.MeshBasicMaterial({ color: 0x7eff6e });
+    this.enemyProjMesh = makeInst(projGeo, projMat, MAX_ENEMY_PROJ, false);
+    for (let i = 0; i < MAX_ENEMY_PROJ; i++) {
+      this.enemyProjs.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, damage: 14, life: 0, maxLife: 2.6 });
+    }
 
     // Towering Obsidian & Molten-Gold ARCHITEKTAS
     this.bossBodyMat = new THREE.MeshLambertMaterial({ color: 0x1e232c, flatShading: true });
@@ -267,6 +283,9 @@ export class HordeEnemyManager {
   clear(): void {
     this.enemies.length = 0;
     this.enemyById.clear();
+    for (const p of this.enemyProjs) p.active = false;
+    this.enemyProjMesh.count = 0;
+    this.prevProjCount = 0;
     this.cellHead.fill(-1);
     this.cellCount.fill(0);
     this.cellCorpseCount.fill(0);
@@ -294,6 +313,18 @@ export class HordeEnemyManager {
       if (this.enemies[i].bodyState === 'ALIVE' && this.enemies[i].kind === 'boss') return this.enemies[i];
     }
     return null;
+  }
+
+  private spawnEnemyProjectile(x: number, z: number, dirX: number, dirZ: number, speed: number, damage: number): void {
+    const slot = this.enemyProjs.find((p) => !p.active) ?? this.enemyProjs[0];
+    slot.active = true;
+    slot.x = x;
+    slot.z = z;
+    slot.vx = dirX * speed;
+    slot.vz = dirZ * speed;
+    slot.damage = damage;
+    slot.life = 0;
+    slot.maxLife = 2.6;
   }
 
   private rebuildSpatialGrid(centerX: number, centerZ: number): void {
@@ -443,27 +474,34 @@ export class HordeEnemyManager {
     return best;
   }
 
+  /**
+   * Tougher early-game HP and heavier elite mass so upgrades feel genuinely impactful!
+   */
   spawn(kind: HordeEnemyKind, x: number, z: number, diffMul = 1.0): HordeEnemy | null {
     if (this.enemies.length >= MAX_TOTAL_ENEMIES - 1) return null;
     const id = this.nextId++;
-    let maxHp = Math.round(20 * diffMul);
+    let maxHp = Math.round(40 * diffMul); // Takes 3 shots with starter 15-DMG Pistol
     let radius = 0.39;
-    let mass = 1.0;
+    let mass = 1.15;
     let shieldMaxHp = 0;
 
-    if (kind === 'shield') {
-      maxHp = Math.round(46 * diffMul);
-      shieldMaxHp = Math.round(82 * diffMul);
-      radius = 0.5;
-      mass = 1.8;
+    if (kind === 'spitter') {
+      maxHp = Math.round(52 * diffMul);
+      radius = 0.44;
+      mass = 1.3;
+    } else if (kind === 'shield') {
+      maxHp = Math.round(95 * diffMul);
+      shieldMaxHp = Math.round(175 * diffMul); // Heavy frontal barrier until Shield Break / Heavy Caliber
+      radius = 0.52;
+      mass = 2.6;
     } else if (kind === 'ram') {
-      maxHp = Math.round(165 * diffMul);
-      radius = 0.8;
-      mass = 4.2;
+      maxHp = Math.round(340 * diffMul);
+      radius = 0.82;
+      mass = 6.8; // Resists small corpse bowling impacts
     } else if (kind === 'boss') {
-      maxHp = Math.round(1350 * diffMul);
+      maxHp = Math.round(2200 * diffMul);
       radius = 1.35;
-      mass = 18.0;
+      mass = 22.0;
     }
 
     const e: HordeEnemy = {
@@ -486,7 +524,7 @@ export class HordeEnemyManager {
       radius,
       hitFlash: 0,
       walkPhase: Math.random() * 6.28,
-      attackCd: 0.4 + Math.random() * 0.6,
+      attackCd: kind === 'spitter' ? 1.4 + Math.random() * 1.0 : 0.4 + Math.random() * 0.6,
       ramState: 'march',
       ramTimer: 1.5 + Math.random() * 1.2,
       ramDirX: 0,
@@ -545,7 +583,7 @@ export class HordeEnemyManager {
         const bx = sx - fwdX * (1.05 * b) + (Math.random() - 0.5) * 0.5;
         const bz = sz - fwdZ * (1.05 * b) + (Math.random() - 0.5) * 0.5;
         if (!world.isPointBlocked(bx, bz, 0.42)) {
-          this.spawn('swarm', bx, bz, diffMul);
+          this.spawn(b === 2 && Math.random() < 0.35 ? 'spitter' : 'swarm', bx, bz, diffMul);
         }
       }
     }
@@ -580,21 +618,19 @@ export class HordeEnemyManager {
       const sx = px + dirX * depth + rightX * spread;
       const sz = pz + dirZ * depth + rightZ * spread;
       if (world.isPointBlocked(sx, sz, 0.42)) continue;
-      this.spawn('swarm', sx, sz, diffMul);
+      const kind: HordeEnemyKind = i % 11 === 0 ? 'spitter' : 'swarm';
+      this.spawn(kind, sx, sz, diffMul);
     }
   }
 
-  /**
-   * Hydraulic Crater Blast [RMB]: scales with TVERKMĖ + lifts ~50 nearby enemies into the air!
-   */
   applyKineticBlast(player: PhysicsPlayer, fx: PhysicsFx, cbs: EnemyCallbacks, powerMul: number): number {
     const dirX = Math.sin(player.yaw);
     const dirZ = Math.cos(player.yaw);
-    const range = 9.0 + (powerMul - 1) * 3.5;
+    const range = 8.5 + (powerMul - 1) * 3.2;
     const cosHalf = 0.45;
     const kbMul = (1 + player.getRank('knockback') * 0.25) * powerMul;
-    const shieldMul = 1 + player.getRank('shield_break') * 0.4;
-    const dominoMax = 1 + player.getRank('domino') * 2;
+    const shieldMul = 1 + player.getRank('shield_break') * 0.45;
+    const dominoMax = 1 + player.getRank('domino');
     let hits = 0;
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -610,31 +646,28 @@ export class HordeEnemyManager {
 
       hits++;
       const fall = Math.max(0.45, 1 - d / (range + 1.5));
-      const launchSpd = ((24.0 * kbMul) / Math.max(1, e.mass * 0.7)) * fall;
+      const launchSpd = ((21.0 * kbMul) / Math.max(1, e.mass * 0.78)) * fall;
       e.knockVx += nx * launchSpd;
       e.knockVz += nz * launchSpd;
       if (e.kind !== 'boss') {
         e.bowling = true;
         e.dominoDepth = Math.max(e.dominoDepth, dominoMax);
-        e.airVy = Math.max(e.airVy, (5.5 + Math.random() * 2.5) * fall * powerMul);
+        e.airVy = Math.max(e.airVy, (5.0 + Math.random() * 2.2) * fall * powerMul);
       }
       e.hitFlash = 0.1;
 
       if (e.kind === 'shield' && !e.shieldBroken) {
-        this.damageShield(e, 58 * shieldMul * powerMul, e.x, e.z, nx, nz, fx);
+        this.damageShield(e, 55 * shieldMul * powerMul, e.x, e.z, nx, nz, fx);
       } else if (e.kind === 'ram' && e.ramState === 'windup') {
         e.ramState = 'stunned';
         e.ramTimer = 1.8;
       }
 
-      this.applyDirectDamage(e, 30 * powerMul * fall, 0, 0, fx, cbs, true);
+      this.applyDirectDamage(e, 24 * powerMul * fall, 0, 0, fx, cbs, true);
     }
     return hits;
   }
 
-  /**
-   * LINIJINIS SMŪGIS (Rail-Slug Skewer): pierces a line and physically carries/drags enemies 8m back into one crushed pile!
-   */
   applyRailLine(
     ox: number,
     oz: number,
@@ -652,7 +685,7 @@ export class HordeEnemyManager {
     fx.spawnTracer(ox, 1.12, oz, endX, 1.12, endZ, 0xffe8a6, 3.2, 0.18);
     fx.triggerFlash(ox + dirX * 1.2, 1.15, oz + dirZ * 1.2, 0xffe8a6, 8.5, 0.1);
 
-    const shieldMul = 1 + player.getRank('shield_break') * 0.4;
+    const shieldMul = 1 + player.getRank('shield_break') * 0.45;
     let hits = 0;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -668,7 +701,6 @@ export class HordeEnemyManager {
         if (e.kind === 'shield' && !e.shieldBroken) {
           this.damageShield(e, damage * 1.6 * shieldMul, e.x, e.z, dirX, dirZ, fx);
         }
-        // Physically skewer & drag non-boss enemies up to 8m backward along the rail line!
         if (e.kind !== 'boss') {
           const carryDist = Math.min(8.0, Math.max(2.0, length - proj - 2.0));
           const tx = e.x + dirX * carryDist;
@@ -677,7 +709,7 @@ export class HordeEnemyManager {
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
           e.bowling = true;
-          e.dominoDepth = Math.max(e.dominoDepth, 3);
+          e.dominoDepth = Math.max(e.dominoDepth, 2 + player.getRank('domino'));
           if (mv.hitWall) {
             fx.spawnChips(e.x, 1.0, e.z, -dirX, -dirZ, 8, 0xe6dfd3, 6.8, 1.0);
             this.applyDirectDamage(e, 45, 0, 0, fx, cbs, true);
@@ -749,7 +781,7 @@ export class HordeEnemyManager {
       const dot = dirX * fwdX + dirZ * fwdZ;
       const blockDot = e.shieldStage === 0 ? -0.22 : e.shieldStage === 1 ? -0.32 : e.shieldStage === 2 ? -0.46 : -0.62;
       if (dot < blockDot) {
-        const shieldMul = 1 + player.getRank('shield_break') * 0.4;
+        const shieldMul = 1 + player.getRank('shield_break') * 0.45;
         const shattered = this.damageShield(
           e,
           bullet.damage * (bullet.isOvercharged ? 1.8 : 1.0) * shieldMul,
@@ -759,8 +791,8 @@ export class HordeEnemyManager {
           dirZ,
           fx
         );
-        e.knockVx += (dirX * bullet.knockback * 0.45) / e.mass;
-        e.knockVz += (dirZ * bullet.knockback * 0.45) / e.mass;
+        e.knockVx += (dirX * bullet.knockback * 0.42) / e.mass;
+        e.knockVz += (dirZ * bullet.knockback * 0.42) / e.mass;
         const sYaw = e.yaw + 0.18 + e.shieldStage * 0.08 * (e.id % 2 === 0 ? 1 : -1);
         return {
           reflected: !shattered && !bullet.isOvercharged,
@@ -772,14 +804,13 @@ export class HordeEnemyManager {
       }
     }
 
-    // Momentum formula: enemy.vel += bulletDir * (weaponForce / enemy.mass)
     const kbMul = 1 + player.getRank('knockback') * 0.25;
     const impSpd = (bullet.knockback * kbMul) / e.mass;
     const impX = dirX * impSpd;
     const impZ = dirZ * impSpd;
     if (impSpd >= 5.2 && e.kind !== 'boss') {
       e.bowling = true;
-      e.dominoDepth = Math.max(e.dominoDepth, 1 + player.getRank('domino') * 2);
+      e.dominoDepth = Math.max(e.dominoDepth, 1 + player.getRank('domino'));
     }
 
     const killed = this.applyDirectDamage(e, bullet.damage, impX, impZ, fx, cbs, bullet.bounceCount > 0);
@@ -813,18 +844,19 @@ export class HordeEnemyManager {
         return true;
       }
 
-      // RAGDOLL BOWLING: Transition into CORPSE_SLIDE (0.38s physical corpse projectile!)
       e.bodyState = 'CORPSE_SLIDE';
-      e.stateTimer = 0.38;
-      // Ensure dead body slides meaningfully backward 3-6m!
+      e.stateTimer = 0.36;
       const curSpd = Math.hypot(e.knockVx, e.knockVz);
-      if (curSpd < 9.5) {
+      if (curSpd >= 5.2) {
+        e.bowling = true;
+      } else {
+        // Modest knockback on starter pistol: body drops naturally without bowling half the screen
         const bx = curSpd > 0.1 ? e.knockVx / curSpd : -Math.sin(e.yaw);
         const bz = curSpd > 0.1 ? e.knockVz / curSpd : -Math.cos(e.yaw);
-        e.knockVx = bx * 11.5;
-        e.knockVz = bz * 11.5;
+        e.knockVx = bx * 4.5;
+        e.knockVz = bz * 4.5;
+        e.bowling = false;
       }
-      e.bowling = true;
       fx.spawnChips(e.x, 0.9, e.z, e.knockVx, e.knockVz, e.kind === 'swarm' ? 4 : 12, 0xc43c36, 7.2, 1.0);
       cbs.onEnemyKilled(e, viaPhysics);
       return true;
@@ -844,8 +876,8 @@ export class HordeEnemyManager {
     airLift = 0
   ): number {
     const rSq = radius * radius;
-    const shieldMul = player ? 1 + player.getRank('shield_break') * 0.4 : 1.0;
-    const dominoMax = player ? 1 + player.getRank('domino') * 2 : 1;
+    const shieldMul = player ? 1 + player.getRank('shield_break') * 0.45 : 1.0;
+    const dominoMax = player ? 1 + player.getRank('domino') : 1;
     let kills = 0;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -858,27 +890,20 @@ export class HordeEnemyManager {
       const fall = Math.max(0.35, 1 - d / radius);
       const nx = dx / d;
       const nz = dz / d;
-      const pushSpd = (force * fall) / Math.max(1, e.mass * 0.75);
+      const pushSpd = (force * fall) / Math.max(1, e.mass * 0.78);
       if (e.kind !== 'boss') {
         e.bowling = true;
         e.dominoDepth = Math.max(e.dominoDepth, dominoMax);
         if (airLift > 0) e.airVy = Math.max(e.airVy, airLift * fall);
       }
       if (e.kind === 'shield' && !e.shieldBroken) {
-        this.damageShield(e, damage * 1.15 * shieldMul * fall, e.x, e.z, nx, nz, fx);
+        this.damageShield(e, damage * 1.3 * shieldMul * fall, e.x, e.z, nx, nz, fx);
       }
       if (this.applyDirectDamage(e, damage * fall, nx * pushSpd, nz * pushSpd, fx, cbs, true)) {
         kills++;
       }
     }
     return kills;
-  }
-
-  private removeAt(i: number): void {
-    const e = this.enemies[i];
-    this.enemyById.delete(e.id);
-    const last = this.enemies.pop()!;
-    if (i < this.enemies.length) this.enemies[i] = last;
   }
 
   update(
@@ -888,867 +913,503 @@ export class HordeEnemyManager {
     fx: PhysicsFx,
     cbs: EnemyCallbacks
   ): void {
-    const dominoRank = player.getRank('domino');
-    const impulseRank = player.getRank('knockback');
-    const dominoDmg = 20 + dominoRank * 24;
-    const dominoTransfer = dominoRank > 0 ? 1.0 : 0.72; // 100% momentum transfer with DOMINO!
-    const tarR = player.getTarRadius();
-    const tarRSq = tarR * tarR;
-    const tarSlow = tarR > 0 ? Math.max(0.28, 0.48 - player.getRank('shock_ring') * 0.05) : 1.0;
-    const playerSliding = player.slideTimer > 0;
-
-    let wallSlamSwarmCount = 0;
-    let wallSlamDirX = 0;
-    let wallSlamDirZ = 0;
-    let impulseExplodedThisFrame = false;
-
-    // 1. Rebuild 1.0m Spatial Hash Grid in O(N) (with flow & excess pressure!)
     this.rebuildSpatialGrid(player.x, player.z);
 
-    // 2. Check Rolling Fuel Cisterns slamming into dense horde clusters!
-    for (let fi = 0; fi < world.dynamicFuelBoxes.length; fi++) {
-      const fb = world.dynamicFuelBoxes[fi];
-      if (fb.destroyed || !fb.rolling) continue;
-      if (this.countNearbyLiving(fb.x, fb.z, 2.2) >= 5) {
-        fb.fuseTimer = Math.min(fb.fuseTimer, 0.02); // Slamming into dense mass detonates immediately!
-      }
-    }
-
-    // 2b. Boss Phase-2 Bulldozed Moving Monoliths push & crush player and enemies!
-    for (let mi = 0; mi < world.tempBoxes.length; mi++) {
-      const mb = world.tempBoxes[mi];
-      if (mb.destroyed || !mb.isBossMonolith) continue;
-      const mSpd = Math.hypot(mb.vx, mb.vz);
-      const mDirX = mSpd > 0.05 ? mb.vx / mSpd : 0;
-      const mDirZ = mSpd > 0.05 ? mb.vz / mSpd : 0;
-
-      // Push/crush player if swept by moving monolith
-      const pR = 0.42;
-      const pclX = Math.max(mb.x - mb.halfW, Math.min(mb.x + mb.halfW, player.x));
-      const pclZ = Math.max(mb.z - mb.halfD, Math.min(mb.z + mb.halfD, player.z));
-      const pdx = player.x - pclX;
-      const pdz = player.z - pclZ;
-      if (pdx * pdx + pdz * pdz < pR * pR) {
-        const pushDx = mSpd > 0.05 ? mDirX : pdx >= 0 ? 1 : -1;
-        const pushDz = mSpd > 0.05 ? mDirZ : pdz >= 0 ? 1 : -1;
-        world.resolveCircleMove(player.x, player.z, player.x + pushDx * 0.6, player.z + pushDz * 0.6, pR, this.moveOut);
-        player.x = this.moveOut.x;
-        player.z = this.moveOut.z;
-        if (mSpd > 0.1 && world.isPointBlocked(player.x + pushDx * 0.55, player.z + pushDz * 0.55, pR * 0.65)) {
-          cbs.onPlayerDamaged(18, mb.vx, mb.vz);
-        }
-      }
-
-      // Push & crush living enemies in the monolith's swept footprint
-      const gx0 = Math.max(0, Math.floor((mb.x - mb.halfW - 1.0 - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF);
-      const gx1 = Math.min(GRID_DIM - 1, Math.floor((mb.x + mb.halfW + 1.0 - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF);
-      const gz0 = Math.max(0, Math.floor((mb.z - mb.halfD - 1.0 - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF);
-      const gz1 = Math.min(GRID_DIM - 1, Math.floor((mb.z + mb.halfD + 1.0 - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF);
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const row = gz * GRID_DIM;
-        for (let gx = gx0; gx <= gx1; gx++) {
-          let idx = this.cellHead[row + gx];
-          while (idx !== -1) {
-            const o = this.enemies[idx];
-            if (o && o.bodyState === 'ALIVE' && o.kind !== 'boss') {
-              const clX = Math.max(mb.x - mb.halfW, Math.min(mb.x + mb.halfW, o.x));
-              const clZ = Math.max(mb.z - mb.halfD, Math.min(mb.z + mb.halfD, o.z));
-              const dx = o.x - clX;
-              const dz = o.z - clZ;
-              const dSq = dx * dx + dz * dz;
-              if (dSq < o.radius * o.radius) {
-                let pDirX = mDirX;
-                let pDirZ = mDirZ;
-                if (mSpd <= 0.05) {
-                  if (dSq > 1e-6) {
-                    const d = Math.sqrt(dSq);
-                    pDirX = dx / d;
-                    pDirZ = dz / d;
-                  } else {
-                    const oxPen = mb.halfW - Math.abs(o.x - mb.x);
-                    const ozPen = mb.halfD - Math.abs(o.z - mb.z);
-                    if (oxPen < ozPen) {
-                      pDirX = o.x >= mb.x ? 1 : -1;
-                      pDirZ = 0;
-                    } else {
-                      pDirX = 0;
-                      pDirZ = o.z >= mb.z ? 1 : -1;
-                    }
-                  }
-                }
-                const pen = o.radius - Math.sqrt(dSq);
-                o.x += pDirX * (pen + 0.08);
-                o.z += pDirZ * (pen + 0.08);
-                o.knockVx += mb.vx * 2.2;
-                o.knockVz += mb.vz * 2.2;
-                if (world.isPointBlocked(o.x + pDirX * 0.65, o.z + pDirZ * 0.65, o.radius * 0.65)) {
-                  fx.spawnChips(o.x, 0.9, o.z, mb.vx, mb.vz, 12, 0xc43c36, 9.0, 1.15);
-                  world.stampDecal(o.x, o.z, 0.85, 0.85, Math.random() * 3.14, 0x3b1514, 0.02);
-                  this.applyDirectDamage(o, 9999, mb.vx * 3, mb.vz * 3, fx, cbs, true);
-                }
-              }
-            }
-            idx = this.nextInCell[idx];
-          }
-        }
-      }
-    }
-
-    // 3. Step All Bodies (ALIVE, CORPSE_SLIDE, CORPSE_PILE)
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      const e = this.enemies[i];
-
-      // --- STATE 3: CORPSE_PILE (4.8s static low barricade slowing waves!) ---
-      if (e.bodyState === 'CORPSE_PILE') {
-        e.stateTimer -= dt;
-        if (e.stateTimer <= 0) {
-          this.removeAt(i);
-        }
+    // 1. Update Ranged Spitter Projectiles (blocked by Vilnius columns & concrete cover!)
+    let activeProjs = 0;
+    for (let i = 0; i < this.enemyProjs.length; i++) {
+      const p = this.enemyProjs[i];
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
         continue;
       }
 
-      // Airborne arc physics (from RMB Hydraulic Crater Blast & Mortar!)
-      if (e.airY > 0 || e.airVy > 0) {
-        e.airVy -= 22.0 * dt;
-        e.airY += e.airVy * dt;
-        if (e.airY <= 0) {
-          e.airY = 0;
-          e.airVy = 0;
-        }
+      const spd = Math.hypot(p.vx, p.vz);
+      const dirX = p.vx / (spd || 1);
+      const dirZ = p.vz / (spd || 1);
+      const step = spd * dt;
+
+      const hitWall = world.raycastBoxes(p.x, p.z, dirX, dirZ, step, -1);
+      if (hitWall) {
+        if (hitWall.box.isPorticoColumn) world.stampPorticoChip(hitWall.box, hitWall.x, hitWall.z);
+        fx.spawnChips(hitWall.x, 1.0, hitWall.z, hitWall.nx, hitWall.nz, 5, 0x7eff6e, 4.8, 0.8);
+        p.active = false;
+        continue;
       }
 
-      // --- STATE 2: CORPSE_SLIDE (0.38s sliding ragdoll projectile!) ---
-      if (e.bodyState === 'CORPSE_SLIDE') {
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+
+      const pdx = player.x - p.x;
+      const pdz = player.z - p.z;
+      const hitR = player.radius + 0.22;
+      if (pdx * pdx + pdz * pdz <= hitR * hitR) {
+        p.active = false;
+        fx.spawnChips(p.x, 1.05, p.z, dirX, dirZ, 7, 0x7eff6e, 5.5, 0.9);
+        cbs.onPlayerDamaged(p.damage, dirX, dirZ);
+        continue;
+      }
+
+      this.tmpPos.set(p.x, 1.05, p.z);
+      this.tmpEuler.set(p.life * 6, p.life * 8, 0);
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.setScalar(1);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.enemyProjMesh.setMatrixAt(activeProjs, this.tmpMat);
+      activeProjs++;
+    }
+    this.enemyProjMesh.count = activeProjs;
+    if (activeProjs > 0 || this.prevProjCount > 0) {
+      this.enemyProjMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevProjCount = activeProjs;
+
+    // 2. Update Enemies & Corpse Ragdoll Physics
+    const wallKnockRank = player.getRank('knockback');
+    let swarmIdx = 0;
+    let ramIdx = 0;
+    let shadowIdx = 0;
+    const sCounts = [0, 0, 0, 0];
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
+      if (e.shieldRecoil > 0) e.shieldRecoil = Math.max(0, e.shieldRecoil - dt * 5);
+
+      // Despawn very far stragglers
+      if (Math.hypot(e.x - player.x, e.z - player.z) > 68 && e.kind !== 'boss') {
+        this.enemyById.delete(e.id);
+        this.enemies.splice(i, 1);
+        continue;
+      }
+
+      if (e.bodyState === 'CORPSE_PILE') {
+        e.stateTimer += dt;
+        if (e.stateTimer > 14.0) {
+          this.enemyById.delete(e.id);
+          this.enemies.splice(i, 1);
+          continue;
+        }
+      } else if (e.bodyState === 'CORPSE_SLIDE') {
         e.stateTimer -= dt;
         const spd = Math.hypot(e.knockVx, e.knockVz);
-        if (spd > 0.3) {
-          const mv = world.resolveCircleMove(
-            e.x,
-            e.z,
-            e.x + e.knockVx * dt,
-            e.z + e.knockVz * dt,
-            e.radius,
-            this.moveOut
-          );
+        if (spd > 0.2) {
+          const tx = e.x + e.knockVx * dt;
+          const tz = e.z + e.knockVz * dt;
+          const mv = world.resolveCircleMove(e.x, e.z, tx, tz, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-          if (mv.hitWall && spd > 6.0) {
-            if (mv.hitBox?.isPorticoColumn) world.stampPorticoChip(mv.hitBox, e.x, e.z);
-            fx.spawnChips(e.x, 0.7, e.z, -e.knockVx, -e.knockVz, 6, 0xd8cfc2, 6.0, 0.95);
-            e.knockVx *= -0.2;
-            e.knockVz *= -0.2;
+
+          if (mv.hitWall) {
+            if (wallKnockRank > 0 && e.bowling && spd > 6.5) {
+              fx.spawnShockRing(e.x, e.z, 2.4 + wallKnockRank * 0.4, 0xff8c42, 0.22);
+              this.applyExplosion(e.x, e.z, 2.4 + wallKnockRank * 0.4, 14, 24 * wallKnockRank, fx, cbs, player);
+            }
+            e.knockVx *= -0.25;
+            e.knockVz *= -0.25;
+            e.bowling = false;
+          } else {
+            world.pushDynamicFuelFromBody(e.x, e.z, e.radius, e.knockVx, e.knockVz, e.mass);
+            if (e.bowling && e.dominoDepth > 0 && spd > 5.0) {
+              this.propagateDomino(e, fx, cbs);
+            }
           }
-          if (spd > 4.5) {
-            world.pushDynamicFuelFromBody(e.x, e.z, e.radius + 0.15, e.knockVx, e.knockVz, e.mass);
-          }
-          const drag = Math.max(0, 1 - dt * 3.8);
+          const drag = Math.max(0, 1 - dt * 6.5);
           e.knockVx *= drag;
           e.knockVz *= drag;
         }
 
-        // Bowling check: sliding corpse slams into living enemies and carves a visible corridor!
-        const gx = Math.floor((e.x - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF;
-        const gz = Math.floor((e.z - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF;
-        if (spd > 4.5 && gx >= 1 && gx < GRID_DIM - 1 && gz >= 1 && gz < GRID_DIM - 1) {
-          for (let dz = -1; dz <= 1; dz++) {
-            const row = (gz + dz) * GRID_DIM;
-            for (let dx = -1; dx <= 1; dx++) {
-              let j = this.cellHead[row + gx + dx];
-              while (j !== -1) {
-                const o = this.enemies[j];
-                if (o && o.bodyState === 'ALIVE' && o.kind !== 'boss') {
-                  const sdx = o.x - e.x;
-                  const sdz = o.z - e.z;
-                  const minD = e.radius + o.radius + 0.12;
-                  if (sdx * sdx + sdz * sdz < minD * minD) {
-                    const curSpd = Math.hypot(e.knockVx, e.knockVz);
-                    if (curSpd > 0.1) {
-                      const svx = e.knockVx / curSpd;
-                      const svz = e.knockVz / curSpd;
-                      const perpX = -svz;
-                      const perpZ = svx;
-                      const side = sdx * perpX + sdz * perpZ >= 0 ? 1 : -1;
-                      o.knockVx += e.knockVx * 0.55 + perpX * side * (curSpd * 0.62);
-                      o.knockVz += e.knockVz * 0.55 + perpZ * side * (curSpd * 0.62);
-                      const loss = Math.max(0.55, 1.0 - (o.mass / (e.mass + o.mass)) * 0.34);
-                      e.knockVx *= loss;
-                      e.knockVz *= loss;
-                    }
-                    o.bowling = true;
-                    o.dominoDepth = Math.max(o.dominoDepth, 1 + dominoRank * 2);
-                    this.applyDirectDamage(o, dominoDmg * 0.8, 0, 0, fx, cbs, true);
-                  }
-                }
-                j = this.nextInCell[j];
-              }
-            }
-          }
-        }
-
-        if (e.stateTimer <= 0 && e.airY <= 0.05) {
+        if (e.stateTimer <= 0 || spd <= 0.45) {
           e.bodyState = 'CORPSE_PILE';
-          e.stateTimer = 4.8;
-          e.knockVx = 0;
-          e.knockVz = 0;
-          e.moveVx = 0;
-          e.moveVz = 0;
+          e.stateTimer = 0;
           e.bowling = false;
-          // Stamp subtle dark blood stain on the plaza
-          if (Math.random() < 0.35) {
-            world.stampDecal(e.x, e.z, 0.65, 0.65, Math.random() * 3.14, 0x3b1514, 0.018);
-          }
+          world.stampDecal(e.x, e.z, 0.72, 0.92, e.yaw, 0x4a1818, 0.022);
         }
-        continue;
-      }
-
-      // --- STATE 1: ALIVE ---
-      const toPX = player.x - e.x;
-      const toPZ = player.z - e.z;
-      const distP = Math.hypot(toPX, toPZ) || 0.001;
-      if (e.kind !== 'boss' && distP > 56) {
-        this.removeAt(i);
-        continue;
-      }
-
-      if (playerSliding && !player.dashChargedThisSlide && distP <= e.radius + 1.15) {
-        player.triggerOvercharge(fx);
-      }
-
-      const dirPX = toPX / distP;
-      const dirPZ = toPZ / distP;
-
-      e.hitFlash = Math.max(0, e.hitFlash - dt);
-      e.attackCd = Math.max(0, e.attackCd - dt);
-      e.crushDmgTimer = Math.max(0, e.crushDmgTimer - dt);
-      if (e.shieldRecoil > 0) e.shieldRecoil = Math.max(0, e.shieldRecoil - dt * 9);
-
-      // Local grid cell lookup for Crowd Crush & Corpse Pile climb/slow!
-      const gx = Math.floor((e.x - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF;
-      const gz = Math.floor((e.z - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF;
-      const validCell = gx >= 1 && gx < GRID_DIM - 1 && gz >= 1 && gz < GRID_DIM - 1;
-      const cellIdx = validCell ? gz * GRID_DIM + gx : -1;
-
-      // Corpse Pile Barricade Slow, Visual Climb & Lateral Avoidance
-      let pileSlow = 1.0;
-      let targetLift = 0;
-      let pileAvoidX = 0;
-      let pileAvoidZ = 0;
-      if (validCell && e.kind !== 'boss') {
-        const piles = this.cellCorpseCount[cellIdx];
-        if (piles >= 3) {
-          pileSlow = 0.32;
-          targetLift = Math.min(0.55, piles * 0.14);
-          const perpX = -dirPZ;
-          const perpZ = dirPX;
-          const lx = Math.max(0, Math.min(GRID_DIM - 1, gx + Math.round(perpX)));
-          const lz = Math.max(0, Math.min(GRID_DIM - 1, gz + Math.round(perpZ)));
-          const rx = Math.max(0, Math.min(GRID_DIM - 1, gx - Math.round(perpX)));
-          const rz = Math.max(0, Math.min(GRID_DIM - 1, gz - Math.round(perpZ)));
-          const lCount = this.cellCorpseCount[lz * GRID_DIM + lx];
-          const rCount = this.cellCorpseCount[rz * GRID_DIM + rx];
-          const steer = lCount < rCount ? 1 : rCount < lCount ? -1 : e.id % 2 === 0 ? 1 : -1;
-          pileAvoidX = perpX * steer * 1.9;
-          pileAvoidZ = perpZ * steer * 1.9;
-        } else if (piles > 0) {
-          pileSlow = Math.max(0.45, 1.0 - piles * 0.22);
-          targetLift = Math.min(0.28, piles * 0.1);
-        }
-      }
-      e.pileLiftY += (targetLift - e.pileLiftY) * Math.min(1, dt * 10);
-
-      // Gravitational Tar Press Slow (TVIRTOVĖS ŽIEDAS)
-      const inTar = tarR > 0 && e.kind !== 'boss' && distP * distP <= tarRSq;
-      const speedMod = pileSlow * (inTar ? tarSlow : 1.0);
-
-      // Knockback + Wall Slam (speed * mass * 2.5) + IMPULSAS Impact Explosion!
-      const kbSpd = Math.hypot(e.knockVx, e.knockVz);
-      if (kbSpd > 0.22) {
-        const mv = world.resolveCircleMove(
-          e.x,
-          e.z,
-          e.x + e.knockVx * dt,
-          e.z + e.knockVz * dt,
-          e.radius,
-          this.moveOut
-        );
-        e.x = this.moveOut.x;
-        e.z = this.moveOut.z;
-
-        if (mv.hitWall && kbSpd > 6.2) {
-          const impDx = e.knockVx / kbSpd;
-          const impDz = e.knockVz / kbSpd;
-          const wallSlamDmg = kbSpd * e.mass * 2.5 + dominoRank * 14;
-          if (mv.hitBox?.isPorticoColumn) world.stampPorticoChip(mv.hitBox, e.x, e.z);
-          fx.spawnChips(e.x, 1.0, e.z, -e.knockVx, -e.knockVz, 8, 0xe6dfd3, 6.4, 1.0);
-          world.stampDecal(e.x, e.z, 0.55, 0.55, Math.random() * 3.14, 0x7c766c, 0.022);
-          e.knockVx *= -0.22;
-          e.knockVz *= -0.22;
-          e.bowling = false;
-
-          if (e.kind === 'ram') {
-            cbs.onHeavyImpact(0.85, impDx, impDz, 0.03);
-          } else if (e.kind === 'swarm' || e.kind === 'shield') {
-            wallSlamSwarmCount++;
-            wallSlamDirX += impDx;
-            wallSlamDirZ += impDz;
-          }
-
-          // IMPULSAS Card: Enemies slammed into a column, block, or cistern EXPLODE on impact!
-          if (impulseRank > 0 && e.kind !== 'boss') {
-            const expR = 3.2 + impulseRank * 0.65;
-            fx.spawnShockRing(e.x, e.z, expR, 0xff9e3d, 0.26);
-            this.applyExplosion(e.x, e.z, expR, 14, 28 + impulseRank * 14, fx, cbs, player, 2.5);
-            if (!impulseExplodedThisFrame) {
-              impulseExplodedThisFrame = true;
-              cbs.onHeavyImpact(0.7 + impulseRank * 0.1, impDx, impDz, 0.028);
-            }
-          }
-
-          this.applyDirectDamage(e, wallSlamDmg, 0, 0, fx, cbs, true);
-          if (e.bodyState !== 'ALIVE') continue;
-        }
-
-        const drag = Math.max(0, 1 - dt * 6.0);
-        e.knockVx *= drag;
-        e.knockVz *= drag;
-        if (kbSpd < 4.8) e.bowling = false;
       } else {
-        e.bowling = false;
-      }
+        // ALIVE ENEMY LOGIC
+        const toPx = player.x - e.x;
+        const toPz = player.z - e.z;
+        const distP = Math.hypot(toPx, toPz) || 0.01;
+        const dirPx = toPx / distP;
+        const dirPz = toPz / distP;
 
-      // Movement & AI (Mass-weighted inertia + Hydrodynamic Crowd Crush & Lateral Squeeze!)
-      if (e.kind === 'swarm' || e.kind === 'shield' || (e.kind === 'ram' && e.ramState === 'march')) {
-        const baseSpd = (e.kind === 'swarm' ? 4.45 : e.kind === 'shield' ? (e.shieldBroken ? 4.4 : 3.0) : 2.65) * speedMod;
-        let desVx = dirPX * baseSpd + pileAvoidX;
-        let desVz = dirPZ * baseSpd + pileAvoidZ;
-
-        if (validCell) {
-          const localP = this.cellPressure[cellIdx];
-          const bGx = Math.max(0, Math.min(GRID_DIM - 1, gx - Math.round(dirPX)));
-          const bGz = Math.max(0, Math.min(GRID_DIM - 1, gz - Math.round(dirPZ)));
-          const backIdx = bGz * GRID_DIM + bGx;
-          const backP = this.cellPressure[backIdx];
-          const press = localP + backP * 0.85;
-
-          if (press > 0) {
-            const crushPush = Math.min(3.8, press * 0.65);
-            desVx += dirPX * crushPush + this.cellFlowX[backIdx] * 0.22;
-            desVz += dirPZ * crushPush + this.cellFlowZ[backIdx] * 0.22;
-
-            // If blocked ahead by a wall or column, squeeze sideways like fluid into freer cells!
-            if (world.isPointBlocked(e.x + dirPX * (e.radius + 0.55), e.z + dirPZ * (e.radius + 0.55), e.radius * 0.7)) {
-              const perpX = -dirPZ;
-              const perpZ = dirPX;
-              const lGx = Math.max(0, Math.min(GRID_DIM - 1, gx + Math.round(perpX)));
-              const lGz = Math.max(0, Math.min(GRID_DIM - 1, gz + Math.round(perpZ)));
-              const rGx = Math.max(0, Math.min(GRID_DIM - 1, gx - Math.round(perpX)));
-              const rGz = Math.max(0, Math.min(GRID_DIM - 1, gz - Math.round(perpZ)));
-              const lCnt = this.cellCount[lGz * GRID_DIM + lGx];
-              const rCnt = this.cellCount[rGz * GRID_DIM + rGx];
-              const squeezeDir = lCnt < rCnt ? 1 : rCnt < lCnt ? -1 : e.id % 2 === 0 ? 1 : -1;
-              const squeezeSpd = 2.6 + Math.min(4.0, press * 0.8);
-              desVx += perpX * squeezeDir * squeezeSpd;
-              desVz += perpZ * squeezeDir * squeezeSpd;
-            }
+        if (e.airY > 0 || e.airVy !== 0) {
+          e.airVy -= 19.5 * dt;
+          e.airY += e.airVy * dt;
+          if (e.airY <= 0) {
+            e.airY = 0;
+            e.airVy = 0;
           }
         }
 
-        const accel = (e.kind === 'swarm' ? 11.5 : e.kind === 'shield' ? 7.5 : 6.0) / Math.sqrt(e.mass);
-        const blend = Math.min(1, accel * dt);
-        e.moveVx += (desVx - e.moveVx) * blend;
-        e.moveVz += (desVz - e.moveVz) * blend;
-
-        const targetYaw = Math.atan2(dirPX, dirPZ);
-        if (e.kind === 'swarm') {
-          e.yaw = targetYaw;
-        } else if (e.kind === 'shield') {
-          const maxTurn = (e.shieldBroken ? 6.5 : 2.5) * dt;
-          e.yaw = wrapAngle(e.yaw + Math.max(-maxTurn, Math.min(maxTurn, wrapAngle(targetYaw - e.yaw))));
-        } else {
-          e.yaw = wrapAngle(e.yaw + wrapAngle(targetYaw - e.yaw) * Math.min(1, dt * 4));
-        }
-
-        const stopDist = e.kind === 'swarm' ? 0.95 : e.kind === 'shield' ? 1.35 : 0;
-        if (distP > stopDist) {
-          const mv = world.resolveCircleMove(
-            e.x,
-            e.z,
-            e.x + e.moveVx * dt,
-            e.z + e.moveVz * dt,
-            e.radius,
-            this.moveOut
-          );
+        // Apply active knockback velocity
+        const kSpd = Math.hypot(e.knockVx, e.knockVz);
+        if (kSpd > 0.15) {
+          const kx = e.x + e.knockVx * dt;
+          const kz = e.z + e.knockVz * dt;
+          const kmv = world.resolveCircleMove(e.x, e.z, kx, kz, e.radius, this.moveOut);
           e.x = this.moveOut.x;
           e.z = this.moveOut.z;
-          const stepRate = e.kind === 'swarm' ? 11 : e.kind === 'shield' ? (e.shieldBroken ? 10 : 7) : 5.5;
-          e.walkPhase += dt * stepRate * speedMod;
+          if (kmv.hitWall) {
+            if (wallKnockRank > 0 && e.bowling && kSpd > 7.5 && e.kind !== 'boss') {
+              this.applyDirectDamage(e, 28 * wallKnockRank, 0, 0, fx, cbs, true);
+              fx.spawnChips(e.x, 1.0, e.z, -e.knockVx, -e.knockVz, 7, 0xff9e42, 6.0, 0.95);
+            }
+            e.knockVx = 0;
+            e.knockVz = 0;
+            e.bowling = false;
+          } else if (e.bowling && e.dominoDepth > 0 && kSpd > 5.2) {
+            this.propagateDomino(e, fx, cbs);
+          }
+          const kDrag = Math.max(0, 1 - dt * 7.8);
+          e.knockVx *= kDrag;
+          e.knockVz *= kDrag;
+          if (kSpd < 4.5) e.bowling = false;
+        }
 
-          if (mv.hitWall) {
-            e.moveVx *= 0.65;
-            e.moveVz *= 0.65;
-            // True Crowd Crush damage when pinned against a wall/column/monolith by high pressure!
-            if (validCell && this.cellPressure[cellIdx] >= 5 && e.crushDmgTimer <= 0) {
-              e.crushDmgTimer = 0.28;
-              fx.spawnChips(e.x, 0.75, e.z, -dirPX, -dirPZ, 4, 0x9e2a28, 4.8, 0.85);
-              this.applyDirectDamage(e, 9 + this.cellPressure[cellIdx] * 2.5, 0, 0, fx, cbs, true);
-              if (e.bodyState !== 'ALIVE') continue;
+        // Archetype AI Movement & Attacks
+        if (e.kind === 'boss') {
+          this.updateBoss(dt, e, player, dirPx, dirPz, distP, world, fx, cbs);
+        } else if (e.kind === 'ram') {
+          this.updateRam(dt, e, player, dirPx, dirPz, distP, world, fx, cbs);
+        } else if (e.kind === 'spitter') {
+          e.yaw = wrapAngle(Math.atan2(dirPx, dirPz));
+          const preferredDist = 14.5;
+          let moveSpd = 0;
+          if (distP > preferredDist + 1.5) moveSpd = 3.1;
+          else if (distP < preferredDist - 2.5) moveSpd = -2.4;
+
+          if (moveSpd !== 0) {
+            e.walkPhase += dt * 7.5;
+            const mx = e.x + dirPx * moveSpd * dt;
+            const mz = e.z + dirPz * moveSpd * dt;
+            world.resolveCircleMove(e.x, e.z, mx, mz, e.radius, this.moveOut);
+            e.x = this.moveOut.x;
+            e.z = this.moveOut.z;
+          }
+
+          e.attackCd -= dt;
+          if (e.attackCd <= 0 && distP < 24) {
+            e.attackCd = 2.6 + Math.random() * 0.7;
+            this.spawnEnemyProjectile(e.x + dirPx * 0.6, e.z + dirPz * 0.6, dirPx, dirPz, 13.5, 16);
+            fx.spawnChips(e.x + dirPx * 0.6, 1.2, e.z + dirPz * 0.6, dirPx, dirPz, 4, 0x7eff6e, 3.8, 0.75);
+          }
+        } else {
+          // Swarm & Shield march with local spatial grid separation
+          const baseSpd = e.kind === 'shield' ? 2.55 : 3.55;
+          const turnRate = e.kind === 'shield' ? 3.2 : 8.5;
+          const targetYaw = Math.atan2(dirPx, dirPz);
+          e.yaw = wrapAngle(e.yaw + wrapAngle(targetYaw - e.yaw) * Math.min(1, dt * turnRate));
+
+          let sepX = 0;
+          let sepZ = 0;
+          const gx = Math.floor((e.x - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF;
+          const gz = Math.floor((e.z - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF;
+          if (gx >= 1 && gx < GRID_DIM - 1 && gz >= 1 && gz < GRID_DIM - 1) {
+            const idx = gz * GRID_DIM + gx;
+            const press = this.cellPressure[idx];
+            if (press > 0) {
+              sepX += (Math.random() - 0.5) * press * 0.65;
+              sepZ += (Math.random() - 0.5) * press * 0.65;
             }
           }
-        } else if (e.attackCd <= 0) {
-          if (e.kind === 'swarm') {
+
+          e.moveVx = Math.sin(e.yaw) * baseSpd + sepX;
+          e.moveVz = Math.cos(e.yaw) * baseSpd + sepZ;
+          e.walkPhase += dt * (baseSpd * 2.6);
+
+          const mx = e.x + e.moveVx * dt;
+          const mz = e.z + e.moveVz * dt;
+          world.resolveCircleMove(e.x, e.z, mx, mz, e.radius, this.moveOut);
+          e.x = this.moveOut.x;
+          e.z = this.moveOut.z;
+
+          if (e.attackCd > 0) e.attackCd -= dt;
+          const reach = e.radius + player.radius + 0.25;
+          if (distP <= reach && e.attackCd <= 0) {
             e.attackCd = 0.85;
-            cbs.onPlayerDamaged(7, dirPX, dirPZ);
-          } else if (e.kind === 'shield') {
-            e.attackCd = 1.05;
-            cbs.onPlayerDamaged(12, dirPX, dirPZ);
-          }
-        }
-
-        if (e.kind === 'swarm' && validCell && this.cellCount[cellIdx] >= 6) {
-          world.damagePropsInArea(e.x, e.z, 1.4, dirPX, dirPZ);
-        }
-        if (e.kind === 'ram') {
-          e.ramTimer -= dt;
-          if (distP <= 12.5 && e.ramTimer <= 0) {
-            e.ramState = 'windup';
-            e.ramTimer = 0.56;
-          }
-        }
-      } else if (e.kind === 'ram') {
-        if (e.ramState === 'stunned') {
-          e.moveVx *= Math.max(0, 1 - dt * 8);
-          e.moveVz *= Math.max(0, 1 - dt * 8);
-          e.ramTimer -= dt;
-          if (e.ramTimer <= 0) e.ramState = 'march';
-        } else if (e.ramState === 'windup') {
-          e.moveVx *= Math.max(0, 1 - dt * 10);
-          e.moveVz *= Math.max(0, 1 - dt * 10);
-          e.ramTimer -= dt;
-          e.ramDirX = dirPX;
-          e.ramDirZ = dirPZ;
-          e.yaw = Math.atan2(dirPX, dirPZ);
-          if (e.ramTimer <= 0) {
-            e.ramState = 'charge';
-            e.ramTimer = 0.9;
-            e.ramHitPlayer = false;
-            fx.spawnShockRing(e.x, e.z, 2.5, 0xff8c42, 0.24);
-          }
-        } else if (e.ramState === 'charge') {
-          e.ramTimer -= dt;
-          const cSpd = 14.2;
-          e.moveVx = e.ramDirX * cSpd;
-          e.moveVz = e.ramDirZ * cSpd;
-          const mv = world.resolveCircleMove(
-            e.x,
-            e.z,
-            e.x + e.ramDirX * cSpd * dt,
-            e.z + e.ramDirZ * cSpd * dt,
-            e.radius,
-            this.moveOut
-          );
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-          world.damagePropsInArea(e.x, e.z, 1.8, e.ramDirX, e.ramDirZ);
-          world.pushDynamicFuelFromBody(e.x, e.z, e.radius + 0.25, e.ramDirX * cSpd, e.ramDirZ * cSpd, e.mass);
-
-          if (mv.hitWall) {
-            e.ramState = 'stunned';
-            e.ramTimer = 2.0;
-            e.moveVx = 0;
-            e.moveVz = 0;
-            if (mv.hitBox?.isPorticoColumn) world.stampPorticoChip(mv.hitBox, e.x, e.z);
-            fx.spawnShockRing(e.x, e.z, 3.4, 0xd8c6a8, 0.28);
-            fx.spawnChips(e.x, 1.1, e.z, -e.ramDirX, -e.ramDirZ, 12, 0xb8b2a8, 6.5, 1.1);
-            cbs.onHeavyImpact(0.9, e.ramDirX, e.ramDirZ, 0.03);
-            this.applyDirectDamage(e, 38, 0, 0, fx, cbs, true);
-            if (e.bodyState !== 'ALIVE') continue;
-          } else {
-            if (!e.ramHitPlayer && Math.hypot(player.x - e.x, player.z - e.z) <= 1.35) {
-              e.ramHitPlayer = true;
-              cbs.onPlayerDamaged(22, e.ramDirX, e.ramDirZ);
-            }
-            if (e.ramTimer <= 0) {
-              e.ramState = 'march';
-              e.ramTimer = 2.2;
-            }
-          }
-        }
-      } else {
-        // ARCHITEKTAS COLOSSUS: Crushes own swarm & benches, heavy dust footsteps, Phase 2 bulldozed monolith walls!
-        if (e.bossPhase === 1 && e.hp <= e.maxHp * 0.5) {
-          e.bossPhase = 2;
-          cbs.onBossBanner('ARCHITEKTAS · 2 FAZĖ · JUDANČIOS SIENOS');
-          const shattered = world.clearTemporaryWalls();
-          for (const b of shattered) {
-            fx.spawnShockRing(b.x, b.z, 4.2, 0xff9842, 0.35);
-            fx.spawnChips(b.x, 1.2, b.z, 0, 1, 14, 0x9fb4c8, 7.8, 1.2);
-          }
-          e.bossWallTimer = 0.2;
-        }
-
-        e.yaw = Math.atan2(dirPX, dirPZ);
-        const spd = e.bossSlamCharging ? 0.6 : e.bossPhase === 2 ? 3.8 : 2.7;
-        if (distP > 2.8) {
-          world.resolveCircleMove(e.x, e.z, e.x + dirPX * spd * dt, e.z + dirPZ * spd * dt, e.radius, this.moveOut);
-          e.x = this.moveOut.x;
-          e.z = this.moveOut.z;
-
-          // Heavy Colossus Footsteps -> dust ring + cobblestone mark + directional camera thump!
-          e.bossStepTimer -= dt;
-          if (e.bossStepTimer <= 0) {
-            e.bossStepTimer = e.bossPhase === 2 ? 0.42 : 0.58;
-            fx.spawnShockRing(e.x, e.z, 2.3, 0xb8b2a6, 0.24);
-            world.stampDecal(e.x, e.z, 0.9, 0.9, e.yaw, 0x2a2b2f, 0.02);
-            cbs.onHeavyImpact(0.35, dirPX, dirPZ, 0);
-          }
-        }
-
-        // Boss physically smashes benches/lamps & tramples his own swarm!
-        world.damagePropsInArea(e.x, e.z, 2.4, dirPX, dirPZ);
-        for (let k = 0; k < this.enemies.length; k++) {
-          const o = this.enemies[k];
-          if (o.id === e.id || o.bodyState !== 'ALIVE') continue;
-          const odx = o.x - e.x;
-          const odz = o.z - e.z;
-          const minD = e.radius + o.radius + 0.45;
-          const dSq = odx * odx + odz * odz;
-          if (dSq > 0.001 && dSq < minD * minD) {
-            const d = Math.sqrt(dSq);
-            o.knockVx += (odx / d) * 16.0;
-            o.knockVz += (odz / d) * 16.0;
-            o.airVy = Math.max(o.airVy, 4.2);
-            o.bowling = true;
-            this.applyDirectDamage(o, 18, 0, 0, fx, cbs, true);
-          }
-        }
-
-        // Phase 2: Bulldozes 2 massive moving monoliths toward the player to sandwich them!
-        e.bossWallTimer -= dt;
-        if (e.bossWallTimer <= 0) {
-          world.clearTemporaryWalls();
-          if (e.bossPhase === 2) {
-            e.bossWallTimer = 7.2;
-            const perpX = -dirPZ;
-            const perpZ = dirPX;
-            const horiz = Math.abs(dirPX) < 0.7;
-            // Two flanking monoliths sweeping inward toward the player!
-            for (const side of [-1, 1]) {
-              const wx = player.x + perpX * side * 14.5;
-              const wz = player.z + perpZ * side * 14.5;
-              world.spawnTemporarySteelWall(
-                wx,
-                wz,
-                horiz ? 0.65 : 3.4,
-                horiz ? 3.4 : 0.65,
-                3.0,
-                true,
-                -perpX * side * 2.1,
-                -perpZ * side * 2.1
-              );
-              fx.spawnShockRing(wx, wz, 3.2, 0xff9842, 0.34);
-            }
-          } else {
-            e.bossWallTimer = 9.0;
-            const ang = Math.atan2(dirPX, dirPZ);
-            for (let k = 0; k < 3; k++) {
-              const wa = ang + (k / 3) * Math.PI * 2;
-              const wx = e.x + Math.sin(wa) * 8.2;
-              const wz = e.z + Math.cos(wa) * 8.2;
-              const horiz = Math.abs(Math.sin(wa)) < 0.7;
-              world.spawnTemporarySteelWall(wx, wz, horiz ? 2.4 : 0.45, horiz ? 0.45 : 2.4, 2.8);
-              fx.spawnShockRing(wx, wz, 2.6, 0x8ac6e8, 0.3);
-            }
-          }
-        }
-
-        const slamR = e.bossPhase === 2 ? 6.4 : 5.4;
-        if (e.bossSlamCharging) {
-          e.bossSlamChargeTime += dt;
-          const dur = e.bossPhase === 2 ? 0.65 : 0.78;
-          const prog = Math.min(1, e.bossSlamChargeTime / dur);
-          this.bossSlamGroup.visible = true;
-          this.bossSlamGroup.position.set(e.bossSlamX, 0, e.bossSlamZ);
-          this.bossSlamGroup.scale.setScalar(slamR);
-          this.bossSlamFill.scale.setScalar(Math.max(0.05, prog));
-
-          if (playerSliding && !player.dashChargedThisSlide) {
-            if (Math.hypot(player.x - e.bossSlamX, player.z - e.bossSlamZ) <= slamR) {
-              player.triggerOvercharge(fx);
-            }
-          }
-
-          if (prog >= 1) {
-            e.bossSlamCharging = false;
-            this.bossSlamGroup.visible = false;
-            e.bossSlamTimer = e.bossPhase === 2 ? 2.0 : 2.8;
-            world.stampCrater(e.bossSlamX, e.bossSlamZ, slamR * 0.55);
-            fx.spawnShockRing(e.bossSlamX, e.bossSlamZ, slamR, 0xff6b38, 0.34);
-            fx.spawnChips(e.bossSlamX, 0.5, e.bossSlamZ, 0, 1, 20, 0xff9842, 9.2, 1.25);
-            cbs.onHeavyImpact(1.45, player.x - e.bossSlamX, player.z - e.bossSlamZ, 0.042);
-            const pd = Math.hypot(player.x - e.bossSlamX, player.z - e.bossSlamZ);
-            if (pd <= slamR) {
-              const inv = pd > 0.01 ? 1 / pd : 1;
-              cbs.onPlayerDamaged(24, (player.x - e.bossSlamX) * inv, (player.z - e.bossSlamZ) * inv);
-            }
-          }
-        } else {
-          e.bossSlamTimer -= dt;
-          if (e.bossSlamTimer <= 0 && distP <= 9.5) {
-            e.bossSlamCharging = true;
-            e.bossSlamChargeTime = 0;
-            e.bossSlamX = player.x;
-            e.bossSlamZ = player.z;
-          }
-        }
-
-        e.bossPhalanxTimer -= dt;
-        if (e.bossPhalanxTimer <= 0 && this.getLivingCount() < 260) {
-          e.bossPhalanxTimer = e.bossPhase === 2 ? 6.5 : 9.0;
-          this.spawnShieldPhalanx(
-            e.x - dirPX * 3.5,
-            e.z - dirPZ * 3.5,
-            player.x,
-            player.z,
-            e.bossPhase === 2 ? 6 : 4,
-            1.25,
-            world
-          );
-        }
-      }
-
-      // O(1) Local 3x3 Spatial-Grid Crowd Separation & 5-Row DOMINO Cascade!
-      if (validCell) {
-        const isChargingRam = e.kind === 'ram' && e.ramState === 'charge';
-        for (let dz = -1; dz <= 1; dz++) {
-          const row = (gz + dz) * GRID_DIM;
-          for (let dx = -1; dx <= 1; dx++) {
-            let j = this.cellHead[row + gx + dx];
-            while (j !== -1) {
-              if (j > i) {
-                const o = this.enemies[j];
-                if (o && o.bodyState === 'ALIVE') {
-                  const sdx = o.x - e.x;
-                  const sdz = o.z - e.z;
-                  const minD = e.radius + o.radius;
-                  const dSq = sdx * sdx + sdz * sdz;
-                  if (dSq > 0.0001 && dSq < minD * minD) {
-                    const d = Math.sqrt(dSq);
-                    const nx = sdx / d;
-                    const nz = sdz / d;
-                    const push = (minD - d) * 0.44;
-                    e.x -= nx * push;
-                    e.z -= nz * push;
-                    o.x += nx * push;
-                    o.z += nz * push;
-
-                    if (isChargingRam && o.kind === 'swarm') {
-                      o.knockVx += nx * 14;
-                      o.knockVz += nz * 14;
-                      o.bowling = true;
-                      this.applyDirectDamage(o, 22, 0, 0, fx, cbs, true);
-                    } else if (e.bowling && !o.bowling && o.kind !== 'boss' && e.dominoDepth > 0) {
-                      const spd = Math.hypot(e.knockVx, e.knockVz);
-                      if (spd > 5.5) {
-                        o.knockVx += e.knockVx * dominoTransfer;
-                        o.knockVz += e.knockVz * dominoTransfer;
-                        o.bowling = true;
-                        o.dominoDepth = Math.max(0, e.dominoDepth - 1);
-                        e.knockVx *= 0.45;
-                        e.knockVz *= 0.45;
-                        e.bowling = false;
-                        this.applyDirectDamage(o, dominoDmg, 0, 0, fx, cbs, true);
-                      }
-                    } else if (o.bowling && !e.bowling && e.kind !== 'boss' && o.dominoDepth > 0) {
-                      const spd = Math.hypot(o.knockVx, o.knockVz);
-                      if (spd > 5.5) {
-                        e.knockVx += o.knockVx * dominoTransfer;
-                        e.knockVz += o.knockVz * dominoTransfer;
-                        e.bowling = true;
-                        e.dominoDepth = Math.max(0, o.dominoDepth - 1);
-                        o.knockVx *= 0.45;
-                        o.knockVz *= 0.45;
-                        o.bowling = false;
-                        this.applyDirectDamage(e, dominoDmg, 0, 0, fx, cbs, true);
-                      }
-                    }
-                  }
-                }
-              }
-              j = this.nextInCell[j];
-            }
+            cbs.onPlayerDamaged(e.kind === 'shield' ? 18 : 12, dirPx, dirPz);
           }
         }
       }
-    }
 
-    if (wallSlamSwarmCount >= 4) {
-      cbs.onHeavyImpact(
-        Math.min(1.1, 0.55 + wallSlamSwarmCount * 0.06),
-        wallSlamDirX,
-        wallSlamDirZ,
-        wallSlamSwarmCount >= 6 ? 0.032 : 0
-      );
-    }
-
-    // 4. Batch-write InstancedMesh buffers (ALIVE + sliding ragdolls + low CORPSE_PILE mounds)
-    let swIdx = 0;
-    let ramIdx = 0;
-    let shIdx = 0;
-    this.shieldCounts.fill(0);
-    let bossVisible = false;
-
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
-      const isAlive = e.bodyState === 'ALIVE';
-      const isSlide = e.bodyState === 'CORPSE_SLIDE';
-      const isPile = e.bodyState === 'CORPSE_PILE';
-      const hitPop = isAlive && e.hitFlash > 0 ? 1.16 : 1.0;
-
+      // Render Instance Transforms
       if (e.kind === 'boss') {
-        if (!isAlive) continue;
-        bossVisible = true;
-        this.bossGroup.visible = true;
+        this.bossGroup.visible = e.bodyState === 'ALIVE';
         this.bossGroup.position.set(e.x, 0, e.z);
         this.bossGroup.rotation.y = e.yaw;
-        this.bossGroup.scale.setScalar(e.hitFlash > 0 ? 1.04 : 1.0);
-        this.bossHalo.rotation.z += dt * (e.bossPhase === 2 ? 3.8 : 1.8);
-        this.bossBodyMat.emissive.setHex(e.hitFlash > 0 ? 0xffffff : 0x0c0f14);
-        this.bossCoreMat.color.setHex(e.bossPhase === 2 ? 0xff4c24 : 0xff9838);
+        this.bossHalo.rotation.z += dt * 1.4;
         continue;
       }
+
+      const isDead = e.bodyState !== 'ALIVE';
+      const bob = isDead ? 0 : Math.abs(Math.sin(e.walkPhase)) * 0.08;
 
       if (e.kind === 'ram') {
-        if (ramIdx >= MAX_RAM_INST) continue;
-        if (isAlive && shIdx < MAX_SHIELD_INST + MAX_RAM_INST) {
-          this.tmpPos.set(e.x, 0.025, e.z);
-          this.tmpQuat.identity();
-          this.tmpScale.setScalar(1.65);
-          this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-          this.eliteShadowMesh.setMatrixAt(shIdx++, this.tmpMat);
-        }
-        const bob = isAlive ? Math.abs(Math.sin(e.walkPhase)) * 0.06 : 0;
-        const lift = isAlive ? e.pileLiftY : 0;
-        const lean = isPile ? -1.45 : isSlide ? -1.1 : e.ramState === 'charge' ? 0.34 : e.ramState === 'windup' ? -0.18 : 0;
-        const yPos = isPile ? 0.28 : isSlide ? 0.42 + e.airY : 0.98 + bob + e.airY + lift;
-        const pScale = isPile ? Math.min(1, e.stateTimer / 0.8) : 1.0;
-
-        this.tmpPos.set(e.x, yPos, e.z);
-        this.tmpEuler.set(lean, e.yaw, 0);
+        this.tmpPos.set(e.x, (isDead ? 0.35 : 0.72 + bob) + e.airY, e.z);
+        this.tmpEuler.set(isDead ? Math.PI * 0.5 : 0, e.yaw, 0);
         this.tmpQuat.setFromEuler(this.tmpEuler);
-        this.tmpScale.set(hitPop * pScale, (isPile ? 0.5 : 1.0) * hitPop * pScale, hitPop * pScale);
+        this.tmpScale.setScalar(1);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.ramBodyMesh.setMatrixAt(ramIdx, this.tmpMat);
+        this.ramBodyMesh.setColorAt(
+          ramIdx,
+          this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : e.ramState === 'windup' ? 0xff7838 : 0x5c3632)
+        );
 
-        const col = isPile
-          ? 0x3b2d2a
-          : e.hitFlash > 0
-            ? 0xffffff
-            : e.ramState === 'windup' || e.ramState === 'charge'
-              ? 0xff6b38
-              : e.ramState === 'stunned'
-                ? 0x627080
-                : 0xd46a34;
-        this.ramBodyMesh.setColorAt(ramIdx, this.tmpColor.setHex(col));
-
-        this.tmpPos.set(e.x, isPile ? 0.35 : 1.84 + bob + e.airY + lift, e.z);
+        this.tmpPos.set(e.x + Math.sin(e.yaw) * 0.28, (isDead ? 0.25 : 1.56 + bob) + e.airY, e.z + Math.cos(e.yaw) * 0.28);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.ramHeadMesh.setMatrixAt(ramIdx, this.tmpMat);
-        this.ramHeadMesh.setColorAt(ramIdx, this.tmpColor.setHex(isPile ? 0x2a2422 : e.hitFlash > 0 ? 0xffffff : 0x262930));
+        this.ramHeadMesh.setColorAt(ramIdx, this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : 0xd49c46));
         ramIdx++;
+
+        if (!isDead) {
+          this.tmpPos.set(e.x, 0.03, e.z);
+          this.tmpEuler.set(0, 0, 0);
+          this.tmpQuat.setFromEuler(this.tmpEuler);
+          this.tmpScale.setScalar(1.55);
+          this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+          this.eliteShadowMesh.setMatrixAt(shadowIdx++, this.tmpMat);
+        }
         continue;
       }
 
-      if (swIdx >= MAX_SWARM_INST + MAX_SHIELD_INST) continue;
-      const isShield = e.kind === 'shield';
-      if (isShield && isAlive && shIdx < MAX_SHIELD_INST + MAX_RAM_INST) {
-        this.tmpPos.set(e.x, 0.025, e.z);
-        this.tmpQuat.identity();
+      // Swarm, Shield & Spitter humanoid mesh
+      this.tmpPos.set(e.x, (isDead ? 0.18 : 0.48 + bob) + e.airY, e.z);
+      this.tmpEuler.set(isDead ? Math.PI * 0.5 : 0, e.yaw, 0);
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.setScalar(e.kind === 'shield' ? 1.12 : 1.0);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.swarmBodyMesh.setMatrixAt(swarmIdx, this.tmpMat);
+
+      let bodyHex = 0x586256;
+      if (e.hitFlash > 0) bodyHex = 0xffffff;
+      else if (isDead) bodyHex = 0x3b2c2c;
+      else if (e.kind === 'shield') bodyHex = 0x3c4d63;
+      else if (e.kind === 'spitter') bodyHex = 0x3e6b44;
+      this.swarmBodyMesh.setColorAt(swarmIdx, this.tmpColor.setHex(bodyHex));
+
+      this.tmpPos.set(e.x, (isDead ? 0.16 : 1.1 + bob) + e.airY, e.z);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.swarmHeadMesh.setMatrixAt(swarmIdx, this.tmpMat);
+      this.swarmHeadMesh.setColorAt(
+        swarmIdx,
+        this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : e.kind === 'spitter' ? 0x8cff7a : 0x8f9c88)
+      );
+      swarmIdx++;
+
+      if (!isDead && (e.kind === 'shield' || e.kind === 'spitter')) {
+        this.tmpPos.set(e.x, 0.03, e.z);
+        this.tmpEuler.set(0, 0, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
         this.tmpScale.setScalar(1.0);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-        this.eliteShadowMesh.setMatrixAt(shIdx++, this.tmpMat);
+        this.eliteShadowMesh.setMatrixAt(shadowIdx++, this.tmpMat);
       }
 
-      const bob = isAlive ? Math.abs(Math.sin(e.walkPhase)) * 0.06 : 0;
-      const lift = isAlive ? e.pileLiftY : 0;
-      const bodyTilt = isPile ? -1.48 : isSlide ? -1.18 : e.bowling ? -0.48 : isShield ? 0.06 : 0.16;
-      const yPos = isPile ? 0.16 : isSlide ? 0.34 + e.airY : 0.7 + bob + e.airY + lift;
-      const fade = isPile ? Math.min(1, e.stateTimer / 0.7) : 1.0;
-
-      this.tmpPos.set(e.x, yPos, e.z);
-      this.tmpEuler.set(bodyTilt, e.yaw, 0);
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(
-        (isShield ? 1.15 : 1.0) * hitPop * fade,
-        (isPile ? 0.55 : 1.0) * hitPop * fade,
-        (isShield ? 1.1 : 1.0) * hitPop * fade
-      );
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.swarmBodyMesh.setMatrixAt(swIdx, this.tmpMat);
-
-      const bCol = isPile
-        ? 0x452424
-        : isSlide
-          ? 0x8a2c28
-          : e.hitFlash > 0
-            ? 0xffffff
-            : isShield
-              ? 0x2d4863
-              : 0xc43c36;
-      this.swarmBodyMesh.setColorAt(swIdx, this.tmpColor.setHex(bCol));
-
-      // Hide head on settled flat piles for cleaner silhouette
-      this.tmpPos.set(e.x, isPile ? -5 : isSlide ? 0.45 + e.airY : 1.3 + bob + e.airY + lift, e.z);
-      this.tmpScale.setScalar(isPile ? 0.01 : hitPop);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.swarmHeadMesh.setMatrixAt(swIdx, this.tmpMat);
-      this.swarmHeadMesh.setColorAt(swIdx, this.tmpColor.setHex(e.hitFlash > 0 ? 0xffffff : 0xefe2d0));
-      swIdx++;
-
-      if (isShield && isAlive && !e.shieldBroken && e.shieldStage >= 0 && e.shieldStage <= 3) {
+      if (!isDead && e.kind === 'shield' && !e.shieldBroken && e.shieldStage >= 0 && e.shieldStage <= 3) {
         const st = e.shieldStage as 0 | 1 | 2 | 3;
-        const idx = this.shieldCounts[st];
-        if (idx < MAX_SHIELD_INST) {
-          const fwdX = Math.sin(e.yaw);
-          const fwdZ = Math.cos(e.yaw);
-          const reach = 0.46 - e.shieldRecoil * 0.14;
-          this.tmpPos.set(e.x + fwdX * reach, 0.84 + bob + e.airY + lift, e.z + fwdZ * reach);
-          this.tmpEuler.set(0, e.yaw + 0.18, Math.sin(e.shieldRecoil * 14) * 0.12);
-          this.tmpQuat.setFromEuler(this.tmpEuler);
-          this.tmpScale.set(1, 1, 1);
-          this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-          this.shieldStageMeshes[st].setMatrixAt(idx, this.tmpMat);
-          this.shieldCounts[st]++;
+        const off = 0.44 - e.shieldRecoil * 0.12;
+        this.tmpPos.set(e.x + Math.sin(e.yaw) * off, 0.68 + bob + e.airY, e.z + Math.cos(e.yaw) * off);
+        this.tmpEuler.set(0, e.yaw, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.setScalar(1.0);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        const sIdx = sCounts[st]++;
+        this.shieldStageMeshes[st].setMatrixAt(sIdx, this.tmpMat);
+      }
+    }
+
+    this.swarmBodyMesh.count = swarmIdx;
+    this.swarmHeadMesh.count = swarmIdx;
+    this.ramBodyMesh.count = ramIdx;
+    this.ramHeadMesh.count = ramIdx;
+    this.eliteShadowMesh.count = shadowIdx;
+
+    if (swarmIdx > 0) {
+      this.swarmBodyMesh.instanceMatrix.needsUpdate = true;
+      this.swarmHeadMesh.instanceMatrix.needsUpdate = true;
+      if (this.swarmBodyMesh.instanceColor) this.swarmBodyMesh.instanceColor.needsUpdate = true;
+      if (this.swarmHeadMesh.instanceColor) this.swarmHeadMesh.instanceColor.needsUpdate = true;
+    }
+    if (ramIdx > 0) {
+      this.ramBodyMesh.instanceMatrix.needsUpdate = true;
+      this.ramHeadMesh.instanceMatrix.needsUpdate = true;
+      if (this.ramBodyMesh.instanceColor) this.ramBodyMesh.instanceColor.needsUpdate = true;
+      if (this.ramHeadMesh.instanceColor) this.ramHeadMesh.instanceColor.needsUpdate = true;
+    }
+    if (shadowIdx > 0) this.eliteShadowMesh.instanceMatrix.needsUpdate = true;
+
+    for (let st = 0; st < 4; st++) {
+      this.shieldStageMeshes[st].count = sCounts[st];
+      if (sCounts[st] > 0) this.shieldStageMeshes[st].instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private propagateDomino(source: HordeEnemy, fx: PhysicsFx, cbs: EnemyCallbacks): void {
+    const gx = Math.floor((source.x - this.gridOriginX) / GRID_CELL_SIZE) + GRID_HALF;
+    const gz = Math.floor((source.z - this.gridOriginZ) / GRID_CELL_SIZE) + GRID_HALF;
+    if (gx < 1 || gx >= GRID_DIM - 1 || gz < 1 || gz >= GRID_DIM - 1) return;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      const row = (gz + dz) * GRID_DIM;
+      for (let dx = -1; dx <= 1; dx++) {
+        let idx = this.cellHead[row + gx + dx];
+        while (idx !== -1) {
+          const other = this.enemies[idx];
+          if (other && other.id !== source.id && other.bodyState === 'ALIVE' && other.kind !== 'boss') {
+            const minD = source.radius + other.radius + 0.08;
+            const ddx = other.x - source.x;
+            const ddz = other.z - source.z;
+            if (ddx * ddx + ddz * ddz < minD * minD) {
+              // Heavy enemies (like Ram) absorb light corpse impacts unless hit by a heavy body
+              if (other.mass > source.mass * 2.2) {
+                source.bowling = false;
+                source.knockVx *= 0.25;
+                source.knockVz *= 0.25;
+                return;
+              }
+              other.bowling = true;
+              other.dominoDepth = source.dominoDepth - 1;
+              this.applyDirectDamage(other, 14, source.knockVx * 0.78, source.knockVz * 0.78, fx, cbs, true);
+              source.dominoDepth = Math.max(0, source.dominoDepth - 1);
+            }
+          }
+          idx = this.nextInCell[idx];
         }
       }
     }
+  }
 
-    if (!bossVisible) {
-      this.bossGroup.visible = false;
-      this.bossSlamGroup.visible = false;
+  private updateRam(
+    dt: number,
+    e: HordeEnemy,
+    player: PhysicsPlayer,
+    dirPx: number,
+    dirPz: number,
+    distP: number,
+    world: PhysicsWorld,
+    fx: PhysicsFx,
+    cbs: EnemyCallbacks
+  ): void {
+    e.ramTimer -= dt;
+    if (e.ramState === 'march') {
+      e.yaw = wrapAngle(Math.atan2(dirPx, dirPz));
+      e.walkPhase += dt * 5.2;
+      const mx = e.x + dirPx * 2.4 * dt;
+      const mz = e.z + dirPz * 2.4 * dt;
+      world.resolveCircleMove(e.x, e.z, mx, mz, e.radius, this.moveOut);
+      e.x = this.moveOut.x;
+      e.z = this.moveOut.z;
+      if (distP < 14 && e.ramTimer <= 0) {
+        e.ramState = 'windup';
+        e.ramTimer = 0.75;
+        e.ramDirX = dirPx;
+        e.ramDirZ = dirPz;
+        e.ramHitPlayer = false;
+      }
+    } else if (e.ramState === 'windup') {
+      e.yaw = Math.atan2(e.ramDirX, e.ramDirZ);
+      if (e.ramTimer <= 0) {
+        e.ramState = 'charge';
+        e.ramTimer = 0.85;
+      }
+    } else if (e.ramState === 'charge') {
+      const cx = e.x + e.ramDirX * 14.5 * dt;
+      const cz = e.z + e.ramDirZ * 14.5 * dt;
+      const mv = world.resolveCircleMove(e.x, e.z, cx, cz, e.radius, this.moveOut);
+      e.x = this.moveOut.x;
+      e.z = this.moveOut.z;
+      world.damagePropsInArea(e.x, e.z, 1.3, e.ramDirX, e.ramDirZ);
+      world.pushDynamicFuelFromBody(e.x, e.z, e.radius, e.ramDirX * 14.5, e.ramDirZ * 14.5, e.mass);
+
+      if (!e.ramHitPlayer && distP <= e.radius + player.radius + 0.25) {
+        e.ramHitPlayer = true;
+        cbs.onPlayerDamaged(26, e.ramDirX, e.ramDirZ);
+        cbs.onHeavyImpact(1.2, e.ramDirX, e.ramDirZ, 0.035);
+      }
+
+      if (mv.hitWall) {
+        e.ramState = 'stunned';
+        e.ramTimer = 1.6;
+        fx.spawnShockRing(e.x, e.z, 2.8, 0xff9e42, 0.25);
+        cbs.onHeavyImpact(0.9, -e.ramDirX, -e.ramDirZ, 0.025);
+      } else if (e.ramTimer <= 0) {
+        e.ramState = 'march';
+        e.ramTimer = 2.4;
+      }
+    } else {
+      // Stunned after hitting a wall
+      if (e.ramTimer <= 0) {
+        e.ramState = 'march';
+        e.ramTimer = 2.0;
+      }
+    }
+  }
+
+  private updateBoss(
+    dt: number,
+    e: HordeEnemy,
+    player: PhysicsPlayer,
+    dirPx: number,
+    dirPz: number,
+    distP: number,
+    world: PhysicsWorld,
+    fx: PhysicsFx,
+    cbs: EnemyCallbacks
+  ): void {
+    e.yaw = wrapAngle(Math.atan2(dirPx, dirPz));
+    if (e.hp < e.maxHp * 0.5 && e.bossPhase === 1) {
+      e.bossPhase = 2;
+      cbs.onBossBanner('ARCHITEKTAS · II FAZĖ');
+      fx.spawnShockRing(e.x, e.z, 6.5, 0xff5a36, 0.4);
     }
 
-    this.eliteShadowMesh.count = shIdx;
-    this.eliteShadowMesh.instanceMatrix.needsUpdate = true;
+    if (e.bossSlamCharging) {
+      e.bossSlamChargeTime -= dt;
+      const prog = Math.min(1, 1 - e.bossSlamChargeTime / 1.15);
+      this.bossSlamFill.scale.setScalar(Math.max(0.05, prog));
+      if (e.bossSlamChargeTime <= 0) {
+        e.bossSlamCharging = false;
+        this.bossSlamGroup.visible = false;
+        fx.spawnShockRing(e.bossSlamX, e.bossSlamZ, 5.2, 0xff5a36, 0.35);
+        world.stampCrater(e.bossSlamX, e.bossSlamZ, 3.8);
+        cbs.onHeavyImpact(1.5, dirPx, dirPz, 0.04);
+        if (Math.hypot(player.x - e.bossSlamX, player.z - e.bossSlamZ) <= 5.2) {
+          cbs.onPlayerDamaged(32, dirPx, dirPz);
+        }
+      }
+      return;
+    }
 
-    this.swarmBodyMesh.count = swIdx;
-    this.swarmBodyMesh.instanceMatrix.needsUpdate = true;
-    if (this.swarmBodyMesh.instanceColor) this.swarmBodyMesh.instanceColor.needsUpdate = true;
+    const spd = e.bossPhase === 2 ? 3.2 : 2.3;
+    const mx = e.x + dirPx * spd * dt;
+    const mz = e.z + dirPz * spd * dt;
+    world.resolveCircleMove(e.x, e.z, mx, mz, e.radius, this.moveOut);
+    e.x = this.moveOut.x;
+    e.z = this.moveOut.z;
 
-    this.swarmHeadMesh.count = swIdx;
-    this.swarmHeadMesh.instanceMatrix.needsUpdate = true;
-    if (this.swarmHeadMesh.instanceColor) this.swarmHeadMesh.instanceColor.needsUpdate = true;
+    e.bossSlamTimer -= dt;
+    if (e.bossSlamTimer <= 0 && distP < 12) {
+      e.bossSlamTimer = e.bossPhase === 2 ? 3.4 : 4.6;
+      e.bossSlamCharging = true;
+      e.bossSlamChargeTime = 1.15;
+      e.bossSlamX = player.x;
+      e.bossSlamZ = player.z;
+      this.bossSlamGroup.position.set(e.bossSlamX, 0, e.bossSlamZ);
+      this.bossSlamGroup.scale.setScalar(5.2);
+      this.bossSlamFill.scale.setScalar(0.05);
+      this.bossSlamGroup.visible = true;
+    }
 
-    this.ramBodyMesh.count = ramIdx;
-    this.ramBodyMesh.instanceMatrix.needsUpdate = true;
-    if (this.ramBodyMesh.instanceColor) this.ramBodyMesh.instanceColor.needsUpdate = true;
-
-    this.ramHeadMesh.count = ramIdx;
-    this.ramHeadMesh.instanceMatrix.needsUpdate = true;
-    if (this.ramHeadMesh.instanceColor) this.ramHeadMesh.instanceColor.needsUpdate = true;
-
-    for (let st = 0; st < 4; st++) {
-      this.shieldStageMeshes[st].count = this.shieldCounts[st];
-      this.shieldStageMeshes[st].instanceMatrix.needsUpdate = true;
+    e.bossPhalanxTimer -= dt;
+    if (e.bossPhalanxTimer <= 0) {
+      e.bossPhalanxTimer = e.bossPhase === 2 ? 9.5 : 13.0;
+      this.spawnShieldPhalanx(e.x - dirPx * 3, e.z - dirPz * 3, player.x, player.z, 4, 1.25, world);
     }
   }
 }
+
+
